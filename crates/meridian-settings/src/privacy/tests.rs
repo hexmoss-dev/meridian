@@ -107,6 +107,7 @@ fn forget_emits_toast_when_permission_store_call_fails() {
 struct PrivacyHarness {
     page: Privacy,
     ui: Ui,
+    subpage: Option<String>,
 }
 
 impl PrivacyHarness {
@@ -119,10 +120,10 @@ impl PrivacyHarness {
                 passwords: None,
                 keyrings: Rc::new(keyrings),
                 keyrings_loaded: true,
-                manage: None,
                 asking: None,
             },
             ui: Ui::default(),
+            subpage: None,
         }
     }
 
@@ -135,10 +136,10 @@ impl PrivacyHarness {
                 passwords: None,
                 keyrings: Rc::default(),
                 keyrings_loaded: false,
-                manage: None,
                 asking: None,
             },
             ui: Ui::default(),
+            subpage: None,
         }
     }
 }
@@ -147,11 +148,22 @@ impl App for PrivacyHarness {
     type Message = Shown;
 
     fn update(&mut self, message: Self::Message) {
-        self.page.update(&self.ui, &message);
+        match message {
+            Shown::PushSubpage(id) => self.subpage = Some(id),
+            Shown::PopSubpage => self.subpage = None,
+            other => self.page.update(&self.ui, &other),
+        }
     }
 
     fn body(&self, _cx: &Context) -> Body<Self::Message> {
-        Body::page(ToolkitPage::new(self.page.view(&self.ui))).over(self.page.dialog(&self.ui))
+        let content = match self.subpage.as_deref() {
+            Some(id) => self
+                .page
+                .subpage(&self.ui, id)
+                .map_or_else(|| self.page.view(&self.ui), |sub| sub.content),
+            None => self.page.view(&self.ui),
+        };
+        Body::page(ToolkitPage::new(content)).over(self.page.dialog(&self.ui))
     }
 }
 
@@ -197,7 +209,9 @@ fn unlocked_read() -> Read {
 #[test]
 fn unloaded_privacy_does_not_show_empty_sharing_or_keyring_copy() {
     let mut app = AppDriver::new(|_| PrivacyHarness::loading());
+    app.send(Shown::PushSubpage(SUBPAGE_KEYRINGS.to_owned()));
     assert!(!app.shows("No login keyring yet"));
+    app.send(Shown::PushSubpage(SUBPAGE_REMEMBERED.to_owned()));
     assert!(!app.shows(&tr!("no-app-shares-the-screen-controls")));
 
     app.send(Shown::Privacy(Message::Loaded(Rc::new(Initial {
@@ -208,8 +222,9 @@ fn unloaded_privacy_does_not_show_empty_sharing_or_keyring_copy() {
         keyrings: Rc::default(),
         keyrings_loaded: true,
     }))));
-    assert!(app.shows("No login keyring yet"));
     assert!(app.shows(&tr!("no-app-shares-the-screen-controls")));
+    app.send(Shown::PushSubpage(SUBPAGE_KEYRINGS.to_owned()));
+    assert!(app.shows("No login keyring yet"));
 }
 
 #[test]
@@ -231,34 +246,41 @@ fn atomic_loaded_updates_remembered_and_keyrings_together() {
         keyrings: Rc::new(unlocked_read()),
         keyrings_loaded: true,
     }))));
+    assert!(app.shows("1 permission"));
+    assert!(app.shows("Unlocked · 2 saved"));
+    assert!(app.shows("2 keys · 1 unlocked"));
+
+    app.send(Shown::PushSubpage(SUBPAGE_REMEMBERED.to_owned()));
     assert!(app.shows("Screen Recorder"));
+    app.send(Shown::PushSubpage(SUBPAGE_KEYRINGS.to_owned()));
     assert!(app.shows("Login"));
     assert!(app.shows("Saved Passwords"));
-    assert!(app.shows("SSH Keys"));
 }
 
 #[test]
 fn empty_keyrings_state_renders_single_compact_section() {
-    let app = AppDriver::new(|_| PrivacyHarness::new(Read::default()));
+    let mut app = AppDriver::new(|_| PrivacyHarness::new(Read::default()));
+    assert!(app.shows("Keyrings & Passwords"));
+    assert!(app.shows("No login keyring yet"));
+
+    app.send(Shown::PushSubpage(SUBPAGE_KEYRINGS.to_owned()));
     assert!(app.shows("Keyrings"));
     assert!(app.shows("No login keyring yet"));
     assert!(!app.shows("Saved Passwords"));
-    assert!(!app.shows("SSH Keys"));
 }
 
 #[test]
-fn unlocked_keyring_opens_saved_passwords_and_ssh_keys_dialogs() {
+fn unlocked_keyring_opens_keyrings_and_ssh_keys_subpages() {
     let mut app = AppDriver::new(|_| PrivacyHarness::new(unlocked_read()));
-    assert!(app.shows("Keyrings"));
-    assert!(app.shows("Login"));
-    assert!(app.shows("Saved Passwords"));
-    assert!(app.shows("2 saved"));
+    assert!(app.shows("Keyrings & Passwords"));
+    assert!(app.shows("Unlocked · 2 saved"));
     assert!(app.shows("SSH Keys"));
     assert!(app.shows("2 keys · 1 unlocked"));
     assert!(!app.shows("Mail Password"));
     assert!(!app.shows("id_ed25519"));
 
-    app.press("Saved Passwords");
+    app.press("Keyrings & Passwords");
+    assert!(app.shows("Login"));
     assert!(app.shows("Mail Password"));
     assert!(app.shows("Browser Secret"));
 
@@ -268,21 +290,21 @@ fn unlocked_keyring_opens_saved_passwords_and_ssh_keys_dialogs() {
     assert!(!app.shows("Delete “Mail Password”?"));
     assert!(app.shows("Mail Password"));
 
-    app.send(Shown::Escape);
-    assert!(!app.shows("Mail Password"));
-
+    app.send(Shown::PopSubpage);
     app.press("SSH Keys");
     assert!(app.shows("id_ed25519"));
     assert!(app.shows("id_rsa"));
-    app.send(Shown::Escape);
+    app.send(Shown::PopSubpage);
     assert!(!app.shows("id_ed25519"));
 }
 
 #[test]
-fn locking_login_keyring_closes_open_saved_passwords_dialog() {
+fn locking_login_keyring_hides_saved_passwords_and_closes_delete_alert() {
     let mut app = AppDriver::new(|_| PrivacyHarness::new(unlocked_read()));
-    app.press("Saved Passwords");
+    app.press("Keyrings & Passwords");
     assert!(app.shows("Mail Password"));
+    app.press_nth("Delete", 0);
+    assert!(app.shows("Delete “Mail Password”?"));
 
     app.send(Shown::Privacy(Message::Keyrings(Rc::new(Read {
         keyrings: vec![Keyring {
@@ -294,6 +316,7 @@ fn locking_login_keyring_closes_open_saved_passwords_dialog() {
         login_locked: Some(true),
         keys: Vec::new(),
     }))));
+    assert!(!app.shows("Delete “Mail Password”?"));
     assert!(!app.shows("Mail Password"));
     assert!(app.shows("Saved Passwords"));
     assert!(app.shows("Locked"));
@@ -401,7 +424,7 @@ fn partial_ownership_secrets_only_still_reads_permission_store_on_open() {
 
     let store = start_partial_store(test_bus.address());
     app.send(Shown::Privacy(Message::Loaded(Rc::new(initial))));
-    assert!(app.shows("Login"));
+    app.send(Shown::PushSubpage(SUBPAGE_REMEMBERED.to_owned()));
     assert!(!app.shows(&tr!("no-app-shares-the-screen-controls")));
     app.run_until("unread permission store loaded on open", |driver| {
         driver.shows("org.example.Recorder")
@@ -421,7 +444,7 @@ fn partial_ownership_store_only_still_reads_secrets_on_open() {
 
     let secrets = start_partial_secrets(test_bus.address());
     app.send(Shown::Privacy(Message::Loaded(Rc::new(initial))));
-    assert!(app.shows("org.example.Recorder"));
+    app.send(Shown::PushSubpage(SUBPAGE_KEYRINGS.to_owned()));
     assert!(!app.shows("No login keyring yet"));
     app.run_until("unread secrets loaded on open", |driver| {
         driver.shows("Login")

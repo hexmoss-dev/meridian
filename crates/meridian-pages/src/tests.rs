@@ -1,4 +1,4 @@
-use super::{PAGES, page};
+use super::{PAGES, Target, page, resolve};
 
 fn pages(text: &str) -> Vec<&'static str> {
     PAGES
@@ -132,4 +132,110 @@ fn indexed_rows_resolve_to_their_pages_and_keys() {
     assert!(pages("vrr").contains(&"displays"));
     assert!(pages("force quit").contains(&"dock"));
     assert!(pages("bottom edge").contains(&"multitasking"));
+}
+
+#[test]
+fn every_subpage_id_is_unique_and_every_row_subpage_exists() {
+    for page in PAGES {
+        for (at, sub) in page.subpages.iter().enumerate() {
+            assert!(
+                page.subpages[..at].iter().all(|before| before.id != sub.id),
+                "{}: duplicate subpage {}",
+                page.name,
+                sub.id
+            );
+        }
+        for row in page.rows {
+            if let Some(sub_id) = row.subpage {
+                assert!(
+                    page.subpage(sub_id).is_some(),
+                    "{}: row {} references missing subpage {sub_id}",
+                    page.name,
+                    row.key
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn resolve_maps_legacy_aliases_and_subpage_paths() {
+    assert_eq!(
+        resolve("passwords"),
+        Some(Target {
+            page: "privacy",
+            subpage: Some("keyrings"),
+            row: None,
+        })
+    );
+    assert_eq!(
+        resolve("appearance/glass"),
+        Some(Target {
+            page: "appearance",
+            subpage: Some("glass"),
+            row: None,
+        })
+    );
+    assert_eq!(
+        resolve("power/screen-sleep"),
+        Some(Target {
+            page: "power",
+            subpage: Some("screen-sleep"),
+            row: None,
+        })
+    );
+    assert_eq!(resolve("appearance/nonexistent"), None);
+    assert_eq!(resolve("nonexistent"), None);
+}
+
+#[test]
+fn subpage_rows_carry_their_subpage_id_for_search_deep_linking() {
+    let cases = [
+        ("appearance", "app glass", Some("glass"), "glass-apps"),
+        ("appearance", "density", None, "density"),
+        ("appearance", "corner size", Some("corners"), "corner-size"),
+        (
+            "appearance",
+            "colored window buttons",
+            Some("window-controls"),
+            "colored-window-buttons",
+        ),
+        (
+            "appearance",
+            "window borders",
+            Some("window-borders"),
+            "window-borders",
+        ),
+        (
+            "appearance",
+            "minimize effect",
+            Some("animations"),
+            "minimize-effect",
+        ),
+        ("privacy", "lock delay", Some("screen-lock"), "lock-delay"),
+        ("privacy", "saved passwords", Some("keyrings"), "saved"),
+        ("privacy", "ssh keys", Some("ssh-keys"), "keys"),
+        ("privacy", "clipboard history", None, "clipboard-history"),
+        ("power", "blank screen", Some("screen-sleep"), "idle-delay"),
+        ("power", "power button", Some("buttons-lid"), "power-button"),
+        ("power", "power mode", None, "mode"),
+        ("panel", "weekday", Some("clock"), "clock-show-weekday"),
+        ("panel", "applets", Some("applets"), "applets"),
+        ("dock", "landscape", Some("layout"), "edge-landscape"),
+        ("dock", "folders", Some("folders"), "folders"),
+        ("dock", "icon size", None, "icon-size"),
+    ];
+    for (page_name, query, expected_subpage, expected_key) in cases {
+        let found = page(page_name)
+            .expect("indexed page")
+            .rows_found(query)
+            .find(|row| row.key == expected_key)
+            .unwrap_or_else(|| {
+                panic!("query {query:?} did not find {expected_key} on {page_name}")
+            });
+        assert_eq!(
+            found.subpage, expected_subpage,
+            "query {query:?} on {page_name} key {expected_key}"
+        );
+    }
 }

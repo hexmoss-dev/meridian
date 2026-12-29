@@ -34,6 +34,7 @@ fn settings() -> Settings {
 #[test]
 fn automatic_lock() {
     let settings = settings();
+    settings.click_on(Role::Button, "Screen Lock");
     settings.click_on(Role::ToggleButton, "Automatic Screen Lock");
     wait_until("the automatic lock off", || {
         !privacy(&settings).automatic_screen_lock
@@ -43,6 +44,7 @@ fn automatic_lock() {
 #[test]
 fn locking_on_switching_away() {
     let settings = settings();
+    settings.click_on(Role::Button, "Screen Lock");
     settings.click_on(Role::ToggleButton, "Lock When Switching Away");
     wait_until("left unlocked on switching away", || {
         !privacy(&settings).lock_on_switch_away
@@ -126,6 +128,7 @@ fn a_removed_app_shows_by_its_kept_icon() {
     })
     .tall(1000);
     settings.open(Page::Privacy);
+    settings.click_on(Role::Button, "Remembered Permissions");
     let (_, y) = forget(&settings);
     settings.wait_kept_icon(300..420, y - 30..y + 30);
 }
@@ -140,6 +143,7 @@ fn a_remembered_screen_share_is_forgotten() {
     let store = store.unwrap();
     settings.open(Page::Privacy);
     wait_until("the share listed", || !store.calls_to("Lookup").is_empty());
+    settings.click_on(Role::Button, "Remembered Permissions");
     settings.session.compositor().settle();
     let (x, y) = forget(&settings);
     let before = settings.session.compositor().screenshot();

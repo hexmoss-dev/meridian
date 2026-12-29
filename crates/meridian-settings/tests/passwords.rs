@@ -127,8 +127,6 @@ const QUESTION: (Role, &str) = (Role::Alert, "Delete “Mail account”?");
 const BLANK: (i32, i32) = (600, 1000);
 
 fn ask_to_delete(settings: &Settings) {
-    let (sx, sy) = settings.place(Role::Button, "Saved Passwords");
-    settings.click_to_open(sx, sy);
     let (x, y) = settings.place_within(&[(Role::Panel, "Mail account")], Role::Button, "Delete");
     settings.click_to_open(x, y);
     settings.place_within(&[QUESTION], Role::Button, "Delete");
@@ -208,8 +206,8 @@ fn a_keyring_is_given_a_new_password() {
 #[test]
 fn an_unlocked_ssh_key_is_locked() {
     let (settings, keyring) = opened();
-    let (sx, sy) = settings.place(Role::Button, "SSH Keys");
-    settings.click_to_open(sx, sy);
+    settings.click_on(Role::Button, "Back");
+    settings.click_on(Role::Button, "SSH Keys");
     settings.click_within(&[KEY_ROW], Role::Button, "Lock");
     wait_until("the key locked", || {
         keyring.calls_to("LockSshKey").iter().any(|call| {
@@ -222,8 +220,8 @@ fn an_unlocked_ssh_key_is_locked() {
 fn a_key_the_keyring_cannot_lock_says_so() {
     let (settings, keyring) = opened_with(false);
     let dimmed = || settings.pixel(BLANK.0, BLANK.1)[0] < 235;
-    let (sx, sy) = settings.place(Role::Button, "SSH Keys");
-    settings.click_to_open(sx, sy);
+    settings.click_on(Role::Button, "Back");
+    settings.click_on(Role::Button, "SSH Keys");
     settings.click_within(&[KEY_ROW], Role::Button, "Lock");
     wait_until("the key asked to lock", || {
         !keyring.calls_to("LockSshKey").is_empty()
@@ -235,12 +233,8 @@ fn a_key_the_keyring_cannot_lock_says_so() {
         .max_by_key(|view| view.width)
         .unwrap();
     settings.click(close.middle().0, close.middle().1);
-    wait_until("the failure closed", || {
-        !settings.access().views(APPLICATION).iter().any(|view| {
-            view.role == Role::Button as u32 && view.name == "Close" && view.width == close.width
-        })
-    });
-    // Closing the SSH Keys dialog restores the un-dimmed page.
+    wait_until("the failure closed", || !dimmed());
+    // Pressing Escape on the SSH Keys subpage returns to the landing page.
     settings.keys(&["Escape"]);
-    wait_until("the SSH Keys dialog closed", || !dimmed());
+    settings.view(&[], Role::Button, "SSH Keys");
 }

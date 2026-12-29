@@ -13,9 +13,6 @@ use crate::{
     window_rules,
 };
 
-/// Names pages went by before they were merged into others.
-pub(super) const FORMER_NAMES: [(&str, &str); 1] = [("passwords", "privacy")];
-
 type Make = fn(&Sender<Message>) -> Box<dyn Page>;
 type MakePreloaded = fn(&Sender<Message>, &Preload) -> Box<dyn Page>;
 type MakeNetwork = fn(&Sender<Message>, Rc<network::Nm>) -> Box<dyn Page>;
@@ -325,12 +322,16 @@ pub(super) fn unavailable_copy(needs: Needs) -> Option<(String, String)> {
 
 impl Settings {
     pub(super) fn component_available(&self, name: &str) -> bool {
-        match meridian_pages::page(name).map_or(Needs::Nothing, meridian_pages::Page::needs) {
-            Needs::Streaming => self.availability.streaming,
-            Needs::Bluetooth => self.availability.bluetooth,
-            Needs::Wifi => self.availability.wifi,
-            Needs::Nothing | Needs::Modem => true,
-        }
+        self.availability.supports(
+            meridian_pages::page(name).map_or(Needs::Nothing, meridian_pages::Page::needs),
+            true,
+        )
+    }
+
+    pub(super) fn subpage_available(&self, page_name: &str, subpage_id: &str) -> bool {
+        let needs = meridian_pages::page(page_name)
+            .map_or(Needs::Nothing, |page| page.subpage_needs(subpage_id));
+        self.availability.supports(needs, true)
     }
 
     pub(super) fn shown_available(&self) -> bool {
@@ -353,10 +354,14 @@ impl Settings {
     }
 
     pub(super) fn show(&mut self, at: usize) {
-        if let Some(page) = self.pages[self.shown].as_mut()
-            && self.shown != at
-        {
-            page.showing(false);
+        if self.shown != at {
+            let had_subpage = self.subpage.reset();
+            if let Some(page) = self.pages[self.shown].as_mut() {
+                if had_subpage {
+                    page.subpage_changed(&self.ui, None);
+                }
+                page.showing(false);
+            }
         }
         self.shown = at;
         self.ui.open = None;
@@ -386,25 +391,66 @@ impl Settings {
         }
     }
 
+    pub(super) fn push_subpage(&mut self, id: String) -> bool {
+        self.ui.open = None;
+        if !self.subpage.push(id) {
+            return false;
+        }
+        if self.shown_available()
+            && let Some(page) = self.pages[self.shown].as_mut()
+        {
+            page.subpage_changed(&self.ui, self.subpage.active());
+        }
+        true
+    }
+
+    pub(super) fn pop_subpage(&mut self) -> bool {
+        self.ui.open = None;
+        if !self.subpage.pop() {
+            return false;
+        }
+        if self.shown_available()
+            && let Some(page) = self.pages[self.shown].as_mut()
+        {
+            page.subpage_changed(&self.ui, None);
+        }
+        true
+    }
+
     pub(super) fn show_named(&mut self, name: &str, reveal_sidebar: bool) {
-        let name = FORMER_NAMES
-            .iter()
-            .find_map(|&(former, now)| (former == name).then_some(now))
-            .unwrap_or(name);
-        if let Some(at) = in_order().position(|entry| entry.name == name) {
-            self.show(at);
-            if self.narrow.get() {
-                self.narrow_sidebar_open.set(false);
-                self.search.clear();
-            }
-            if reveal_sidebar
-                && self.search.trim().is_empty()
-                && let Some(entry) = in_order().nth(at)
-            {
-                self.sender.reveal(("sidebar", entry.name));
+        if let Some(target) = meridian_pages::resolve(name) {
+            self.show_target(target.page, target.subpage, reveal_sidebar);
+            if let Some(row) = target.row {
+                self.sender.reveal(row);
             }
         } else {
             tracing::warn!("no page {name}");
+        }
+    }
+
+    pub(super) fn show_target(&mut self, name: &str, subpage: Option<&str>, reveal_sidebar: bool) {
+        let Some(at) = in_order().position(|entry| entry.name == name) else {
+            tracing::warn!("no page {name}");
+            return;
+        };
+        self.show(at);
+        match subpage {
+            Some(id) => {
+                let _ = self.push_subpage(id.to_owned());
+            }
+            None => {
+                let _ = self.pop_subpage();
+            }
+        }
+        if self.narrow.get() {
+            self.narrow_sidebar_open.set(false);
+            self.search.clear();
+        }
+        if reveal_sidebar
+            && self.search.trim().is_empty()
+            && let Some(entry) = in_order().nth(at)
+        {
+            self.sender.reveal(("sidebar", entry.name));
         }
     }
 

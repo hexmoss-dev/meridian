@@ -95,6 +95,12 @@ fn layout_section_renders_density_and_submenus_rows() {
     assert!(app.shows("Layout"));
     assert!(app.shows("Density"));
     assert!(app.shows("Submenus"));
+    assert!(app.shows("Glass"));
+    assert!(app.shows("Window Controls"));
+    assert!(app.shows("Window Borders"));
+    assert!(app.shows("Animations"));
+
+    app.send(Shown::PushSubpage("window-controls".to_owned()));
     assert!(app.shows("Colored Window Buttons"));
     assert!(
         app.shows("Use red, yellow, and green colors for close, minimize, and maximize buttons")

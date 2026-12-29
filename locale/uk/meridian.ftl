@@ -1756,3 +1756,30 @@ could-not-join-wifi = Не вдалося підключитися до мере
 could-not-connect-bluetooth = Не вдалося підключитися до пристрою Bluetooth.
 could-not-disconnect-bluetooth = Не вдалося відключити пристрій Bluetooth.
 could-not-pair-bluetooth = Не вдалося створити пару з пристроєм Bluetooth.
+window-controls = Кнопки вікон
+keyrings-and-passwords = Сховища ключів і паролі
+no-ssh-keys = Немає ключів SSH
+remembered-permissions-count =
+    { $count ->
+        [one] { $count } дозвіл
+        [few] { $count } дозволи
+        [many] { $count } дозволів
+       *[other] { $count } дозволів
+    }
+screen-and-sleep = Екран і сон
+power-buttons-and-lid = Кнопка живлення і кришка
+applets-count =
+    { $count ->
+        [one] { $count } аплет
+        [few] { $count } аплети
+        [many] { $count } аплетів
+       *[other] { $count } аплетів
+    }
+clock-time-only = Лише час
+folders-count =
+    { $count ->
+        [one] { $count } тека
+        [few] { $count } теки
+        [many] { $count } тек
+       *[other] { $count } тек
+    }

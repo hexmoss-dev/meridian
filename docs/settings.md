@@ -2,8 +2,11 @@
 
 The Settings app, `meridian-settings`, has a sidebar of pages in five sections.
 `meridian-settings PAGE` opens one directly, by the name given after each page
-below, as in `meridian-settings window-rules`. The always-visible search pill
-at the top of the sidebar finds pages and settings too.
+below, as in `meridian-settings window-rules`. Pages with level-2 subpages also
+accept `PAGE/SUBPAGE` paths (such as `meridian-settings appearance/glass` or
+`meridian-settings privacy/keyrings`) as well as the `passwords` alias. The
+always-visible search pill at the top of the sidebar finds pages, subpages, and
+settings too.
 
 ## Devices
 
@@ -15,7 +18,7 @@ at the top of the sidebar finds pages and settings too.
 | Network | `network` | Airplane Mode (switches Wi-Fi, Bluetooth, and mobile modems off together and restores those that were on); wired connections, tethered phones, and VPNs with details; Tailscale status, exit node, tailnet address, and online peers; and read-only libvirt virtual networks. Meridian keeps no proxy setting: apps read `http_proxy`, `https_proxy`, and `no_proxy`. |
 | Bluetooth | `bluetooth` | Devices (with battery levels when reported), pairing, and per-device rename, connect, trust, and forget. Renames this computer's Bluetooth alias and keeps it discoverable while the page is open. Pairing requests are answered by the shell. |
 | Sound | `sound` | Output and input devices with volume, live levels while open, balance, Test Speakers per channel, device profiles (such as HDMI, analog, A2DP, or HFP), and Louder Than 100%. Under Alerts: desktop sounds, sound theme, volume, and app bells; under Volume Keys: step size. The Apps row opens per-app volume, mute, and output device overrides, remembered per app. |
-| Power | `power` | Power mode, battery percentage in the panel, screen blanking (dimming to a quarter brightness for the last sixth of that time until any input), Automatic Sleep (15 minutes on battery by default, never while plugged in, paused while media plays), and power button action (Sleep by default, or Power Off). When sleep is refused, displays go dark and lock if Automatic Screen Lock is on. On a tablet, the power button toggles the screen and Double Tap to Wake replaces that row. |
+| Power | `power` | Power mode, battery status, history, and low-battery thresholds on the landing page, with subpages for Screen & Sleep (`power/screen-sleep`: screen blanking and Automatic Sleep) and Power Buttons & Lid (`power/buttons-lid`: power button and lid close actions, or Double Tap to Wake and cover sleep on a tablet). When sleep is refused, displays go dark and lock if Automatic Screen Lock is on. |
 | Keyboard | `keyboard` | Input source layouts in switching order, key repeat, and on-screen keyboard controls (landscape and portrait layout modes, key-press sound and volume, number row, glide typing, suggestions, autocorrect, and saved words). |
 | Keyboard Shortcuts | `shortcuts` | Built-in, custom, and app-requested shortcuts. See [shortcuts](shortcuts.md). |
 | Mouse & Touchpad | `mouse` | Pointer hiding while typing or idle; mouse primary button, speed, acceleration (flat by default), and natural scrolling; touchpad disable while typing, speed, tap to click, natural scrolling, scrolling, and secondary click. |
@@ -24,7 +27,7 @@ at the top of the sidebar finds pages and settings too.
 
 | Page | Argument | Summary |
 | --- | --- | --- |
-| Appearance | `appearance` | Light or dark style and schedule, accent color, glass, desktop surfaces, wallpaper, colored window buttons, window borders, and motion. See [appearance](appearance.md). |
+| Appearance | `appearance` | Light or dark style and schedule, accent color, surface tint and shadows, density, submenus, and wallpaper on the landing page, with subpages for Glass (`appearance/glass`), Corners (`appearance/corners`), Window Controls (`appearance/window-controls`), Window Borders (`appearance/window-borders`), and Animations (`appearance/animations`). See [appearance](appearance.md). |
 | Themes | `themes` | GTK 3, icon, and cursor themes and cursor size. See [appearance](appearance.md). |
 | Fonts | `fonts` | Interface, document, monospace, and title fonts, hinting, antialiasing, and text scaling. See [appearance](appearance.md). |
 
@@ -32,8 +35,8 @@ at the top of the sidebar finds pages and settings too.
 
 | Page | Argument | Summary |
 | --- | --- | --- |
-| Panel | `panel` | Panel style (Transparent by default), size, clock options, and applets including standalone status indicators and Notification Center. See [the panel and the dock](panel-and-dock.md). |
-| Dock | `dock` | Dock position, style, auto-hide, icon size, magnification, pinned apps, and applets (including opt-in Force Quit in running apps' menus). See [the panel and the dock](panel-and-dock.md). |
+| Panel | `panel` | Panel style (Transparent by default) and size on the landing page, with subpages for Clock (`panel/clock`) and Applets (`panel/applets`, including standalone status indicators, Notification Center, and applet sources). See [the panel and the dock](panel-and-dock.md). |
+| Dock | `dock` | Dock style, auto-hide, icon size, magnification, workspace filtering, and live previews on the landing page, with subpages for Layout (`dock/layout`), Applets (`dock/applets`, including opt-in Force Quit in running apps' menus), and Folders (`dock/folders`). See [the panel and the dock](panel-and-dock.md). |
 | Control Center | `control-center` | Card layout options and Custom Tiles (buttons running a command, or toggles with on, off, and status commands where exit status 0 marks the tile active and the first output line shows under the title). Arrange tiles directly in the Control Center with Edit Controls. |
 | Notifications | `notifications` | Do Not Disturb (manual and scheduled), lock screen visibility, and per-app notification controls. |
 | Behavior | `behaviour` | Window cascading, Super button bindings, terminal swallowing, Num Lock at start, Performance Overlay, focused-app CPU/VRAM priority, desktop icons, and screenshot/recording folders and encoding options. |
@@ -62,7 +65,7 @@ system reports the wrong kind, `meridian settings set device device-type tablet`
 | Streaming | `streaming` | Enable incoming remote streaming, pair client devices, connect to paired computers, and toggle live overview previews. See [streaming](streaming.md). |
 | Date & Time | `date-time` | Automatic or manual clock, time zone, and 12/24-hour time format. |
 | Screen Time | `screen-time` | Off by default. Tracks daily screen-on time and per-app foreground time over the Last 7 Days while a display is lit and unlocked, keeping four weeks and deleting all recorded data when turned off. |
-| Privacy & Security | `privacy` | Screen Lock (automatic lock, delay, and Lock When Switching Away), opt-in Clipboard History (off by default), Remembered Permissions (screen sharing, remote control, and shortcut-inhibition grants that can each be forgotten), keyrings, saved passwords, and SSH keys. See [keyring](keyring.md). |
+| Privacy & Security | `privacy` | Clipboard History toggle and live summaries on the landing page, with subpages for Screen Lock (`privacy/screen-lock`), Remembered Permissions (`privacy/remembered-sharing`), Keyrings & Passwords (`privacy/keyrings`, also opened by `meridian-settings passwords`), and SSH Keys (`privacy/ssh-keys`). See [keyring](keyring.md). |
 | Users | `users` | Account picture, name, password, and lock-screen PIN (changing either requires your password). Administrators also add or remove accounts and toggle administrator privileges. See [lock and login](lock-and-login.md). |
 | About | `about` | Device name, hardware details, OS and kernel versions, and Meridian version information. |
 

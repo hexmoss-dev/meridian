@@ -29,8 +29,15 @@ use self::{
 use crate::{
     config,
     dark_choice::DarkChoice,
-    window::{Message as Shown, Page, Preload, Ui},
+    rows::subpage_row,
+    window::{Message as Shown, Page, Preload, SubpageView, Ui},
 };
+
+const SUBPAGE_GLASS: &str = "glass";
+const SUBPAGE_CORNERS: &str = "corners";
+const SUBPAGE_WINDOW_CONTROLS: &str = "window-controls";
+const SUBPAGE_WINDOW_BORDERS: &str = "window-borders";
+const SUBPAGE_ANIMATIONS: &str = "animations";
 
 const SWATCH: f32 = 24.0;
 const DRAFT: &str = "background-color";
@@ -308,14 +315,37 @@ impl Page for Appearance {
                 .spacing(12.0)
                 .key("style-section")
                 .into(),
-            Self::corners_group(ui),
             Self::layout_group(),
             self.background_groups(),
-            Self::shell_group(ui),
-            Self::windows_group(ui),
-            Self::motion_group(ui),
+            Self::subpages_group(),
         ];
         sections(parts).into()
+    }
+
+    fn subpage(&self, ui: &Ui, id: &str) -> Option<SubpageView> {
+        match id {
+            SUBPAGE_GLASS => Some(SubpageView::new(
+                tr!("glass"),
+                sections([Self::shell_group(ui)]),
+            )),
+            SUBPAGE_CORNERS => Some(SubpageView::new(
+                tr!("corners"),
+                sections([Self::corners_group(ui)]),
+            )),
+            SUBPAGE_WINDOW_CONTROLS => Some(SubpageView::new(
+                tr!("window-controls"),
+                sections([Self::window_controls_group()]),
+            )),
+            SUBPAGE_WINDOW_BORDERS => Some(SubpageView::new(
+                tr!("window-borders"),
+                sections([Self::borders_group()]),
+            )),
+            SUBPAGE_ANIMATIONS => Some(SubpageView::new(
+                tr!("animations"),
+                sections([Self::motion_group(ui)]),
+            )),
+            _ => None,
+        }
     }
 
     fn pinned(&self, corner_scale: f32) -> Option<View<Shown>> {

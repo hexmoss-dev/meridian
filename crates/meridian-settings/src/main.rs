@@ -103,19 +103,18 @@ fn shown(arguments: &[String]) -> Vec<Message> {
     let Some(page) = arguments.first() else {
         return Vec::new();
     };
-    let mut shown = vec![Message::Show(page.clone())];
     let owner = match page.as_str() {
-        "panel" => Some(applets::Owner::Panel),
-        "dock" => Some(applets::Owner::Dock),
+        "panel" => Some((applets::Owner::Panel, "panel/applets")),
+        "dock" => Some((applets::Owner::Dock, "dock/applets")),
         _ => None,
     };
-    if let (Some(owner), Some(instance)) = (owner, arguments.get(1)) {
-        shown.push(Message::Applets(
-            owner,
-            applets::Message::Settings(instance.clone()),
-        ));
+    if let (Some((owner, target)), Some(instance)) = (owner, arguments.get(1)) {
+        return vec![
+            Message::Show(target.to_owned()),
+            Message::Applets(owner, applets::Message::Settings(instance.clone())),
+        ];
     }
-    shown
+    vec![Message::Show(page.clone())]
 }
 
 fn set_wallpaper(picture: &meridian_desktop::Target) -> ExitCode {

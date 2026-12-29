@@ -224,3 +224,32 @@ fn search_card_uses_frosted_tier_card_glass_with_scheme_locked_ink() {
         assert_eq!(style.glass(Tier::Card).foreground, expected_ink);
     }
 }
+
+#[test]
+fn settings_search_hides_streaming_matches_when_stream_package_is_absent() {
+    use meridian_pages::Availability;
+
+    use super::results::matching_settings_pages;
+
+    let without_stream = Availability {
+        streaming: false,
+        bluetooth: true,
+        wifi: true,
+    };
+    let with_stream = Availability::all();
+
+    let absent_streaming: Vec<&str> = matching_settings_pages("streaming", without_stream, false)
+        .into_iter()
+        .map(|page| page.name)
+        .collect();
+    assert!(
+        !absent_streaming.contains(&"streaming"),
+        "streaming query must not match when meridian-stream is absent: {absent_streaming:?}"
+    );
+
+    let present_streaming: Vec<&str> = matching_settings_pages("streaming", with_stream, false)
+        .into_iter()
+        .map(|page| page.name)
+        .collect();
+    assert!(present_streaming.contains(&"streaming"));
+}

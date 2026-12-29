@@ -4,11 +4,13 @@ use meridian_config::groups;
 use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Paint, Steps, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
-    color_of, combo_row, empty, expander_row, label, list_row, parse_hex, row, section, slider,
-    spin_button,
+    color_of, combo_row, empty, label, list_row, parse_hex, row, section, slider, spin_button,
 };
 
-use super::{Appearance, Chosen, Message, SWATCH};
+use super::{
+    Appearance, Chosen, Message, SUBPAGE_ANIMATIONS, SUBPAGE_CORNERS, SUBPAGE_GLASS,
+    SUBPAGE_WINDOW_BORDERS, SUBPAGE_WINDOW_CONTROLS, SWATCH, subpage_row,
+};
 use crate::{
     config,
     window::{Message as Shown, Ui},
@@ -115,16 +117,65 @@ impl Appearance {
         section(tr!("shell")).rows(rows).key("shell").into()
     }
 
-    pub(super) fn windows_group(ui: &Ui) -> View<Shown> {
+    pub(super) fn subpages_group() -> View<Shown> {
+        let glass = config::get::<groups::Glass>();
+        let appearance = config::get::<groups::Appearance>();
+        let borders = config::get::<groups::WindowBorders>();
+        let motion = config::get::<groups::Motion>();
+        let buttons_left = button_layout_on_left(&config::get::<groups::Windows>().button_layout);
+        let on_off = |on: bool| if on { tr!("on") } else { tr!("off") };
+        let corners_name = match appearance.corners {
+            groups::Corners::None => tr!("none"),
+            groups::Corners::Small => tr!("small"),
+            groups::Corners::Default => tr!("default"),
+            groups::Corners::Large => tr!("large"),
+            groups::Corners::Largest => tr!("largest"),
+        };
+        let rows = [
+            subpage_row(
+                tr!("glass"),
+                on_off(glass.enabled),
+                SUBPAGE_GLASS,
+                "glass-link",
+            ),
+            subpage_row(
+                tr!("corners"),
+                corners_name,
+                SUBPAGE_CORNERS,
+                "corners-link",
+            ),
+            subpage_row(
+                tr!("window-controls"),
+                if buttons_left {
+                    tr!("left")
+                } else {
+                    tr!("right")
+                },
+                SUBPAGE_WINDOW_CONTROLS,
+                "window-controls-link",
+            ),
+            subpage_row(
+                tr!("window-borders"),
+                on_off(borders.enabled),
+                SUBPAGE_WINDOW_BORDERS,
+                "window-borders-link",
+            ),
+            subpage_row(
+                tr!("animations"),
+                on_off(motion.animations),
+                SUBPAGE_ANIMATIONS,
+                "animations-link",
+            ),
+        ];
+        section("").rows(rows).key("appearance-subpages").into()
+    }
+
+    pub(super) fn window_controls_group() -> View<Shown> {
         // The rows offer three sets of buttons on either side. A layout
         // written elsewhere shows as the set it comes closest to, and is
         // only rewritten when one of the rows is changed.
         let layout = config::get::<groups::Windows>().button_layout;
-        let left = match (layout.find("close"), layout.find(':')) {
-            (Some(close), Some(colon)) => close < colon,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
+        let left = button_layout_on_left(&layout);
         let buttons = if layout.contains("maximize") {
             2
         } else {
@@ -137,7 +188,7 @@ impl Appearance {
                 "close:".to_owned()
             };
         });
-        let mut rows = vec![
+        let rows = vec![
             combo_row(
                 tr!("titlebar-buttons"),
                 &[
@@ -169,50 +220,45 @@ impl Appearance {
                 tr!("use-red-yellow-and-green-colors-for-window-buttons"),
             ),
         ];
-        rows.push(Self::borders_row(ui));
         section(tr!("windows")).rows(rows).key("windows").into()
     }
 
-    fn borders_row(ui: &Ui) -> View<Shown> {
-        const BORDERS: &str = "window-borders";
+    pub(super) fn borders_group() -> View<Shown> {
         let borders = config::get::<groups::WindowBorders>();
-        let expanded = ui.is_expanded(BORDERS);
-        let enable = if borders.enabled {
-            config::changing::<groups::WindowBorders>(|borders| borders.enabled = false)
-        } else {
-            Shown::Both(Rc::from([
-                config::changing::<groups::WindowBorders>(|borders| borders.enabled = true),
-                Shown::Expand(BORDERS.to_owned(), true),
-            ]))
-        };
         let colors = |others, title: String| {
-            gradient_row(&borders, others, title).enabled(!borders.default_colors)
+            gradient_row(&borders, others, title)
+                .enabled(borders.enabled && !borders.default_colors)
         };
         let (least, most) = groups::WindowBorders::WIDTH.into_inner();
-        expander_row(
-            tr!("window-borders"),
-            [
-                config::switch::<groups::WindowBorders>(
-                    |borders| &mut borders.default_colors,
-                    "window-border-default",
-                    tr!("default-colors"),
-                    String::new(),
-                ),
-                config::spin::<groups::WindowBorders>(
-                    |borders| &mut borders.width,
-                    "window-border-width",
-                    tr!("width"),
-                    tr!("in-pixels"),
-                    Steps::new(f64::from(least), f64::from(most), 1.0),
-                ),
-                colors(false, tr!("focused-window")),
-                colors(true, tr!("other-windows")),
-            ],
-        )
-        .on_expand(expanded, Shown::Expand(BORDERS.to_owned(), !expanded))
-        .enable_switch(borders.enabled, enable)
-        .key(BORDERS)
-        .into()
+        let rows = [
+            config::switch::<groups::WindowBorders>(
+                |borders| &mut borders.enabled,
+                "window-borders",
+                tr!("window-borders"),
+                String::new(),
+            ),
+            config::switch::<groups::WindowBorders>(
+                |borders| &mut borders.default_colors,
+                "window-border-default",
+                tr!("default-colors"),
+                String::new(),
+            )
+            .enabled(borders.enabled),
+            config::spin::<groups::WindowBorders>(
+                |borders| &mut borders.width,
+                "window-border-width",
+                tr!("width"),
+                tr!("in-pixels"),
+                Steps::new(f64::from(least), f64::from(most), 1.0),
+            )
+            .enabled(borders.enabled),
+            colors(false, tr!("focused-window")),
+            colors(true, tr!("other-windows")),
+        ];
+        section(tr!("window-borders"))
+            .rows(rows)
+            .key("window-borders-section")
+            .into()
     }
 
     fn animation_speed_row(ui: &Ui, motion: &groups::Motion) -> View<Shown> {
@@ -276,6 +322,14 @@ impl Appearance {
             .enabled(motion.animations),
         ];
         section(tr!("animations")).rows(rows).key("motion").into()
+    }
+}
+
+fn button_layout_on_left(layout: &str) -> bool {
+    match (layout.find("close"), layout.find(':')) {
+        (Some(close), Some(colon)) => close < colon,
+        (Some(_), None) => true,
+        (None, _) => false,
     }
 }
 

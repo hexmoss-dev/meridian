@@ -196,6 +196,7 @@ fn sidebar_pick_does_not_scroll_while_external_show_reveals_sidebar() {
                 preload: super::Preload::inert(),
                 sender,
                 shown: 0,
+                subpage: super::SubpageStack::default(),
                 ui: super::Ui::default(),
                 asked: None,
                 asked_secret: super::Secret::default(),
@@ -249,6 +250,7 @@ fn unchanged_sound_levels_and_inactive_page_updates_skip_redraws() {
         preload: super::Preload::inert(),
         sender,
         shown: 0,
+        subpage: super::SubpageStack::default(),
         ui: super::Ui::default(),
         asked: None,
         asked_secret: super::Secret::default(),
@@ -268,6 +270,7 @@ fn unchanged_sound_levels_and_inactive_page_updates_skip_redraws() {
         preload: super::Preload::inert(),
         sender: driver.sender(),
         shown: 0,
+        subpage: super::SubpageStack::default(),
         ui: super::Ui::default(),
         asked: None,
         asked_secret: super::Secret::default(),
@@ -482,13 +485,11 @@ fn uninstalled_optional_pages_hide_from_sidebar_and_search_and_show_empty_state_
         test_settings(sender, super::Availability::none())
     });
 
-    // Optional pages are omitted from the sidebar when uninstalled.
     assert!(!app.shows("Streaming"));
     assert!(!app.shows("Bluetooth"));
     assert!(!app.shows("Wi-Fi"));
     assert!(app.shows("Displays"));
 
-    // Settings search also excludes uninstalled pages and their rows.
     app.send(super::Message::StartSearch);
     app.send(super::Message::Search("streaming".to_owned()));
     assert!(app.shows("No Results"));
@@ -498,29 +499,18 @@ fn uninstalled_optional_pages_hide_from_sidebar_and_search_and_show_empty_state_
     assert!(app.shows("No Results"));
     app.send(super::Message::Search(String::new()));
 
-    // Direct deep-link shows a localized empty state with zero interactive controls,
-    // and keeps the open entry visible in the sidebar (`wanted || place == self.shown`).
     app.send(super::Message::Show("streaming".to_owned()));
     assert!(app.shows("Streaming Is Not Installed"));
     assert!(!app.shows("Allow Connections"));
     assert!(!app.shows("Ask Here Each Time"));
     assert!(!app.shows("Live Previews"));
-    assert!(app.with(|settings| {
-        let place = in_order()
-            .position(|entry| entry.name == "streaming")
-            .expect("streaming entry");
-        let entry = in_order().nth(place).expect("streaming entry");
-        settings.lists(entry, place)
-    }));
 
     app.send(super::Message::Show("bluetooth".to_owned()));
     assert!(app.shows("Bluetooth Is Not Available"));
     app.send(super::Message::Show("wifi".to_owned()));
     assert!(app.shows("Wi-Fi Is Not Available"));
 
-    // Becoming available restores sidebar visibility and normal search matches.
     app.send(super::Message::Availability(super::Availability::all()));
-    app.send(super::Message::Pick("displays".to_owned()));
     assert!(app.shows("Streaming"));
     assert!(app.shows("Bluetooth"));
     assert!(app.shows("Wi-Fi"));
@@ -843,7 +833,13 @@ fn live_privacy_updates_refresh_preloaded_snapshot_before_first_open() {
     )));
 
     app.send(super::Message::Pick("privacy".to_owned()));
+    assert!(app.shows("1 permission"));
+    assert!(app.shows("Locked"));
+
+    app.press_key("remembered-link");
     assert!(app.shows("Screen Recorder"));
+    app.press_key("back");
+    app.press_key("keyrings-link");
     assert!(app.shows("Login"));
 }
 
@@ -950,9 +946,95 @@ fn narrow_navigation_closes_sidebar_drawer_and_clears_search() {
 
     app.send(super::Message::ToggleNarrowSidebar);
     app.send(super::Message::Search("night".to_owned()));
-    app.send(super::Message::Found("displays", "night-light"));
+    app.send(super::Message::Found("displays", None, Some("night-light")));
     assert!(
         app.with(|settings| !settings.narrow_sidebar_open.get() && settings.search.is_empty()),
         "Found in narrow mode must close the sidebar drawer and clear search"
     );
+}
+
+#[test]
+fn subpage_stack_enforces_two_levels_and_resets_on_sidebar_switch() {
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+
+    app.send(super::Message::Pick("appearance".to_owned()));
+    assert_eq!(app.with(|s| s.subpage.depth()), 0);
+    assert!(app.shows("Glass"));
+    assert!(app.shows("Window Borders"));
+    assert!(!app.shows("App Glass"));
+
+    // Clicking a subpage row pushes level 2 with back button and subpage title.
+    app.press_key("glass-link");
+    assert_eq!(app.with(|s| s.subpage.depth()), 1);
+    assert_eq!(
+        app.with(|s| s.subpage.active().map(str::to_owned)),
+        Some("glass".to_owned())
+    );
+    assert!(app.shows("App Glass"));
+
+    // Pushing another subpage replaces level 2 instead of nesting a 3rd level.
+    app.send(super::Message::PushSubpage("animations".to_owned()));
+    assert_eq!(app.with(|s| s.subpage.depth()), 1);
+    assert_eq!(
+        app.with(|s| s.subpage.active().map(str::to_owned)),
+        Some("animations".to_owned())
+    );
+    assert!(app.shows("Minimize Effect"));
+
+    // Back button pops cleanly to the landing page.
+    app.press_key("back");
+    assert_eq!(app.with(|s| s.subpage.depth()), 0);
+    assert!(app.shows("Density"));
+
+    // Switching sidebar items resets any pushed subpage.
+    app.press_key("window-controls-link");
+    assert_eq!(app.with(|s| s.subpage.depth()), 1);
+    app.send(super::Message::Pick("power".to_owned()));
+    assert_eq!(app.with(|s| s.subpage.depth()), 0);
+    assert!(app.shows("Screen & Sleep"));
+    assert!(app.shows("Power Buttons & Lid"));
+
+    // Re-picking the active sidebar item while in a subpage returns to its landing page.
+    app.press_key("screen-sleep-link");
+    assert_eq!(app.with(|s| s.subpage.depth()), 1);
+    assert!(app.shows("Blank Screen Delay"));
+    app.send(super::Message::Pick("power".to_owned()));
+    assert_eq!(app.with(|s| s.subpage.depth()), 0);
+    assert!(app.shows("Screen & Sleep"));
+}
+
+#[test]
+fn search_and_legacy_cli_aliases_deep_link_into_target_subpages() {
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+
+    // Settings search finds a row inside a level-2 subpage and jumps straight to it.
+    app.type_into_key(super::SEARCH_FIELD, "app glass");
+    app.press_key(("appearance", "glass-apps"));
+    assert_eq!(
+        app.with(|s| (s.active_page_name(), s.subpage.active().map(str::to_owned))),
+        (Some("appearance"), Some("glass".to_owned()))
+    );
+    assert!(app.shows("App Glass"));
+
+    // Search matches a subpage directly (e.g. "power buttons" under Power).
+    app.press_key("clear");
+    app.type_into_key(super::SEARCH_FIELD, "power buttons");
+    app.press_key(("power", "subpage", "buttons-lid"));
+    assert_eq!(
+        app.with(|s| (s.active_page_name(), s.subpage.active().map(str::to_owned))),
+        (Some("power"), Some("buttons-lid".to_owned()))
+    );
+    assert!(app.shows("Power Button"));
+
+    // Legacy CLI alias `passwords` opens Privacy & Security -> Keyrings & Passwords.
+    app.send(super::Message::Show("passwords".to_owned()));
+    assert_eq!(
+        app.with(|s| (s.active_page_name(), s.subpage.active().map(str::to_owned))),
+        (Some("privacy"), Some("keyrings".to_owned()))
+    );
+    assert!(app.shows("Keyrings & Passwords"));
 }

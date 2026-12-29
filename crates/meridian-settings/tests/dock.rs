@@ -59,6 +59,7 @@ fn applets() -> Settings {
     ))
     .tall(1500);
     settings.open(Page::Dock);
+    settings.click_on(Role::Button, "Applets");
     settings
 }
 
@@ -68,6 +69,7 @@ fn folders() -> Settings {
     ))
     .tall(1800);
     settings.open(Page::Dock);
+    settings.click_on(Role::Button, "Folders");
     settings
 }
 
@@ -90,6 +92,7 @@ fn the_dock_s_style_and_its_own_colour() {
 #[test]
 fn the_dock_along_the_right_in_landscape() {
     let settings = settings();
+    settings.click_on(Role::Button, "Layout");
     settings.choose("Position in Landscape", &["End"]);
     wait_until("edge-landscape", || {
         dock(&settings).edge_landscape == groups::DockEdge::Right
@@ -330,9 +333,16 @@ fn dragging_the_trash_first() {
 
 #[test]
 fn the_trash_goes_to_the_end_of_a_dock_along_its_whole_edge() {
-    let settings = applets();
+    let settings = Settings::start(Session::builder().size(1600, 1600).config::<groups::Dock>(
+        |dock| dock.folders = vec!["file:///home/someone/Projects".to_owned()],
+    ))
+    .tall(1500)
+    .at(Page::Dock);
+    settings.click_on(Role::Button, "Layout");
     settings.click_on(Role::ToggleButton, "Along the Whole Edge");
     wait_until("whole-edge", || dock(&settings).whole_edge);
+    settings.click_on(Role::Button, "Back");
+    settings.click_on(Role::Button, "Applets");
     let (x, y) = settings.place_within(&[CENTER, (Role::Panel, "Trash")], Role::Button, "Menu");
     settings.click_to_open(x, y);
     settings.click_on(Role::MenuItem, "Move to End");

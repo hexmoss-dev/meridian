@@ -138,6 +138,21 @@ pub fn nav_row(
         .into()
 }
 
+/// A navigation row that pushes a level-2 subpage of the current Settings page.
+pub fn subpage_row(
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    subpage: &'static str,
+    key: &'static str,
+) -> View<Message> {
+    nav_row(
+        title,
+        subtitle,
+        Message::PushSubpage(subpage.to_owned()),
+        key,
+    )
+}
+
 /// The session clock format read from `panel.clock_format`.
 pub fn clock_format() -> meridian_time::Clock {
     match config::get::<groups::Panel>().clock_format {

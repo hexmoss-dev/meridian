@@ -4,11 +4,12 @@
 mod catalog;
 mod preload;
 mod question;
+mod subpage;
+mod ui;
 
 use meridian_locale::tr;
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -18,8 +19,8 @@ use meridian_pages::{Availability, Probe};
 use meridian_toolkit::{
     Align, App, Body, Context, Display, Insets, Keystroke, Keysym, Modifiers, Placed, Role, Scroll,
     Secret, Sender, Subscription, Timer, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    WidgetLook, empty, empty_state, label, overlay, paint, search_entry, sidebar, sidebar_item,
-    sidebar_title, subscription, surface::Output, toast,
+    WidgetLook, empty, label, overlay, paint, search_entry, sidebar, sidebar_item, sidebar_title,
+    subscription, surface::Output, toast,
 };
 
 #[cfg(test)]
@@ -27,13 +28,16 @@ pub(crate) use self::preload::Message as PreloadMessage;
 #[cfg(test)]
 use self::question::{asked_answer_enabled, asked_has_text};
 use self::{
-    catalog::{SECTIONS, in_order, unavailable_copy},
+    catalog::{Entry, SECTIONS, in_order},
     preload::{follow_modems, probe_availability},
     question::{ASKED_FIELD, question_view},
+    subpage::SubpageStack,
 };
 pub use self::{
     preload::Preload,
     question::{Asked, Reply},
+    subpage::SubpageView,
+    ui::{Toast, Ui},
 };
 use crate::{
     about, appearance, applet_sources, applets, autostart, behaviour, bluetooth, config,
@@ -56,6 +60,16 @@ pub trait Page {
     }
 
     fn view(&self, ui: &Ui) -> View<Message>;
+
+    /// Renders the level-2 subpage `id` of this page, or `None` when none
+    /// matches.
+    fn subpage(&self, _ui: &Ui, _id: &str) -> Option<SubpageView> {
+        None
+    }
+
+    /// Notified whenever this page's active level-2 subpage changes (`None` =
+    /// landing page).
+    fn subpage_changed(&mut self, _ui: &Ui, _id: Option<&str>) {}
 
     /// What it shows over the window, with the window shaded under it.
     fn dialog(&self, _ui: &Ui) -> Option<View<Message>> {
@@ -92,90 +106,8 @@ const SEARCH_SIDES: f32 = 9.0;
 const SEARCH_SYMBOL_OPACITY: f32 = 0.55;
 const FOUND_INDENT: f32 = 42.0;
 
-const DIALOG_HEADER: f32 = 47.0;
-const DIALOG_CLEAR: f32 = 20.0;
-const DIALOG_CLEAR_FROM: f32 = 680.0;
-const DIALOG_CLEAR_GROWTH: f32 = 25.0 / 220.0;
-
 const TOAST_FOR: Duration = Duration::from_secs(5);
 const SEARCH_FIELD: &str = "search-field";
-
-/// What is shown for a moment over the pages, which only one at a time
-/// is: a combo row's menu, by the row's id.
-#[derive(Default)]
-pub struct Ui {
-    pub(super) open: Option<String>,
-    drafts: HashMap<String, String>,
-    editing: Option<String>,
-    sliding: Option<(&'static str, f64)>,
-    expanded: HashSet<String>,
-    outputs: Rc<[Output]>,
-    pub(super) modems: Rc<[Modem]>,
-    height: Cell<f32>,
-    display: Option<Display>,
-    motor: bool,
-}
-
-impl Ui {
-    pub fn is_open(&self, id: &str) -> bool {
-        self.open.as_deref() == Some(id)
-    }
-
-    pub fn is_expanded(&self, id: &str) -> bool {
-        self.expanded.contains(id)
-    }
-
-    /// How tall a dialog's content grows at most, filling the window
-    /// but for room around it.
-    pub fn dialog_room(&self) -> f32 {
-        let height = self.height.get();
-        let clear = DIALOG_CLEAR + (height - DIALOG_CLEAR_FROM).max(0.0) * DIALOG_CLEAR_GROWTH;
-        (height - DIALOG_HEADER - 2.0 * clear).max(DIALOG_HEADER)
-    }
-
-    /// The connection images are handed to the compositor on.
-    pub fn display(&self) -> Option<&Display> {
-        self.display.as_ref()
-    }
-
-    /// The displays there are.
-    pub fn outputs(&self) -> &[Output] {
-        &self.outputs
-    }
-
-    /// Whether the device has a vibration motor.
-    pub fn motor(&self) -> bool {
-        self.motor
-    }
-
-    /// The mobile modems `ModemManager` tells of.
-    pub fn modems(&self) -> &[Modem] {
-        &self.modems
-    }
-
-    pub fn draft(&self, id: &str) -> Option<&str> {
-        self.drafts.get(id).map(String::as_str)
-    }
-
-    /// Where the slider over the number `key` is held, while it is.
-    pub fn sliding(&self, key: &str) -> Option<f64> {
-        (self.sliding).and_then(|(held, value)| (held == key).then_some(value))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_sliding(&mut self, key: &'static str, value: Option<f64>) {
-        self.sliding = value.map(|value| (key, value));
-    }
-}
-
-/// Something done, told for a moment along the bottom of the window.
-pub struct Toast {
-    pub text: String,
-    /// The label of its button, and what pressing it tells.
-    pub action: Option<(String, Message)>,
-    /// Told once it goes without its button pressed.
-    pub gone: Option<Message>,
-}
 
 #[derive(Clone)]
 pub enum Message {
@@ -193,8 +125,13 @@ pub enum Message {
     SearchFocused(bool),
     /// The floating sidebar toggled or dismissed in narrow mode.
     ToggleNarrowSidebar,
-    /// The page of this name at the row of this key, as the search found it.
-    Found(&'static str, &'static str),
+    /// Pushes a level-2 subpage on the active Settings page.
+    PushSubpage(String),
+    /// Pops the active level-2 subpage back to its landing page.
+    PopSubpage,
+    /// The page of this name, optional level-2 subpage, and optional row key
+    /// to scroll to, as search or an in-page link found it.
+    Found(&'static str, Option<&'static str>, Option<&'static str>),
     /// The window was asked to close.
     Close,
     /// Something a page shows changed.
@@ -321,6 +258,7 @@ pub struct Settings {
     pub(super) nm: Option<Rc<network::Nm>>,
     pub(super) preload: Preload,
     pub(super) shown: usize,
+    pub(super) subpage: SubpageStack,
     pub(super) ui: Ui,
     asked: Option<Rc<Asked>>,
     asked_secret: Secret,
@@ -363,6 +301,7 @@ impl Settings {
             preload: Preload::inert(),
             sender,
             shown: 0,
+            subpage: SubpageStack::default(),
             ui: Ui {
                 display,
                 ..Ui::default()
@@ -439,43 +378,57 @@ impl Settings {
         let has_modem = !self.ui.modems.is_empty();
         let mut items = Vec::new();
         for entry in in_order() {
-            if !self.availability.lists_name(entry.name, has_modem) {
-                continue;
-            }
-            let indexed = meridian_pages::page(entry.name);
-            let found = indexed.map_or_else(
-                || tr!(entry.title).to_lowercase().contains(&text),
-                |page| page.matches(&text),
-            );
-            if !found {
-                continue;
-            }
-            items.push(
-                sidebar_item(
-                    entry.icon,
-                    tr!(entry.title),
-                    false,
-                    Message::Pick(entry.name.to_owned()),
-                )
-                .key(entry.name),
-            );
-            let rows = indexed.into_iter().flat_map(|page| page.rows_found(&text));
-            items.extend(rows.map(|row| found_row(entry.name, row)));
+            self.push_found_entries(&mut items, entry, &text, has_modem);
         }
         if items.is_empty() {
-            items.push(
-                label(tr!("no-results"))
-                    .opacity(SEARCH_SYMBOL_OPACITY)
-                    .align(Align::Center, Align::Start)
-                    .margin(Insets {
-                        top: SIDEBAR_SIDES * 2.0,
-                        ..Insets::default()
-                    })
-                    .key("none")
-                    .into(),
-            );
+            items.push(no_results_view());
         }
         sidebar([(empty(), items)])
+    }
+
+    fn push_found_entries(
+        &self,
+        items: &mut Vec<View<Message>>,
+        entry: &Entry,
+        text: &str,
+        has_modem: bool,
+    ) {
+        if !self.availability.lists_name(entry.name, has_modem) {
+            return;
+        }
+        let indexed = meridian_pages::page(entry.name);
+        let found = indexed.map_or_else(
+            || tr!(entry.title).to_lowercase().contains(text),
+            |page| page.matches_with(text, self.availability, has_modem),
+        );
+        if !found {
+            return;
+        }
+        items.push(
+            sidebar_item(
+                entry.icon,
+                tr!(entry.title),
+                false,
+                Message::Pick(entry.name.to_owned()),
+            )
+            .key(entry.name),
+        );
+        let Some(page) = indexed else {
+            return;
+        };
+        let matched_rows: Vec<_> = page
+            .rows_found_with(text, self.availability, has_modem)
+            .collect();
+        for sub in page.subpages_found_with(text, self.availability, has_modem) {
+            if !matched_rows.iter().any(|row| row.title == sub.title) {
+                items.push(found_entry(entry.name, Some(sub.id), None, sub.title));
+            }
+        }
+        items.extend(
+            matched_rows
+                .into_iter()
+                .map(|row| found_entry(entry.name, row.subpage, Some(row.key), row.title)),
+        );
     }
 
     fn sidebar_search(&self) -> View<Message> {
@@ -507,8 +460,15 @@ impl Settings {
             .then(|| self.pages[self.shown].as_ref())
             .flatten()
             .is_some_and(|page| page.dialog(&self.ui).is_some());
-        if !page_dialog && !self.search.is_empty() {
+        if page_dialog {
+            let _ = self.forward_to_pages(&Message::Escape);
+            return;
+        }
+        if !self.search.is_empty() {
             self.search.clear();
+            return;
+        }
+        if self.pop_subpage() {
             return;
         }
         let _ = self.forward_to_pages(&Message::Escape);
@@ -517,27 +477,24 @@ impl Settings {
     fn page(&self, corner_scale: f32) -> meridian_toolkit::Page<Message> {
         let entry = in_order().nth(self.shown).expect("a page shown");
         let title = tr!(entry.title);
-        if !self.component_available(entry.name)
-            && let Some((heading, description)) = meridian_pages::page(entry.name)
-                .map(meridian_pages::Page::needs)
-                .and_then(unavailable_copy)
-        {
-            return meridian_toolkit::Page::new(
-                empty_state(entry.icon, heading)
-                    .description(description)
-                    .key(("unavailable", entry.name)),
-            )
-            .title(title);
+        if let Some(unavailable) = self.unavailable_page(entry, &title) {
+            return unavailable;
         }
-        let shown = self.pages[self.shown].as_ref();
+        if let Some(sub_id) = self.subpage.active()
+            && let Some(subpage) = self.subpage_view(entry, &title, sub_id)
+        {
+            return subpage;
+        }
+        let shown = self.pages[self.shown].as_deref();
         let content = shown.map_or_else(empty, |page| page.view(&self.ui));
         let page = meridian_toolkit::Page::scrolled(content.key(entry.name))
             .title(title)
+            .key((entry.name, ""))
             .when_some(
                 shown.and_then(|page| page.pinned(corner_scale)),
                 meridian_toolkit::Page::sticky_overlay,
             );
-        match shown.and_then(|page| page.on_placed()) {
+        match shown.and_then(Page::on_placed) {
             Some(placed) => page.on_placed(placed),
             None => page,
         }
@@ -638,10 +595,27 @@ impl Settings {
     }
 }
 
-fn found_row(page: &'static str, found: &meridian_pages::Row) -> View<Message> {
-    let title = tr!(found.title);
+fn no_results_view() -> View<Message> {
+    label(tr!("no-results"))
+        .opacity(SEARCH_SYMBOL_OPACITY)
+        .align(Align::Center, Align::Start)
+        .margin(Insets {
+            top: SIDEBAR_SIDES * 2.0,
+            ..Insets::default()
+        })
+        .key("none")
+        .into()
+}
+
+fn found_entry(
+    page: &'static str,
+    subpage: Option<&'static str>,
+    row: Option<&'static str>,
+    title_id: &'static str,
+) -> View<Message> {
+    let title = tr!(title_id);
     let metrics = meridian_toolkit::density_metrics();
-    overlay![
+    let item = overlay![
         label(title.clone())
             .ellipsize()
             .align(Align::Start, Align::Center)
@@ -656,11 +630,13 @@ fn found_row(page: &'static str, found: &meridian_pages::Row) -> View<Message> {
     .radius(metrics.regular_button_radius)
     .hover_background(paint::LIST_ROW_HOVER)
     .pressed_background(paint::LIST_ROW_PRESSED)
-    .on_press(Message::Found(page, found.key))
+    .on_press(Message::Found(page, subpage, row))
     .role(Role::Tab)
-    .accessible_name(title)
-    .key((page, found.key))
-    .into()
+    .accessible_name(title);
+    match row {
+        Some(key) => item.key((page, key)).into(),
+        None => item.key((page, "subpage", subpage.unwrap_or(""))).into(),
+    }
 }
 
 fn typed(keystroke: &Keystroke) -> Option<String> {
@@ -669,6 +645,78 @@ fn typed(keystroke: &Keystroke) -> Option<String> {
     (keystroke.pressed && plain && !keystroke.text.chars().any(char::is_control))
         .then(|| keystroke.text.clone())
         .filter(|text| !text.is_empty())
+}
+
+impl Settings {
+    fn apply_overlay_message(&mut self, message: Message) -> Option<Message> {
+        match message {
+            Message::Toast(text) => self.push_toast(Rc::new(Toast {
+                text,
+                action: None,
+                gone: None,
+            })),
+            Message::ToastWith(toast) => self.push_toast(toast),
+            Message::ToastGone(count) => self.end_toast(count, false),
+            Message::ToastAction(count) => self.end_toast(count, true),
+            Message::Ask(asked) => {
+                self.ui.drafts.remove(ASKED_FIELD);
+                self.asked_secret = Secret::default();
+                self.asked = Some(asked);
+            }
+            Message::AskedSecret(text) => self.asked_secret = text,
+            Message::Answer(at) => self.answer_question(at),
+            other => return Some(other),
+        }
+        None
+    }
+
+    fn apply_probe_message(&mut self, message: Message) -> Option<Message> {
+        match message {
+            Message::Outputs(outputs) => self.ui.outputs = outputs,
+            Message::Motor(motor) => self.ui.motor = motor,
+            Message::Modems(modems) => {
+                self.ui.modems = Rc::clone(&modems);
+                let _ = self.forward_to_pages(&Message::Modems(modems));
+            }
+            Message::Availability(availability) => self.apply_availability(availability),
+            Message::Preload(message) => {
+                let _ = self.apply_preload(&message);
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    fn update_ui_state(&mut self, message: Message) {
+        let Some(message) = self.ui.apply_transient(message) else {
+            return;
+        };
+        let Some(message) = self.apply_overlay_message(message) else {
+            return;
+        };
+        let Some(message) = self.apply_probe_message(message) else {
+            return;
+        };
+        match message {
+            Message::Sliding(key, value) => {
+                let _ = self.set_sliding(key, value);
+            }
+            Message::LiveSlide {
+                key,
+                share,
+                value,
+                held,
+                commit,
+            } => {
+                let _ = self.live_slide(key, share, value, held, commit);
+            }
+            Message::FlushLiveSliders => self.flush_live_sliders(),
+            Message::Choose(choose) => choose(),
+            other => {
+                let _ = self.forward_to_pages(&other);
+            }
+        }
+    }
 }
 
 impl App for Settings {
@@ -717,6 +765,8 @@ impl App for Settings {
                 self.update(Message::Availability(availability));
                 true
             }
+            Message::PushSubpage(id) => self.push_subpage(id),
+            Message::PopSubpage => self.pop_subpage(),
             Message::Preload(message) => self.apply_preload(&message),
             Message::Sliding(key, value) => self.set_sliding(key, value),
             Message::LiveSlide {
@@ -748,7 +798,7 @@ impl App for Settings {
     fn update(&mut self, message: Message) {
         match message {
             Message::Show(name) => self.show_named(&name, true),
-            Message::Pick(name) => self.show_named(&name, false),
+            Message::Pick(name) => self.show_target(&name, None, false),
             Message::Search(text) => self.search = text,
             Message::StartSearch => self.start_search(),
             Message::TypedSearch(text) => {
@@ -763,10 +813,18 @@ impl App for Settings {
                     self.search.clear();
                 }
             }
+            Message::PushSubpage(id) => {
+                let _ = self.push_subpage(id);
+            }
+            Message::PopSubpage => {
+                let _ = self.pop_subpage();
+            }
             Message::Escape => self.escape(),
-            Message::Found(name, key) => {
-                self.show_named(name, true);
-                self.sender.reveal(key);
+            Message::Found(name, subpage, key) => {
+                self.show_target(name, subpage, true);
+                if let Some(key) = key {
+                    self.sender.reveal(key);
+                }
             }
             Message::Close => {
                 if let Some(page) = self.pages[self.shown].as_mut() {
@@ -774,74 +832,12 @@ impl App for Settings {
                 }
                 self.sender.close();
             }
-            Message::Sliding(key, value) => {
-                let _ = self.set_sliding(key, value);
-            }
-            Message::LiveSlide {
-                key,
-                share,
-                value,
-                held,
-                commit,
-            } => {
-                let _ = self.live_slide(key, share, value, held, commit);
-            }
-            Message::FlushLiveSliders => self.flush_live_sliders(),
-            Message::Expand(id, open) => {
-                if open {
-                    self.ui.expanded.insert(id);
-                } else {
-                    self.ui.expanded.remove(&id);
-                }
-            }
             Message::Both(messages) => {
                 for message in messages.iter() {
                     self.update(message.clone());
                 }
             }
-            Message::Draft(id, text) => {
-                self.ui.drafts.insert(id, text);
-            }
-            Message::Editing(id, true) => self.ui.editing = Some(id),
-            Message::Editing(id, false) => {
-                if self.ui.editing == Some(id) {
-                    self.ui.editing = None;
-                }
-            }
-            Message::Toast(text) => self.push_toast(Rc::new(Toast {
-                text,
-                action: None,
-                gone: None,
-            })),
-            Message::ToastWith(toast) => self.push_toast(toast),
-            Message::ToastGone(count) => self.end_toast(count, false),
-            Message::ToastAction(count) => self.end_toast(count, true),
-            Message::Undraft(id) => {
-                self.ui.drafts.remove(&id);
-            }
-            Message::Choose(choose) => choose(),
-            Message::Outputs(outputs) => self.ui.outputs = outputs,
-            Message::Motor(motor) => self.ui.motor = motor,
-            Message::Modems(modems) => {
-                self.ui.modems = Rc::clone(&modems);
-                let _ = self.forward_to_pages(&Message::Modems(modems));
-            }
-            Message::Availability(availability) => self.apply_availability(availability),
-            Message::Preload(message) => {
-                let _ = self.apply_preload(&message);
-            }
-            Message::Ask(asked) => {
-                self.ui.drafts.remove(ASKED_FIELD);
-                self.asked_secret = Secret::default();
-                self.asked = Some(asked);
-            }
-            Message::AskedSecret(text) => self.asked_secret = text,
-            Message::Answer(at) => self.answer_question(at),
-            Message::Open(id) => self.ui.open = Some(id),
-            Message::Dismiss => self.ui.open = None,
-            message => {
-                let _ = self.forward_to_pages(&message);
-            }
+            other => self.update_ui_state(other),
         }
     }
 

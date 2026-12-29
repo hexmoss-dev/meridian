@@ -40,7 +40,7 @@ fn add_repository(settings: &Settings) {
 fn settings() -> Settings {
     Settings::start(Session::builder().size(1600, 1500))
         .tall(1500)
-        .at(Page::Panel)
+        .at_path("panel/applets")
 }
 
 fn layout(settings: &Settings) -> Vec<(String, String)> {
@@ -176,7 +176,7 @@ fn an_applet_that_cannot_be_read_is_listed_and_not_picked() {
         .expect("a manifest with no program");
     })
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     let before = layout(&settings);
     add_to_center(&settings);
     let warning = || {
@@ -203,7 +203,7 @@ fn an_applet_that_cannot_be_read_is_listed_and_not_picked() {
 fn a_display_with_applets_of_its_own() {
     let settings = Settings::start(Session::builder().size(1600, 1500).outputs(2))
         .tall(1500)
-        .at(Page::Panel);
+        .at_path("panel/applets");
     let (x, y) = settings.place(Role::ComboBox, "Display");
     settings.click_to_open(x, y);
     settings.keys(&["End", "Return"]);
@@ -250,7 +250,7 @@ fn a_program_offered_twice_is_enabled_from_the_source_picked() {
             .expect("the panel's settings written");
     })
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     add_to_center(&settings);
     let (x, y) = settings.place_within(&[ADDING], Role::Button, "Weather Fork");
     settings.click_to_open(x, y);
@@ -282,7 +282,7 @@ fn weather_placed(instances: &[&str]) -> Settings {
         },
     )
     .tall(1500)
-    .at(Page::Panel)
+    .at_path("panel/applets")
 }
 
 #[test]
@@ -336,7 +336,7 @@ fn adding_a_program_once_it_may_run() {
         .expect("the manifest");
     })
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     add_to_center(&settings);
     pick_weather(&settings);
     settings.click_on(Role::Button, "Cancel");
@@ -416,7 +416,7 @@ fn a_program_from_a_repository_at_the_commit_approved() {
         add_source(session);
     })
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     add_to_center(&settings);
     pick_weather(&settings);
     settings.click_on(Role::Button, "Enable");
@@ -455,7 +455,7 @@ fn update_source(settings: &Settings) {
 fn a_repository_updated_once_its_commits_are_approved() {
     let settings = Settings::prepared(Session::builder().size(1600, 1500), enabled_from_repository)
         .tall(1500)
-        .at(Page::Panel);
+        .at_path("panel/applets");
     let newer = commit_weather(&settings.session.directory().join("origin"), "Weather 2");
     update_source(&settings);
     settings.click_within(&[UPDATING], Role::Button, "Update");
@@ -473,7 +473,7 @@ fn a_repository_updated_once_its_commits_are_approved() {
 fn an_update_leaving_an_applet_out_says_so() {
     let settings = Settings::prepared(Session::builder().size(1600, 1500), enabled_from_repository)
         .tall(1500)
-        .at(Page::Panel);
+        .at_path("panel/applets");
     let origin = settings.session.directory().join("origin");
     std::fs::write(
         origin.join("applet.ini"),
@@ -524,7 +524,7 @@ fn an_update_s_changes_are_shown_before_it_is_taken() {
         .expect("the default");
     })
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     let newer = commit_weather(&settings.session.directory().join("origin"), "Weather 2");
     update_source(&settings);
     settings.click_on(Role::Button, "Show Changes");
@@ -547,7 +547,7 @@ fn adding_a_repository() {
         commit_weather(&origin, "Weather");
     })
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     let origin = settings.session.directory().join("origin");
     add_repository(&settings);
     settings
@@ -639,7 +639,9 @@ fn an_unencrypted_repository_is_added_after_a_warning() {
     commit_weather(&origin, "Weather");
     git(&origin, &["update-server-info"]);
     let (address, stop_server) = serve_git_over_http(&origin.join(".git"));
-    let settings = Settings::launched(session, &[]).tall(1500).at(Page::Panel);
+    let settings = Settings::launched(session, &[])
+        .tall(1500)
+        .at_path("panel/applets");
     add_repository(&settings);
     settings.session.compositor().type_text(&address);
     settings.keys(&["Return"]);
@@ -671,7 +673,7 @@ fn the_focused_window_shown_without_its_icon() {
         },
     ))
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     open_settings(&settings, "Focused Window");
     settings.click_on(Role::ToggleButton, "Show the Icon");
     wait_until("the icon hidden", || !panel(&settings).window_icon);
@@ -697,7 +699,7 @@ fn a_program_set_as_its_manifest_says() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     open_settings(&settings, "Weather");
     settings.click_on(Role::ToggleButton, "Alerts");
     wait_until("alerts kept", || {
@@ -737,7 +739,7 @@ fn a_program_removed_has_its_folders_deleted() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     let states = settings
         .session
         .directory()
@@ -928,7 +930,7 @@ fn a_program_removed_has_its_secrets_deleted() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     let keyring = keyring.expect("the keyring");
     remove(&settings, "Weather");
     wait_until("its secret deleted", || {
@@ -963,7 +965,7 @@ fn a_program_moved_to_the_dock_keeps_its_settings() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     open_menu(&settings, "Weather");
     settings.click_on(Role::MenuItem, "Move to Dock");
     wait_until("the weather in the dock", || {
@@ -1026,7 +1028,7 @@ fn a_program_placed_elsewhere_moved_to_the_dock_is_copied() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     open_menu(&settings, "Weather");
     settings.click_on(Role::MenuItem, "Move to Dock");
     wait_until("another weather in the dock", || {
@@ -1087,7 +1089,7 @@ fn an_instance_removed_but_placed_elsewhere_keeps_its_settings() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     remove(&settings, "Weather");
     wait_until("the weather gone from every display's layout", || {
         !holds(&layout(&settings), "someone/weather")
@@ -1123,7 +1125,7 @@ fn a_program_s_own_icon_shows_on_its_row() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     let (_, row_y) = settings.place_within(&[(Role::Panel, "Left")], Role::Panel, "Weather");
     wait_until("the red icon on the applet's row", || {
         let image = settings.session.compositor().screenshot();
@@ -1193,7 +1195,7 @@ fn an_applet_put_in_while_another_page_shows_is_there_once_back() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     let compositor = settings.session.compositor();
     let row = first_row(&settings);
     let not_found = band(&compositor.screenshot(), row);
@@ -1208,7 +1210,7 @@ fn an_applet_put_in_while_another_page_shows_is_there_once_back() {
         "[Applet]\nId=someone/weather\nName=Weather\nDescription=The weather\nExec=run\n",
     )
     .expect("the manifest");
-    settings.open(Page::Panel);
+    settings.open_path("panel/applets");
     wait_until("the row naming the weather", || {
         band(&compositor.screenshot(), row) != not_found
     });
@@ -1241,7 +1243,7 @@ fn a_program_s_file_setting_is_cleared() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     open_settings(&settings, "Picture");
     settings.click_on(Role::Button, "Clear");
     wait_until("picture kept", || {
@@ -1265,7 +1267,7 @@ fn an_applet_put_in_while_the_page_is_open() {
         },
     )
     .tall(1500)
-    .at(Page::Panel);
+    .at_path("panel/applets");
     let compositor = settings.session.compositor();
     let row = first_row(&settings);
     let not_found = band(&compositor.screenshot(), row);
@@ -1336,10 +1338,10 @@ fn dragging_one_on_a_scrolled_page() {
     let row = first_row(&settings);
     let search = band(&compositor.screenshot(), row);
     let width = compositor.window(settings.window).width;
-    compositor.resize_window(settings.window, width, 1100);
+    compositor.resize_window(settings.window, width, 650);
     compositor.settle();
-    compositor.move_pointer(600, 788);
-    compositor.scroll(0.0, 3.0);
+    compositor.move_pointer(600, 420);
+    compositor.scroll(0.0, 1.5);
     wait_until("the page scrolled", || {
         band(&compositor.screenshot(), row) != search
     });
@@ -1361,14 +1363,14 @@ fn a_finger_on_a_row_scrolls_rather_than_drags() {
         meridian_testing::Fake::Touchscreen(true),
     ));
     let width = compositor.window(settings.window).width;
-    compositor.resize_window(settings.window, width, 1100);
+    compositor.resize_window(settings.window, width, 650);
     compositor.settle();
     let before = layout(&settings);
     let first = first_row(&settings);
     let search = band(&compositor.screenshot(), first);
     let (x, y) = handle(&settings, "Search");
     let row = (x + 200, y);
-    compositor.touch_drag(&[(row, (row.0, row.1 - 300))], false);
+    compositor.touch_drag(&[(row, (row.0, row.1 - 140))], false);
     wait_until("the page scrolled", || {
         band(&compositor.screenshot(), first) != search
     });
