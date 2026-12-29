@@ -100,10 +100,10 @@ impl Bars {
     ) -> Option<View<Message>> {
         let tinted = self.tints.contains_key(&output.name);
         let surface = BarSurface::resolve(style.glass, look, tinted);
-        let shade = self
-            .shades
-            .get(&output.name)
-            .map_or_else(crate::edge::Shade::default, |entry| entry.tracker.shade());
+        let shade = self.shades.get(&output.name).map_or_else(
+            || crate::edge::Shade::for_scheme(style.scheme),
+            |entry| entry.tracker.shade(style.scheme),
+        );
         let dot_accent = dots::accent_for(look, shade, tinted);
         let in_lane: Vec<&Placement> = placed
             .iter()

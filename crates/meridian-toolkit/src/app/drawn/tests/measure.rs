@@ -546,14 +546,14 @@ fn glass_recolor_count(edits: &[meridian_canvas::Edit]) -> usize {
         .count()
 }
 
-fn quick_glass_card_view() -> crate::View<()> {
+fn slow_glass_card_view() -> crate::View<()> {
     use crate::{Widget, WidgetLayout, WidgetLook, WidgetMotion, paint, surface::WidgetMaterial};
-    let quick_child = crate::overlay![crate::label("Live")]
+    let slow_child = crate::overlay![crate::label("Live")]
         .min_size(120.0, 32.0)
         .background(paint::ACCENT_TEXT)
-        .color_transition(meridian_motion::Spring::QUICK)
-        .key("quick-child");
-    crate::overlay![quick_child]
+        .color_transition(meridian_motion::Spring::SLOW)
+        .key("slow-child");
+    crate::overlay![slow_child]
         .min_size(180.0, 44.0)
         .adaptive_bar()
         .key("card")
@@ -652,7 +652,7 @@ fn glass_polarity_live_flip_glides_text_keeping_card_fill_steady_while_first_ope
 }
 
 #[test]
-fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
+fn glass_polarity_live_flip_overrides_widget_color_transition_with_quick_spring() {
     use meridian_canvas::{Channel, Curve, Edit};
     use meridian_style::{Choices, Scheme, Style};
     use meridian_text::Typesetter;
@@ -661,6 +661,10 @@ fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
         app::Drawn, display::Display, focus::touch_tests::spawn_loupe_stub_server, tree::Node,
     };
 
+    assert_eq!(
+        crate::app::drawn::measure::GLASS_RECOLOR,
+        meridian_motion::Spring::QUICK
+    );
     let _loop = meridian_loop::Loop::new().expect("loop");
     let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
     let display = Display::from_socket(client).expect("display");
@@ -675,7 +679,7 @@ fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
     let showing = RecordingShowing::new(&display);
     let mut drawn = Drawn::default();
     let mut gone = Vec::new();
-    let mut root = Node::new(quick_glass_card_view().styled_in(&dark));
+    let mut root = Node::new(slow_glass_card_view().styled_in(&dark));
     let on = polarity_on(&showing);
     let _ = drawn.draw(
         on,
@@ -687,7 +691,7 @@ fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
         &dark,
     );
 
-    root.update(quick_glass_card_view().styled_in(&dark_ink), &mut gone);
+    root.update(slow_glass_card_view().styled_in(&dark_ink), &mut gone);
     showing.edits.borrow_mut().clear();
     let _ = drawn.draw(
         on,
@@ -714,13 +718,13 @@ fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
     assert_eq!(
         color_anims.len(),
         2,
-        "expected quick child background and child text to animate via GLASS_RECOLOR while neutral card fill stays steady: {live_edits:?}"
+        "expected child background and child text to animate via GLASS_RECOLOR while neutral card fill stays steady: {live_edits:?}"
     );
     assert!(
         color_anims
             .iter()
             .all(|&response| (response - expected).abs() < 1e-4),
-        "live polarity flip must use GLASS_RECOLOR ({expected}) everywhere, not Spring::QUICK: {color_anims:?}"
+        "live polarity flip must use GLASS_RECOLOR ({expected}) everywhere, overriding child Spring::SLOW: {color_anims:?}"
     );
 
     drop((drawn, showing, display));

@@ -12,7 +12,7 @@ pub const GLASS_LIGHT_INK_THRESHOLD: u8 = 138;
 /// Minimum settle interval after a polarity switch before another live flip
 /// commits, preventing rapid back-and-forth flicker when scrolling or dragging
 /// windows behind glass.
-pub const SWITCH_SETTLE: Duration = Duration::from_millis(500);
+pub const SWITCH_SETTLE: Duration = Duration::from_millis(150);
 
 /// Soft cool-graphite light foreground ink for dark glass surfaces.
 pub const DARK_GLASS_INK: Color = rgb(0xf5f6f9, 0.94);
@@ -144,13 +144,12 @@ impl BackdropPolarity {
             let next = glass_polarity(None, light, theme_dark_ink);
             self.dark_ink = Some(next);
             self.pending = None;
+            self.last_flip = None;
             if next != theme_dark_ink {
-                self.last_flip = Some(now);
                 return PolarityChange::Changed {
                     snap: !self.revealed,
                 };
             }
-            self.last_flip = None;
             return PolarityChange::Unchanged;
         };
         let wanted = glass_polarity(Some(current), light, theme_dark_ink);

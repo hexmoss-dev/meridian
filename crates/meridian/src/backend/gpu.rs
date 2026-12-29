@@ -301,10 +301,6 @@ impl Gpu {
         ) {
             crate::canvas::tell_tint(&surface, tint);
         }
-        shell.gauge_due = [shell.gauge_due, panes.gauge_due()]
-            .into_iter()
-            .flatten()
-            .min();
     }
 
     fn with_sdr_capture_panes<R>(
@@ -363,12 +359,6 @@ impl Gpu {
             return painted;
         }
         let drawn_panels = glass::panels(shell, output, now);
-        if measure {
-            shell.gauge_due = [shell.gauge_due, panes.gauge_due()]
-                .into_iter()
-                .flatten()
-                .min();
-        }
         let pictured: Vec<Pictured<'_>> = shell
             .leaving
             .iter()

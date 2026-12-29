@@ -14,9 +14,9 @@ use crate::{
     tree::Node,
 };
 
-/// Critically damped ~350 ms spring crossfading adaptive glass foreground ink,
+/// Critically damped ~212 ms spring crossfading adaptive glass foreground ink,
 /// symbolic icons, and inset fills when backdrop polarity shifts live.
-pub(crate) const GLASS_RECOLOR: meridian_motion::Spring = meridian_motion::Spring::new(0.33);
+pub(crate) const GLASS_RECOLOR: meridian_motion::Spring = meridian_motion::Spring::QUICK;
 
 pub(in crate::app) struct GaugeSync<'a> {
     pub(in crate::app) active: bool,

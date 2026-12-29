@@ -7,7 +7,7 @@ use meridian_toolkit::{
     testing::Driver,
 };
 
-use super::{ATTACHED_RADIUS, Edge, Shade, ShadeTracker, across, attached, text_on};
+use super::{ATTACHED_RADIUS, Edge, Shade, ShadeTracker, across, attached, plateless, text_on};
 
 #[test]
 fn a_colour_chosen_has_the_text_most_seen_on_it() {
@@ -23,49 +23,115 @@ fn a_colour_chosen_has_the_text_most_seen_on_it() {
 }
 
 #[test]
-fn plateless_shade_tracker_enforces_hysteresis_and_settle_cooldown() {
+fn plateless_shade_tracker_honors_session_scheme_and_settle_cooldown() {
     let t0 = Instant::now();
-    let mut tracker = ShadeTracker::new();
-    assert_eq!(tracker.shade(), Shade::Dark);
+    let mut dark_tracker = ShadeTracker::new();
+    assert_eq!(dark_tracker.shade(Scheme::Dark), Shade::Dark);
+    assert_eq!(dark_tracker.shade(Scheme::Light), Shade::Light);
 
-    // Mid-band below threshold stays dark and seeds the hysteresis band.
-    assert_eq!(tracker.update_at(165.0 / 255.0, t0), (false, None));
-    assert_eq!(tracker.shade(), Shade::Dark);
+    // Mid-band below threshold stays dark in Dark scheme and seeds the hysteresis band.
+    assert_eq!(
+        dark_tracker.update_at(Scheme::Dark, 165.0 / 255.0, t0),
+        (false, None)
+    );
+    assert_eq!(dark_tracker.shade(Scheme::Dark), Shade::Dark);
+
+    // Mid-band in Light scheme seeds light shade (dark ink) instead of defaulting dark.
+    let mut light_tracker = ShadeTracker::new();
+    assert_eq!(
+        light_tracker.update_at(Scheme::Light, 150.0 / 255.0, t0),
+        (false, None)
+    );
+    assert_eq!(light_tracker.shade(Scheme::Light), Shade::Light);
 
     // Crossing 166 flips to light immediately with no pending wake.
-    let t1 = t0 + Duration::from_millis(50);
-    assert_eq!(tracker.update_at(166.0 / 255.0, t1), (true, None));
-    assert_eq!(tracker.shade(), Shade::Light);
+    let t1 = t0 + Duration::from_millis(20);
+    assert_eq!(
+        dark_tracker.update_at(Scheme::Dark, 166.0 / 255.0, t1),
+        (true, None)
+    );
+    assert_eq!(dark_tracker.shade(Scheme::Dark), Shade::Light);
 
     // Inside hysteresis band (139..=165) holds light without flicker.
     assert_eq!(
-        tracker.update_at(139.0 / 255.0, t1 + Duration::from_millis(100)),
+        dark_tracker.update_at(Scheme::Dark, 139.0 / 255.0, t1 + Duration::from_millis(30)),
         (false, None)
     );
-    assert_eq!(tracker.shade(), Shade::Light);
+    assert_eq!(dark_tracker.shade(Scheme::Dark), Shade::Light);
 
     // Reversal within SWITCH_SETTLE is deferred with a wake duration and
-    // cancels if the backdrop returns bright before 500 ms.
-    let (changed, wake) = tracker.update_at(138.0 / 255.0, t1 + Duration::from_millis(100));
+    // cancels if the backdrop returns bright before SWITCH_SETTLE elapses.
+    let (changed, wake) =
+        dark_tracker.update_at(Scheme::Dark, 138.0 / 255.0, t1 + Duration::from_millis(50));
     assert!(!changed);
-    assert_eq!(wake, Some(Duration::from_millis(400)));
-    assert_eq!(tracker.shade(), Shade::Light);
     assert_eq!(
-        tracker.update_at(200.0 / 255.0, t1 + Duration::from_millis(200)),
+        wake,
+        Some(SWITCH_SETTLE.saturating_sub(Duration::from_millis(50)))
+    );
+    assert_eq!(dark_tracker.shade(Scheme::Dark), Shade::Light);
+    assert_eq!(
+        dark_tracker.update_at(Scheme::Dark, 200.0 / 255.0, t1 + Duration::from_millis(80)),
         (false, None)
     );
 
     // Sustained reversal commits via tick_at once SWITCH_SETTLE elapses.
-    let (changed, wake) = tracker.update_at(138.0 / 255.0, t1 + Duration::from_millis(250));
+    let (changed, wake) =
+        dark_tracker.update_at(Scheme::Dark, 138.0 / 255.0, t1 + Duration::from_millis(100));
     assert!(!changed);
-    assert_eq!(wake, Some(Duration::from_millis(250)));
     assert_eq!(
-        tracker.tick_at(t1 + Duration::from_millis(499)),
+        wake,
+        Some(SWITCH_SETTLE.saturating_sub(Duration::from_millis(100)))
+    );
+    assert_eq!(
+        dark_tracker.tick_at(
+            Scheme::Dark,
+            t1 + SWITCH_SETTLE.saturating_sub(Duration::from_millis(1)),
+        ),
         (false, Some(Duration::from_millis(1)))
     );
-    assert_eq!(tracker.shade(), Shade::Light);
-    assert_eq!(tracker.tick_at(t1 + SWITCH_SETTLE), (true, None));
-    assert_eq!(tracker.shade(), Shade::Dark);
+    assert_eq!(dark_tracker.shade(Scheme::Dark), Shade::Light);
+    assert_eq!(
+        dark_tracker.tick_at(Scheme::Dark, t1 + SWITCH_SETTLE),
+        (true, None)
+    );
+    assert_eq!(dark_tracker.shade(Scheme::Dark), Shade::Dark);
+}
+
+#[test]
+fn plateless_glides_ink_in_place_without_remounting_tree() {
+    use meridian_toolkit::{WidgetInput, button};
+
+    struct PlatelessProbe {
+        shade: Shade,
+    }
+
+    impl Component for PlatelessProbe {
+        type Message = Shade;
+
+        fn update(&mut self, shade: Shade) {
+            self.shade = shade;
+        }
+
+        fn view(&self, _cx: &Context) -> Vec<Surface<Shade>> {
+            let content = button("Clock").on_press(self.shade).into();
+            vec![window(
+                "plateless-probe",
+                WindowOptions::new(),
+                plateless(content, self.shade),
+            )]
+        }
+    }
+
+    let mut driver = Driver::with_size(200.0, 40.0, |_| PlatelessProbe { shade: Shade::Dark });
+    driver.focus("Clock");
+    assert_eq!(driver.focused().as_deref(), Some("Clock"));
+
+    driver.send(Shade::Light);
+    assert_eq!(
+        driver.focused().as_deref(),
+        Some("Clock"),
+        "flipping plateless shade must keep inner bar widgets mounted in place"
+    );
 }
 
 #[test]

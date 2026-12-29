@@ -10,10 +10,10 @@ use std::{
 };
 
 use meridian_toolkit::{
-    Align, BoxShadow, Insets, Paint, Segment, Spring, Trace, View, Widget, WidgetInput,
-    WidgetLayout, WidgetLook, WidgetMotion,
+    Align, BoxShadow, Insets, Paint, Segment, Spring, Trace, View, WidgetInput, WidgetLayout,
+    WidgetLook, WidgetMotion,
     canvas::{Color, Point},
-    empty, overlay, path, stack,
+    empty, overlay, path,
     style::{BackdropPolarity, Choices, Scheme, Style, Tier},
     surface::WidgetMaterial,
 };
@@ -62,7 +62,7 @@ pub enum Shade {
     Light,
 }
 
-static PLATELESS_STYLE: LazyLock<Style> = LazyLock::new(|| {
+static PLATELESS_DARK_STYLE: LazyLock<Style> = LazyLock::new(|| {
     Style::new(Choices {
         scheme: Scheme::Dark,
         glass: true,
@@ -70,7 +70,32 @@ static PLATELESS_STYLE: LazyLock<Style> = LazyLock::new(|| {
     })
 });
 
-/// Hysteresis and 500 ms settle-cooldown tracker for plateless bars
+static PLATELESS_LIGHT_STYLE: LazyLock<Style> = LazyLock::new(|| {
+    Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    })
+});
+
+fn plateless_style(scheme: Scheme) -> &'static Style {
+    match scheme {
+        Scheme::Dark => &PLATELESS_DARK_STYLE,
+        Scheme::Light => &PLATELESS_LIGHT_STYLE,
+    }
+}
+
+/// Active session shell scheme matching [`Choices::for_shell`].
+pub fn shell_scheme() -> Scheme {
+    let appearance = crate::config::get::<meridian_config::groups::Appearance>();
+    if appearance.shell_dark || appearance.style == meridian_config::groups::Style::Dark {
+        Scheme::Dark
+    } else {
+        Scheme::Light
+    }
+}
+
+/// Hysteresis and settle-cooldown tracker for plateless bars
 /// (`Look::Transparent`, `Look::AppColor`), backed by [`BackdropPolarity`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ShadeTracker {
@@ -84,18 +109,24 @@ impl ShadeTracker {
         }
     }
 
-    pub const fn shade(self) -> Shade {
+    pub const fn shade(self, scheme: Scheme) -> Shade {
         match self.polarity.measured() {
             Some(true) => Shade::Light,
-            Some(false) | None => Shade::Dark,
+            Some(false) => Shade::Dark,
+            None => Shade::for_scheme(scheme),
         }
     }
 
-    pub fn update_at(&mut self, light: f32, now: Instant) -> (bool, Option<Duration>) {
+    pub fn update_at(
+        &mut self,
+        scheme: Scheme,
+        light: f32,
+        now: Instant,
+    ) -> (bool, Option<Duration>) {
         let reading = (light.clamp(0.0, 1.0) * 255.0).round() as u8;
         let changed = self
             .polarity
-            .update_at(&PLATELESS_STYLE, reading, now)
+            .update_at(plateless_style(scheme), reading, now)
             .changed();
         let wake = self
             .polarity
@@ -104,8 +135,11 @@ impl ShadeTracker {
         (changed, wake)
     }
 
-    pub fn tick_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
-        let changed = self.polarity.tick_at(&PLATELESS_STYLE, now).changed();
+    pub fn tick_at(&mut self, scheme: Scheme, now: Instant) -> (bool, Option<Duration>) {
+        let changed = self
+            .polarity
+            .tick_at(plateless_style(scheme), now)
+            .changed();
         let wake = self
             .polarity
             .next_wake()
@@ -115,6 +149,14 @@ impl ShadeTracker {
 }
 
 impl Shade {
+    /// Default shade before a backdrop reading arrives for `scheme`.
+    pub const fn for_scheme(scheme: Scheme) -> Self {
+        match scheme {
+            Scheme::Light => Self::Light,
+            Scheme::Dark => Self::Dark,
+        }
+    }
+
     /// What `color` reads as, by whichever of white and black shows more
     /// on it.
     pub fn of(color: Color) -> Self {
@@ -199,12 +241,11 @@ pub fn tinted<M>(part: View<M>, color: Color) -> View<M> {
     )
 }
 
-/// `part` with no plate, what is on it drawn for `shade` behind it, going
-/// over to the other with a short cross-fade.
+/// `part` with no plate, what is on it drawn for `shade` behind it,
+/// gliding its ink in place when the shade flips.
 pub fn plateless<M>(part: View<M>, shade: Shade) -> View<M> {
-    stack(shade, [part.foreground(shade.foreground()).key(shade)])
-        .crossfade(Spring::SWIFT)
-        .into()
+    part.foreground(shade.foreground())
+        .color_transition(Spring::QUICK)
 }
 
 /// An island, or a floating bar, rimmed and casting the bar tier's shadow

@@ -100,8 +100,6 @@ pub struct Shell {
     /// How far the dock's plate at rest reaches up from the bottom of its
     /// output, as the dock tells: none while it is not there.
     pub dock_reach: i32,
-    /// When a gauge measuring what is behind a canvas wants a frame.
-    pub gauge_due: Option<Instant>,
     /// Surfaces with glass, whether or not any of them is glass now.
     pub glazed: Vec<WlSurface>,
     /// Surfaces given a canvas, whether or not they still have it.

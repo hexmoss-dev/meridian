@@ -4,7 +4,11 @@
 //! it changed, halved on the GPU down to a few texels, and read back once
 //! the GPU is done with it, never waited for.
 
-use std::time::{Duration, Instant};
+use std::{
+    os::fd::BorrowedFd,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
 
 use drm_fourcc::DrmFourcc;
 use meridian_vulkan::{Readback, Region, Renderer, VulkanError};
@@ -19,7 +23,7 @@ use crate::{
 
 /// What is behind is read at most this often while it keeps changing; the
 /// last change is read once this is over.
-const EVERY: Duration = Duration::from_millis(100);
+const EVERY: Duration = Duration::from_millis(33);
 /// It is halved until its longest side is this many texels or fewer: few
 /// to read, each from little enough around it that a bright edge stays
 /// apart from the dark beside it.
@@ -38,6 +42,7 @@ const DARK_INK_THRESHOLD: u8 = 166;
 const SPLIT_DEADBAND_CENTER: f32 = 0.596;
 const SPLIT_DEADBAND_HALF_WIDTH: f32 = 0.085;
 const SPLIT_DEADBAND_BIAS: f32 = 0.09;
+static NEXT_READING_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// What a gauge makes of what it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +61,7 @@ pub struct Gauge {
     bt2020: bool,
     backdrop: Backdrop,
     reading: Option<Readback>,
+    reading_seq: u64,
     read_at: Option<Instant>,
     /// What is there changed since it was last read.
     stale: bool,
@@ -119,6 +125,7 @@ impl Gauge {
             bt2020,
             backdrop,
             reading: None,
+            reading_seq: 0,
             read_at: None,
             stale: true,
             told: None,
@@ -213,6 +220,7 @@ impl Gauge {
         match renderer.read_halves(smallest, region) {
             Ok(reading) => {
                 self.reading = Some(reading);
+                self.reading_seq = NEXT_READING_SEQ.fetch_add(1, Ordering::Relaxed);
                 self.read_at = Some(now);
                 self.stale = false;
             }
@@ -265,15 +273,43 @@ impl Gauge {
         told
     }
 
+    /// Sequence number of the in-flight GPU readback, if one is running.
+    #[must_use]
+    pub const fn reading_seq(&self) -> Option<u64> {
+        if self.reading.is_some() {
+            Some(self.reading_seq)
+        } else {
+            None
+        }
+    }
+
+    /// Sync file that signals once the in-flight GPU readback finishes copying.
+    #[must_use]
+    pub fn sync_file(&self) -> Option<BorrowedFd<'_>> {
+        self.reading.as_ref().and_then(Readback::sync_file)
+    }
+
+    /// Harvests a completed GPU readback without drawing a new frame.
+    pub fn poll_ready(&mut self) -> Option<[u8; 3]> {
+        self.take_ready_reading().ok().flatten()
+    }
+
+    /// When a dirty backdrop next wants a frame once `EVERY` elapses,
+    /// independent of any already-watched in-flight readback.
+    #[must_use]
+    pub fn next_measure_due(&self) -> Option<Instant> {
+        self.stale
+            .then(|| self.read_at.map(|at| at + EVERY))
+            .flatten()
+    }
+
     /// When it wants a frame: the next while a reading runs, and once its
     /// while is over when what is behind changed since it was read.
     pub fn due(&self) -> Option<Instant> {
         if self.reading.is_some() {
             return self.read_at;
         }
-        self.stale
-            .then(|| self.read_at.map(|at| at + EVERY))
-            .flatten()
+        self.next_measure_due()
     }
 }
 

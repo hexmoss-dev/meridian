@@ -281,6 +281,7 @@ fn hdr_gauge_normalizes_sdr_white_at_800_and_1000_nits() {
 fn gauge_skips_gpu_draws_within_every_and_retargets_area_in_place() {
     use crate::scene::{Draw, Element, Id};
 
+    assert_eq!(EVERY, Duration::from_millis(33));
     let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
     let area = Rectangle::from_size((1200, 120).into());
     let mut gauge = Gauge::new(&mut gpu.renderer, area, Measure::Light).expect("gauge");
@@ -299,8 +300,8 @@ fn gauge_skips_gpu_draws_within_every_and_retargets_area_in_place() {
     let initial_tex = gauge.backdrop.behind().0.clone();
 
     // Changing content inside EVERY must not run GPU draws, while scheduling a wake at start + EVERY.
-    for dt_ms in [10_u64, 25, 50, 80, 99] {
-        let shade = (dt_ms as f32) / 100.0;
+    for dt_ms in [5_u64, 12, 20, 32] {
+        let shade = (dt_ms as f32) / 33.0;
         let bright = Element::new(bg_id, area, Draw::Solid([shade, shade, shade, 1.0]));
         assert_eq!(
             gauge.measure(
@@ -333,7 +334,7 @@ fn gauge_skips_gpu_draws_within_every_and_retargets_area_in_place() {
             &mut gpu.renderer,
             std::slice::from_ref(&white),
             [0.0; 4],
-            start + Duration::from_millis(95),
+            start + Duration::from_millis(30),
         ),
         None
     );
@@ -350,6 +351,54 @@ fn gauge_skips_gpu_draws_within_every_and_retargets_area_in_place() {
     assert!(updated >= 253, "expected white after EVERY, got {updated}");
     assert_eq!(gauge.backdrop.history.count(), draws_after_first + 1);
     assert_eq!(gauge.due(), None);
+}
+
+#[test]
+fn gauge_poll_ready_harvests_without_measure_and_separates_next_measure_due() {
+    use crate::scene::{Draw, Element, Id};
+
+    let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+    let area = Rectangle::from_size((128, 64).into());
+    let mut gauge = Gauge::new(&mut gpu.renderer, area, Measure::Light).expect("gauge");
+    let bg_id = Id::new();
+    let white = Element::new(bg_id, area, Draw::Solid([1.0, 1.0, 1.0, 1.0]));
+    let start = Instant::now();
+
+    assert_eq!(
+        gauge.measure(
+            &mut gpu.renderer,
+            std::slice::from_ref(&white),
+            [0.0; 4],
+            start,
+        ),
+        None
+    );
+    assert!(gauge.reading_seq().is_some());
+    assert_eq!(gauge.next_measure_due(), None);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let light = loop {
+        if let Some([light, ..]) = gauge.poll_ready() {
+            break light;
+        }
+        assert!(Instant::now() < deadline, "poll_ready timed out");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(light >= 253, "expected white from poll_ready, got {light}");
+    assert_eq!(gauge.reading_seq(), None);
+    assert_eq!(gauge.next_measure_due(), None);
+
+    let black = Element::new(bg_id, area, Draw::Solid([0.0, 0.0, 0.0, 1.0]));
+    assert_eq!(
+        gauge.measure(
+            &mut gpu.renderer,
+            std::slice::from_ref(&black),
+            [0.0; 4],
+            start + Duration::from_millis(10),
+        ),
+        None
+    );
+    assert_eq!(gauge.next_measure_due(), Some(start + EVERY));
 }
 
 #[test]

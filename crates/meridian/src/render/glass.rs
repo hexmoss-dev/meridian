@@ -28,6 +28,13 @@ pub use self::{
     panes::Panes,
 };
 
+/// Completed gauge and tint GPU readbacks ready to send to clients.
+#[derive(Default)]
+pub struct ReadyGauges {
+    pub behind: Vec<(WlSurface, u8)>,
+    pub tints: Vec<(WlSurface, [u8; 3])>,
+}
+
 use self::{
     backdrop::{WallpaperCtx, glaze_waves},
     cluster::{

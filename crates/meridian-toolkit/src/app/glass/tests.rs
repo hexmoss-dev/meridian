@@ -1146,3 +1146,365 @@ fn unrevealed_or_hidden_layer_still_resets_glass_probe_when_inactive() {
     drop(display);
     server.join().expect("server thread");
 }
+
+#[test]
+fn floating_edge_bar_islands_merge_into_stable_strip_gauge() {
+    use crate::{Insets, view::Glass};
+
+    let style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let island = |left: f32, top: f32, width: f32, height: f32| {
+        empty()
+            .min_size(width, height)
+            .glass(Glass::for_adaptive_bar(&style))
+            .align(Align::Start, Align::Start)
+            .margin(Insets {
+                top,
+                right: 0.0,
+                bottom: 0.0,
+                left,
+            })
+    };
+
+    // Horizontal floating top bar: Start, Center, and End glass islands merge
+    // into one horizontal edge strip that stays fixed when one island grows.
+    let initial = layout(
+        overlay![
+            island(4.0, 4.0, 180.0, 32.0),
+            island(610.0, 4.0, 220.0, 32.0),
+            island(1176.0, 4.0, 260.0, 32.0),
+        ]
+        .into(),
+        &style,
+        (1440, 50),
+    );
+    let widened_start = layout(
+        overlay![
+            island(4.0, 4.0, 340.0, 32.0),
+            island(610.0, 4.0, 220.0, 32.0),
+            island(1176.0, 4.0, 260.0, 32.0),
+        ]
+        .into(),
+        &style,
+        (1440, 50),
+    );
+    assert_eq!(
+        active_glass_bounds(&initial, (1440, 50)),
+        Some((4.0, 4.0, 1432.0, 32.0)),
+        "horizontal floating edge bar islands must share one strip gauge"
+    );
+    assert_eq!(
+        active_glass_bounds(&widened_start, (1440, 50)),
+        Some((4.0, 4.0, 1432.0, 32.0)),
+        "growing one floating island must not jump the strip gauge rect"
+    );
+
+    // Vertical floating dock strip merges islands along the vertical band.
+    let vertical_dock = layout(
+        overlay![
+            island(16.0, 12.0, 48.0, 180.0),
+            island(16.0, 768.0, 48.0, 120.0),
+        ]
+        .into(),
+        &style,
+        (80, 900),
+    );
+    assert_eq!(
+        active_glass_bounds(&vertical_dock, (80, 900)),
+        Some((16.0, 12.0, 48.0, 876.0)),
+        "vertical floating edge dock islands must share one vertical strip gauge"
+    );
+}
+
+fn write_stub_globals(server: &mut std::os::unix::net::UnixStream, reg: u32) {
+    use std::io::Write;
+    let globals = [
+        (1_u32, "wl_compositor", 4_u32),
+        (
+            2,
+            "meridian_canvas_manager_v1",
+            meridian_canvas::WIRE_PROTOCOL_VERSION,
+        ),
+        (3, "zwlr_layer_shell_v1", 4),
+        (4, "xdg_wm_base", 3),
+    ];
+    for (name, iface, version) in globals {
+        let str_len = iface.len() + 1;
+        let padded = (str_len + 3) & !3;
+        let msg_size = u32::try_from(8 + 4 + 4 + padded + 4).expect("global size");
+        let mut msg = Vec::with_capacity(msg_size as usize);
+        msg.extend_from_slice(&reg.to_ne_bytes());
+        msg.extend_from_slice(&(msg_size << 16).to_ne_bytes());
+        msg.extend_from_slice(&name.to_ne_bytes());
+        msg.extend_from_slice(&u32::try_from(str_len).expect("str len").to_ne_bytes());
+        msg.extend_from_slice(iface.as_bytes());
+        msg.resize(msg.len() + (padded - iface.len()), 0);
+        msg.extend_from_slice(&version.to_ne_bytes());
+        let _ = server.write_all(&msg);
+    }
+}
+
+fn write_callback_done(server: &mut std::os::unix::net::UnixStream, cb: u32) {
+    use std::io::Write;
+    let mut reply = Vec::with_capacity(24);
+    reply.extend_from_slice(&cb.to_ne_bytes());
+    reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+    reply.extend_from_slice(&0_u32.to_ne_bytes());
+    reply.extend_from_slice(&1_u32.to_ne_bytes());
+    reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+    reply.extend_from_slice(&cb.to_ne_bytes());
+    let _ = server.write_all(&reply);
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "test stub returns socket, recorded gauge rects, and join handle"
+)]
+fn spawn_recording_layer_stub(
+    layer_size: (u32, u32),
+    behind_light: u32,
+    withhold_frame: bool,
+) -> (
+    std::os::unix::net::UnixStream,
+    Arc<Mutex<Vec<(i32, i32, i32, i32)>>>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{Read, Write};
+
+    let gauges = Arc::new(Mutex::new(Vec::new()));
+    let gauges_server = Arc::clone(&gauges);
+    let (client, mut server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let thread = std::thread::spawn(move || {
+        let mut header = [0_u8; 8];
+        let mut payload = Vec::new();
+        let (mut reg_id, mut comp_id, mut mgr_id, mut shell_id) = (None, None, None, None);
+        let (mut surfaces, mut canvases) = (Vec::new(), Vec::new());
+        while server.read_exact(&mut header).is_ok() {
+            let object = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
+            let word = u32::from_ne_bytes([header[4], header[5], header[6], header[7]]);
+            let (size, opcode) = ((word >> 16) as usize, word & 0xFFFF);
+            if size < 8 {
+                break;
+            }
+            payload.resize(size - 8, 0);
+            if server.read_exact(&mut payload).is_err() {
+                break;
+            }
+            let u32_at =
+                |at: usize| u32::from_ne_bytes(payload[at..at + 4].try_into().expect("u32"));
+            let i32_at =
+                |at: usize| i32::from_ne_bytes(payload[at..at + 4].try_into().expect("i32"));
+            if object == 1 && opcode == 1 && payload.len() >= 4 {
+                let reg = u32_at(0);
+                reg_id = Some(reg);
+                write_stub_globals(&mut server, reg);
+            } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+                write_callback_done(&mut server, u32_at(0));
+            } else if Some(object) == reg_id && opcode == 0 && payload.len() >= 8 {
+                let new_id = u32_at(payload.len() - 4);
+                match u32_at(0) {
+                    1 => comp_id = Some(new_id),
+                    2 => mgr_id = Some(new_id),
+                    3 => shell_id = Some(new_id),
+                    _ => {}
+                }
+            } else if Some(object) == comp_id && opcode == 0 && payload.len() >= 4 {
+                surfaces.push(u32_at(0));
+            } else if surfaces.contains(&object)
+                && opcode == 3
+                && payload.len() >= 4
+                && !withhold_frame
+            {
+                write_callback_done(&mut server, u32_at(0));
+            } else if Some(object) == mgr_id && opcode == 1 && payload.len() >= 4 {
+                canvases.push(u32_at(0));
+            } else if Some(object) == shell_id && opcode == 0 && payload.len() >= 4 {
+                let mut configure = Vec::with_capacity(20);
+                configure.extend_from_slice(&u32_at(0).to_ne_bytes());
+                configure.extend_from_slice(&(20_u32 << 16).to_ne_bytes());
+                configure.extend_from_slice(&1_u32.to_ne_bytes());
+                configure.extend_from_slice(&layer_size.0.to_ne_bytes());
+                configure.extend_from_slice(&layer_size.1.to_ne_bytes());
+                let _ = server.write_all(&configure);
+            } else if canvases.contains(&object) && opcode == 4 && payload.len() >= 16 {
+                let rect = (
+                    i32_at(0) >> 8,
+                    i32_at(4) >> 8,
+                    i32_at(8) >> 8,
+                    i32_at(12) >> 8,
+                );
+                gauges_server.lock().expect("gauges").push(rect);
+                if rect.2 > 0 && rect.3 > 0 {
+                    let mut behind = Vec::with_capacity(12);
+                    behind.extend_from_slice(&object.to_ne_bytes());
+                    behind.extend_from_slice(&((12_u32 << 16) | 3).to_ne_bytes());
+                    behind.extend_from_slice(&behind_light.to_ne_bytes());
+                    let _ = server.write_all(&behind);
+                }
+            }
+        }
+    });
+    (client, gauges, thread)
+}
+
+#[test]
+fn switching_from_plateless_on_behind_to_adaptive_glass_preserves_gauge() {
+    use crate::{
+        Insets,
+        surface::{LayerOptions, LayerSurface},
+        view::Glass,
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, gauges, server) = spawn_recording_layer_stub((1000, 40), 220, false);
+    let display = Display::from_socket(client).expect("display");
+    let style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let options = LayerOptions::new();
+    let layer = LayerSurface::new(&display, &options);
+    display.roundtrip();
+
+    // Start in plateless Transparent mode with `on_behind` active.
+    let mut plateless: View<()> = empty().min_size(1000.0, 40.0);
+    plateless.in_style(&style);
+    let mut shown = make_test_layer_shown("bar-style-switch", options, layer, plateless);
+    shown.told_behind = Some(std::rc::Rc::new(|_| ()));
+    let mut typesetter = Typesetter::default();
+    let t0 = Instant::now();
+    shown.draw(&display, &mut typesetter, &style, &style, t0);
+    super::sync_shown_glass_gauge(&mut shown, &style);
+    let _ = shown.measured_told();
+    display.roundtrip();
+    assert_eq!(
+        gauges.lock().expect("gauges").as_slice(),
+        &[(0, 0, 1000, 40)]
+    );
+
+    // Switch to an adaptive glass FloatingBar (`told_behind = None`).
+    let mut glass_view: View<()> = overlay![
+        empty()
+            .min_size(980.0, 32.0)
+            .glass(Glass::for_adaptive_bar(&style))
+            .align(Align::Start, Align::Start)
+            .margin(Insets {
+                top: 4.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 10.0,
+            })
+    ]
+    .into();
+    glass_view.in_style(&style);
+    shown.told_behind = None;
+    shown.root = Node::new(glass_view);
+    shown.glass_probe = GlassProbe::Done;
+
+    let t1 = t0 + Duration::from_millis(16);
+    shown.draw(&display, &mut typesetter, &style, &style, t1);
+    super::sync_shown_glass_gauge(&mut shown, &style);
+    let _ = shown.measured_told();
+    display.roundtrip();
+    assert_eq!(
+        gauges.lock().expect("gauges").as_slice(),
+        &[(0, 0, 1000, 40), (10, 4, 980, 32)],
+        "leaving on_behind for adaptive glass must not send a zero gauge wipeout"
+    );
+
+    // Switching to plain opaque chrome with neither on_behind nor adaptive glass
+    // clears the compositor gauge cleanly.
+    let mut opaque_view: View<()> = empty().min_size(1000.0, 40.0);
+    opaque_view.in_style(&style);
+    shown.root = Node::new(opaque_view);
+    let t2 = t1 + Duration::from_millis(16);
+    shown.draw(&display, &mut typesetter, &style, &style, t2);
+    super::sync_shown_glass_gauge(&mut shown, &style);
+    let _ = shown.measured_told();
+    display.roundtrip();
+    assert_eq!(
+        gauges.lock().expect("gauges").last().copied(),
+        Some((0, 0, 0, 0)),
+        "clearing both on_behind and adaptive glass must cancel the compositor gauge"
+    );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn on_behind_polls_in_phase_one_while_awaiting_frame_callback() {
+    use std::cell::Cell;
+
+    use crate::{
+        Context,
+        meridian::LayerEvents,
+        surface::{Anchor, Component, Layer, LayerOptions, Running, Surface, layer},
+    };
+
+    struct BehindWatcher {
+        readings: std::rc::Rc<Cell<usize>>,
+        last: std::rc::Rc<Cell<Option<f32>>>,
+    }
+
+    impl Component for BehindWatcher {
+        type Message = f32;
+
+        fn update(&mut self, light: f32) {
+            self.readings.set(self.readings.get() + 1);
+            self.last.set(Some(light));
+        }
+
+        fn view(&self, _: &Context) -> Vec<Surface<f32>> {
+            vec![
+                layer(
+                    "watcher",
+                    LayerOptions::new()
+                        .layer(Layer::Top)
+                        .anchor(Anchor::Top | Anchor::Left)
+                        .size(400, 40),
+                    empty().min_size(400.0, 40.0),
+                )
+                .on_behind(|light| light),
+            ]
+        }
+    }
+
+    let mut looper = meridian_loop::Loop::new().expect("loop");
+    let (client, gauges, server) = spawn_recording_layer_stub((400, 40), 220, true);
+    let display = Display::from_socket(client).expect("display");
+    let readings = std::rc::Rc::new(Cell::new(0));
+    let last = std::rc::Rc::new(Cell::new(None));
+    let app = Running::new(&display, |_| BehindWatcher {
+        readings: std::rc::Rc::clone(&readings),
+        last: std::rc::Rc::clone(&last),
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while readings.get() == 0 && Instant::now() < deadline {
+        display.roundtrip();
+        let _ = looper.turn(Some(Duration::from_millis(5)));
+    }
+    assert!(
+        !gauges.lock().expect("gauges").is_empty(),
+        "layer with on_behind must arm its compositor gauge"
+    );
+    assert!(
+        readings.get() >= 1,
+        "on_behind must deliver readings in Phase 1 even while wl_surface::frame is withheld"
+    );
+    assert!(
+        last.get().is_some_and(|v| (v - 220.0 / 255.0).abs() < 0.01),
+        "expected behind reading ~220/255, got {:?}",
+        last.get()
+    );
+
+    drop(app);
+    drop(display);
+    server.join().expect("server thread");
+}

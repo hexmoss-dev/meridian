@@ -29,6 +29,10 @@ pub(crate) type GaugeRect = (f64, f64, f64, f64);
 /// backdrop gauge rect so clustering stays bounded even on deep trees.
 const MAX_GAUGE_PANES: usize = 64;
 
+/// Minimum aspect ratio of a narrow edge bar surface (such as a floating top
+/// panel or dock) whose separate glass islands share one edge strip gauge.
+const EDGE_STRIP_ASPECT: f64 = 3.0;
+
 /// Maximum ratio of combined bounding-box area to sum of member pane areas
 /// when merging nearby adaptive glass capsules into one gauge rect.
 const MAX_CLUSTER_WASTE_RATIO: f64 = 1.5;
@@ -476,7 +480,7 @@ pub(crate) fn active_glass_bounds<M>(
     }
     let mut panes = Vec::new();
     collect_glass_bounds(root, Frame::SURFACE, (limit_w, limit_h), &mut panes);
-    let (min_x, min_y, max_x, max_y) = dominant_glass_cluster(panes)?;
+    let (min_x, min_y, max_x, max_y) = dominant_glass_cluster(panes, (limit_w, limit_h))?;
     let x = min_x.floor().clamp(0.0, limit_w);
     let y = min_y.floor().clamp(0.0, limit_h);
     let right = max_x.ceil().clamp(x, limit_w);
@@ -494,41 +498,85 @@ struct ClusterMerge {
     area: f64,
 }
 
-fn dominant_glass_cluster(panes: Vec<(f64, f64, f64, f64)>) -> Option<(f64, f64, f64, f64)> {
+fn edge_strip_union(
+    panes: &[(f64, f64, f64, f64)],
+    (limit_w, limit_h): (f64, f64),
+) -> Option<(f64, f64, f64, f64)> {
+    let horizontal = limit_w >= EDGE_STRIP_ASPECT * limit_h;
+    let vertical = limit_h >= EDGE_STRIP_ASPECT * limit_w;
+    if panes.len() < 2 || (!horizontal && !vertical) {
+        return None;
+    }
+    let mut union = panes[0];
+    let mut max_w = union.2 - union.0;
+    let mut max_h = union.3 - union.1;
+    for &rect in &panes[1..] {
+        union = (
+            union.0.min(rect.0),
+            union.1.min(rect.1),
+            union.2.max(rect.2),
+            union.3.max(rect.3),
+        );
+        max_w = max_w.max(rect.2 - rect.0);
+        max_h = max_h.max(rect.3 - rect.1);
+    }
+    let same_band = if horizontal {
+        (union.3 - union.1) <= MAX_CLUSTER_WASTE_RATIO * max_h
+    } else {
+        (union.2 - union.0) <= MAX_CLUSTER_WASTE_RATIO * max_w
+    };
+    same_band.then_some(union)
+}
+
+type RectBounds = (f64, f64, f64, f64);
+type GlassCluster = (RectBounds, f64);
+
+fn merge_cluster_pair(
+    first: usize,
+    second: usize,
+    clusters: &[GlassCluster],
+) -> Option<ClusterMerge> {
+    let (a, area_a) = clusters[first];
+    let (b, area_b) = clusters[second];
+    let union = (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3));
+    let union_area = (union.2 - union.0) * (union.3 - union.1);
+    let combined = area_a + area_b;
+    if combined <= 0.0 || union_area > MAX_CLUSTER_WASTE_RATIO * combined {
+        return None;
+    }
+    Some(ClusterMerge {
+        first,
+        second,
+        ratio: union_area / combined,
+        union,
+        area: combined.min(union_area),
+    })
+}
+
+fn best_cluster_merge(clusters: &[GlassCluster]) -> Option<ClusterMerge> {
+    (0..clusters.len())
+        .flat_map(|first| {
+            ((first + 1)..clusters.len())
+                .filter_map(move |second| merge_cluster_pair(first, second, clusters))
+        })
+        .min_by(|a, b| a.ratio.total_cmp(&b.ratio))
+}
+
+fn dominant_glass_cluster(
+    panes: Vec<(f64, f64, f64, f64)>,
+    surface_size: (f64, f64),
+) -> Option<(f64, f64, f64, f64)> {
     if panes.is_empty() {
         return None;
+    }
+    if let Some(strip) = edge_strip_union(&panes, surface_size) {
+        return Some(strip);
     }
     let mut clusters: Vec<((f64, f64, f64, f64), f64)> = panes
         .into_iter()
         .map(|rect| (rect, (rect.2 - rect.0) * (rect.3 - rect.1)))
         .collect();
-    loop {
-        let mut best: Option<ClusterMerge> = None;
-        for i in 0..clusters.len() {
-            for j in (i + 1)..clusters.len() {
-                let (a, area_a) = clusters[i];
-                let (b, area_b) = clusters[j];
-                let union = (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3));
-                let union_area = (union.2 - union.0) * (union.3 - union.1);
-                let combined = area_a + area_b;
-                if combined <= 0.0 || union_area > MAX_CLUSTER_WASTE_RATIO * combined {
-                    continue;
-                }
-                let ratio = union_area / combined;
-                if best.as_ref().is_none_or(|prev| ratio < prev.ratio) {
-                    best = Some(ClusterMerge {
-                        first: i,
-                        second: j,
-                        ratio,
-                        union,
-                        area: combined.min(union_area),
-                    });
-                }
-            }
-        }
-        let Some(merged) = best else {
-            break;
-        };
+    while let Some(merged) = best_cluster_merge(&clusters) {
         clusters[merged.first] = (merged.union, merged.area);
         clusters.swap_remove(merged.second);
     }
