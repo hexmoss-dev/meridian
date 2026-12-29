@@ -47,6 +47,34 @@ pub async fn ask_authorized<R: DeserializeOwned + Type>(
         .ok_or_else(|| zbus::Error::Failure(format!("{method} gave no answer")))
 }
 
+/// Resolves the Unix process ID of the D-Bus caller identified by `header`.
+///
+/// # Errors
+/// `AccessDenied` when `header` lacks a valid sender or the bus daemon cannot
+/// resolve the caller's process ID.
+pub async fn caller_pid(
+    connection: &Connection,
+    header: &zbus::message::Header<'_>,
+) -> zbus::fdo::Result<u32> {
+    let sender = header
+        .sender()
+        .map(zbus::names::UniqueName::as_str)
+        .filter(|sender| !sender.is_empty())
+        .ok_or_else(|| zbus::fdo::Error::AccessDenied("missing bus sender".to_owned()))?;
+    let name = zbus::names::BusName::try_from(sender)
+        .map_err(|error| zbus::fdo::Error::AccessDenied(format!("invalid bus sender: {error}")))?;
+    let dbus = zbus::fdo::DBusProxy::builder(connection)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+        .map_err(|error| {
+            zbus::fdo::Error::AccessDenied(format!("cannot verify caller: {error}"))
+        })?;
+    dbus.get_connection_unix_process_id(name)
+        .await
+        .map_err(|error| zbus::fdo::Error::AccessDenied(format!("cannot identify caller: {error}")))
+}
+
 /// How long in-flight calls have to be answered when flushing before exit.
 const FLUSH_WITHIN: Duration = Duration::from_secs(25);
 

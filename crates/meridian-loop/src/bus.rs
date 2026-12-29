@@ -24,7 +24,7 @@ pub use self::{
         system, when_gone,
     },
     proxy::{
-        PortalSettings, Properties, Watched, ask_authorized, call, flush, get, get_all,
+        PortalSettings, Properties, Watched, ask_authorized, call, caller_pid, flush, get, get_all,
         object_path, owned, path_of, paths_of, properties, properties_in, read_portal_settings,
         session_portal_settings, set_property, watch,
     },
