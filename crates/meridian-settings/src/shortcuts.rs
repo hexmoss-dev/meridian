@@ -387,37 +387,12 @@ impl Shortcuts {
     }
 
     fn accelerators_of(holder: Holder) -> Vec<String> {
-        match holder {
-            Holder::Action(index) => config::get::<Kept>().of(ACTIONS[index].key),
-            Holder::Custom(index) => (Self::custom_shortcuts().into_iter().nth(index))
-                .map(|shortcut| shortcut.accelerator)
-                .filter(|accelerator| !accelerator.is_empty())
-                .into_iter()
-                .collect(),
-            Holder::App(index) => (Self::app_shortcuts().into_iter().nth(index))
-                .map(|shortcut| shortcut.accelerator)
-                .filter(|accelerator| !accelerator.is_empty())
-                .into_iter()
-                .collect(),
-        }
+        accelerators_in(&config::get::<Kept>(), holder)
     }
 
     fn set_accelerators(holder: Holder, accelerators: &[String]) {
-        let first = accelerators.first().cloned().unwrap_or_default();
         let accelerators = accelerators.to_vec();
-        config::change::<Kept>(move |kept| match holder {
-            Holder::Action(index) => kept.set(ACTIONS[index].key, accelerators),
-            Holder::Custom(index) => {
-                if let Some(shortcut) = kept.custom.get_mut(index) {
-                    shortcut.accelerator = first;
-                }
-            }
-            Holder::App(index) => {
-                if let Some(shortcut) = kept.apps.get_mut(index) {
-                    shortcut.accelerator = first;
-                }
-            }
-        });
+        config::change::<Kept>(move |kept| apply_accelerators(kept, holder, &accelerators));
     }
 
     fn title_of(holder: Holder) -> String {
@@ -466,14 +441,6 @@ impl Shortcuts {
             .chain(custom)
             .chain(apps)
             .find(|holder| holds(*holder))
-    }
-
-    fn release(holder: Holder, accelerator: &str) {
-        let kept: Vec<String> = Self::accelerators_of(holder)
-            .into_iter()
-            .filter(|candidate| !accelerator::same(candidate, accelerator))
-            .collect();
-        Self::set_accelerators(holder, &kept);
     }
 
     fn restore_shortcut() -> Option<String> {
@@ -834,16 +801,23 @@ impl Page for Shortcuts {
                 });
             }
             Message::Replace => {
-                if let Some(Taken {
-                    accelerator,
-                    holder,
-                }) = self
+                if let Some((
+                    target,
+                    Taken {
+                        accelerator,
+                        holder,
+                    },
+                )) = self
                     .recording
                     .as_mut()
-                    .and_then(|recording| recording.taken.take())
+                    .and_then(|recording| Some((recording.target, recording.taken.take()?)))
                 {
-                    Self::release(holder, &accelerator);
-                    self.record(&accelerator);
+                    // Release the prior holder and bind the target in one atomic write so
+                    // compositor and portal watchers never observe a half-applied state.
+                    config::change::<Kept>(move |kept| {
+                        replace_accelerator(kept, holder, target, &accelerator);
+                    });
+                    self.recording = None;
                 }
             }
             Message::Reset => {
@@ -905,6 +879,52 @@ impl Page for Shortcuts {
     fn keeps_keys(&self) -> bool {
         self.recording.is_some()
     }
+}
+
+fn accelerators_in(kept: &Kept, holder: Holder) -> Vec<String> {
+    match holder {
+        Holder::Action(index) => kept.of(ACTIONS[index].key),
+        Holder::Custom(index) => kept
+            .custom
+            .get(index)
+            .filter(|shortcut| !shortcut.accelerator.is_empty())
+            .map(|shortcut| shortcut.accelerator.clone())
+            .into_iter()
+            .collect(),
+        Holder::App(index) => kept
+            .apps
+            .get(index)
+            .filter(|shortcut| !shortcut.accelerator.is_empty())
+            .map(|shortcut| shortcut.accelerator.clone())
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn apply_accelerators(kept: &mut Kept, holder: Holder, accelerators: &[String]) {
+    let first = accelerators.first().cloned().unwrap_or_default();
+    match holder {
+        Holder::Action(index) => kept.set(ACTIONS[index].key, accelerators.to_vec()),
+        Holder::Custom(index) => {
+            if let Some(shortcut) = kept.custom.get_mut(index) {
+                shortcut.accelerator = first;
+            }
+        }
+        Holder::App(index) => {
+            if let Some(shortcut) = kept.apps.get_mut(index) {
+                shortcut.accelerator = first;
+            }
+        }
+    }
+}
+
+fn replace_accelerator(kept: &mut Kept, from: Holder, to: Holder, accelerator: &str) {
+    let remaining: Vec<String> = accelerators_in(kept, from)
+        .into_iter()
+        .filter(|candidate| !accelerator::same(candidate, accelerator))
+        .collect();
+    apply_accelerators(kept, from, &remaining);
+    apply_accelerators(kept, to, &[accelerator.to_owned()]);
 }
 
 const fn shortcut_modifiers(held: Modifiers) -> Modifiers {
