@@ -1,11 +1,16 @@
 use std::time::Instant;
 
-use meridian_canvas::{Animation, Channel, Curve, Edit, NodeId};
-use meridian_motion::Spring;
+use meridian_canvas::NodeId;
 use meridian_style::Style;
 use meridian_text::Typesetter;
 
-use super::pictures::sync_popover_pictures;
+use super::{
+    pictures::sync_popover_pictures,
+    popup_motion::{
+        PopupMotion, effective_side, find_drawn_descendant_fade, popup_fade_for, popup_room,
+        retire_popup_edits,
+    },
+};
 use crate::{
     app::{ClosingPopup, Drawn, Heard, On, Popup, describe::placement},
     controls,
@@ -132,15 +137,8 @@ impl Drawn {
             if let Some((around, size, false)) = popup.shaped {
                 popup.surface.shape(around, size, true);
             }
-            let response = Spring::QUICK.response as f32;
-            popup.surface.edit(&[Edit::Animate(Animation {
-                node: root,
-                channel: Channel::Opacity,
-                target: [0.0; 4],
-                velocity: None,
-                curve: Curve::Spring { response },
-                cookie,
-            })]);
+            let edits = retire_popup_edits(root, popup.motion, cookie);
+            popup.surface.edit(&edits);
             self.closing_popups.push(ClosingPopup {
                 cookie,
                 _children: children,
@@ -460,6 +458,7 @@ impl Drawn {
         let Some(popover) = popover(root, anchor) else {
             return;
         };
+        let reduced = self.fingers.motion_pace().snaps_spatial();
         let (popup, placement) = self.ensure_popup(parent, anchor, rect, popover, ctx);
         let passive = popover.options.passive || popup.deferred_touch.is_some();
         if popup.surface.closed() || popup.surface.awaiting_reposition() {
@@ -480,31 +479,15 @@ impl Drawn {
                 configured.1
             },
         );
-        let around = shadow_room(&popover.root);
-        if popup.shaped != Some((around, size, passive)) {
-            popup.surface.shape(around, size, passive);
-            popup.shaped = Some((around, size, passive));
-        }
-        let mut on = On {
-            surface: &popup.surface,
-            parent: Some(Parent::Popup(&popup.surface)),
-            size: (
-                size.0 + around.left + around.right,
-                size.1 + around.top + around.bottom,
-            ),
-            content: Place {
-                x: around.left as f32,
-                y: around.top as f32,
-                width: size.0 as f32,
-                height: size.1 as f32,
-            },
-            solid: None,
-            shows: true,
-            track_arrivals: false,
-            snap_layout: false,
-            snap_on_resize: false,
-            snap_glass_ink: false,
-        };
+        let (fade, around) = shape_popover(
+            popup,
+            popover,
+            size,
+            passive,
+            ctx.style.motion_style,
+            reduced,
+        );
+        let mut on = popup_on(&popup.surface, size, around);
         let probe_eligible = (ctx.style.glass || ctx.style.app_glass())
             && !popup.dismissed
             && popup.surface.supports_gauge();
@@ -545,17 +528,78 @@ impl Drawn {
             polarity: &mut popup.glass_polarity,
             snap: &mut popup.glass_snap,
         };
+        let draw_fade = if popup.faded_in { None } else { fade };
         popup.drawn.draw_with_gauge(
             on,
             &mut popover.root,
             &mut popover.gone,
-            None,
+            draw_fade,
             ctx.display,
             ctx.typesetter,
             (&popup_style, ctx.style),
             Some(gauge),
         );
+        popup.faded_in = true;
+        if !popup.motion.close_pose.is_active() && !reduced {
+            popup.motion.child_close = find_drawn_descendant_fade(&popover.root, 4);
+        }
     }
+}
+
+fn popup_on(surface: &PopupSurface, size: (u32, u32), around: Room) -> On<'_> {
+    On {
+        surface,
+        parent: Some(Parent::Popup(surface)),
+        size: (
+            size.0 + around.left + around.right,
+            size.1 + around.top + around.bottom,
+        ),
+        content: Place {
+            x: around.left as f32,
+            y: around.top as f32,
+            width: size.0 as f32,
+            height: size.1 as f32,
+        },
+        solid: None,
+        shows: true,
+        track_arrivals: false,
+        snap_layout: false,
+        snap_on_resize: false,
+        snap_glass_ink: false,
+    }
+}
+
+fn shape_popover<M>(
+    popup: &mut Popup,
+    popover: &Popover<M>,
+    size: (u32, u32),
+    passive: bool,
+    style: meridian_motion::MotionStyle,
+    reduced: bool,
+) -> (Option<crate::draw::Fade>, Room) {
+    let edge = effective_side(popover.side, popup.placement.anchor, popup.surface.placed());
+    let (fade, close_pose) = popup_fade_for(&popover.root, edge, style, reduced);
+    let close_spring = match fade {
+        Some(crate::draw::Fade::In(spring, _)) => spring,
+        _ => meridian_motion::Spring::QUICK,
+    };
+    let around = popup_room(&popover.root, close_pose, size, style, reduced);
+    if popup.shaped != Some((around, size, passive)) {
+        popup.surface.shape(around, size, passive);
+        popup.shaped = Some((around, size, passive));
+    }
+    popup.motion = PopupMotion {
+        close_pose,
+        close_spring,
+        child_close: popup.motion.child_close,
+        root_origin: meridian_canvas::Point {
+            x: around.left as f32,
+            y: around.top as f32,
+        },
+        root_size: (size.0 as f32, size.1 as f32),
+        reduced,
+    };
+    (fade, around)
 }
 
 impl Popup {
@@ -607,6 +651,8 @@ impl Popup {
             glass_gauged: None,
             glass_snap: false,
             glass_probe: crate::app::glass::GlassProbe::Idle,
+            faded_in: false,
+            motion: PopupMotion::default(),
             drawn,
             surface: PopupSurface::new(display, parent, placement, grabbing, interactive),
         }

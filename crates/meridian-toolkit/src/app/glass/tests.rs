@@ -864,6 +864,7 @@ fn make_test_layer_shown(
         fading: None,
         leaving: None,
         fading_out: false,
+        faded_in: false,
         left: false,
         hidden: false,
     }

@@ -6,7 +6,10 @@ use meridian_canvas::{
 use meridian_motion::Spring;
 use meridian_style::alpha;
 
-use super::{BAR_FILL, Drawing, curve, look::thumb_placed};
+use super::{
+    BAR_FILL, Drawing, FoldBounds, curve,
+    look::{shut, thumb_placed},
+};
 use crate::{
     tree::{Node, Shown},
     view::Axis,
@@ -17,6 +20,7 @@ impl Drawing<'_> {
         let Shown::Scroll(scrolled) = &mut node.shown else {
             return None;
         };
+        scrolled.pace = self.mode.pace;
         if self.mode.snap_layout && scrolled.glide.is_some() {
             scrolled.cancel_glide();
         }
@@ -55,8 +59,13 @@ impl Drawing<'_> {
         }
         let cookie = self.ids.cookie();
         glide.cookie = Some(cookie);
-        if glide.pace <= 0.0 {
-            glide.pace = self.mode.pace.spatial_pace();
+        glide.pace = self.mode.pace.spatial_pace();
+        glide.style = self.mode.pace.effective_style();
+        if scrolled.paged.is_some()
+            && glide.style == meridian_motion::MotionStyle::MagneticFan
+            && matches!(glide.curve, Curve::Spring { .. })
+        {
+            glide.curve = Curve::Decay { rate: 8.5 };
         }
         for departing in &mut content.departing {
             if departing.slide_out && departing.cookie.is_none() {
@@ -136,7 +145,7 @@ impl Drawing<'_> {
         });
     }
 
-    pub(super) fn cut<M>(&mut self, node: &mut Node<M>, children: Vec<NodeId>) -> NodeId {
+    fn cut_clip_group<M>(node: &Node<M>) -> NodeData {
         let (covered_top, bleed_x, bleed_y) = match &node.shown {
             Shown::Scroll(scrolled) if scrolled.axis == Axis::Across => {
                 (0.0, (0.0, 0.0), scrolled.cross_bleed)
@@ -156,7 +165,7 @@ impl Drawing<'_> {
             radii[0] = 0.0;
             radii[1] = 0.0;
         }
-        let group = NodeData::Group(Group {
+        NodeData::Group(Group {
             clip: Some(Clip {
                 rect: Rect {
                     x: -bleed_x.0,
@@ -168,9 +177,47 @@ impl Drawing<'_> {
                 fade: Point::default(),
             }),
             ..Group::default()
-        });
+        })
+    }
+
+    pub(super) fn cut<M>(
+        &mut self,
+        node: &mut Node<M>,
+        children: Vec<NodeId>,
+        fold_bounds: Option<FoldBounds>,
+    ) -> NodeId {
+        let mut group = Self::cut_clip_group(node);
         let spring = node.look.spring.or(self.transition);
-        let id = self.send_moving(&mut node.sent.cut, group, spring);
+        let id = match (fold_bounds, group.channel(Channel::Bounds)) {
+            (Some(FoldBounds::Unfold(fold_spring)), Some(bounds)) => {
+                if node.sent.cut.is_none() {
+                    let mut hidden = group.clone();
+                    hidden.set_channel(Channel::Bounds, shut(bounds));
+                    self.send(&mut node.sent.cut, hidden);
+                }
+                self.animate(
+                    &mut node.sent.cut,
+                    Channel::Bounds,
+                    bounds,
+                    curve(fold_spring),
+                    0,
+                );
+                self.send_moving(&mut node.sent.cut, group, spring)
+            }
+            (Some(FoldBounds::Fold(fold_spring)), Some(bounds)) => {
+                let closed = shut(bounds);
+                group.set_channel(Channel::Bounds, closed);
+                self.animate(
+                    &mut node.sent.cut,
+                    Channel::Bounds,
+                    closed,
+                    curve(fold_spring),
+                    0,
+                );
+                self.send(&mut node.sent.cut, group)
+            }
+            _ => self.send_moving(&mut node.sent.cut, group, spring),
+        };
         if node.sent.cut_children != children {
             self.edits.push(Edit::Children {
                 group: id,

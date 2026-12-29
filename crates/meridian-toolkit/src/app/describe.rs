@@ -184,6 +184,7 @@ fn make_shown<M: 'static>(
         access_told: None,
         leaving: None,
         fading_out: false,
+        faded_in: false,
         left: false,
         hidden: described.hidden,
         drawn: Drawn::default(),

@@ -237,11 +237,16 @@ fn motion_pace_reflects_animations_reduced_motion_and_speed() {
         animations: true,
         speed: 1.5,
         reduced_motion: false,
-        motion_style: Default::default(),
+        motion_style: meridian_motion::MotionStyle::MagneticFan,
     };
     let normal = super::motion_pace(&base);
     assert!((normal.speed - 1.5).abs() < f64::EPSILON);
     assert!(!normal.reduced);
+    assert_eq!(normal.style, meridian_motion::MotionStyle::MagneticFan);
+    assert_eq!(
+        normal.effective_style(),
+        meridian_motion::MotionStyle::MagneticFan
+    );
 
     let disabled = super::motion_pace(&Rendering {
         animations: false,
@@ -256,6 +261,10 @@ fn motion_pace_reflects_animations_reduced_motion_and_speed() {
     });
     assert!((reduced.speed - 1.5).abs() < f64::EPSILON);
     assert!(reduced.reduced);
+    assert_eq!(
+        reduced.effective_style(),
+        meridian_motion::MotionStyle::DepthPeel
+    );
 
     let both = super::motion_pace(&Rendering {
         animations: false,

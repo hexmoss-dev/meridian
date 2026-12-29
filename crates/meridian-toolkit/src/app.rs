@@ -210,6 +210,7 @@ struct Shown<M> {
     access_told: Option<(Option<accesskit::NodeId>, access::Origins)>,
     leaving: Option<u32>,
     fading_out: bool,
+    faded_in: bool,
     left: bool,
     hidden: bool,
     // Before the surface, for the popups open from it.
@@ -425,6 +426,8 @@ struct Popup {
     glass_gauged: Option<glass::GaugeRect>,
     glass_snap: bool,
     glass_probe: glass::GlassProbe,
+    faded_in: bool,
+    motion: drawn::PopupMotion,
     // Before the surface: the popups open from it, in here, are destroyed
     // first, as xdg-shell asks.
     drawn: Drawn,

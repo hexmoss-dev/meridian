@@ -48,6 +48,7 @@ fn a_scroll_view_a_finger_moves_is_sent_where_it_put_it_and_how_long_ago() {
             velocity: None,
             carried: 0.0,
             pace: 1.0,
+            style: meridian_motion::MotionStyle::DepthPeel,
             curve: Curve::Follow { ago: 0.0 },
             since,
             cookie: None,
@@ -99,6 +100,7 @@ fn a_scroll_view_s_thumb_fades_in_while_it_shows_glides_with_its_content_and_wid
             velocity: Some(1000.0),
             carried: 0.0,
             pace: 1.0,
+            style: meridian_motion::MotionStyle::DepthPeel,
             curve,
             since: std::time::Instant::now(),
             cookie: None,
@@ -1063,10 +1065,12 @@ fn programmatic_scroll_glide_inherits_canvas_motion_pace() {
         crate::draw::Pace {
             speed: 1.0,
             reduced: true,
+            ..crate::draw::Pace::default()
         },
         crate::draw::Pace {
             speed: f64::INFINITY,
             reduced: false,
+            ..crate::draw::Pace::default()
         },
     ] {
         let mut snapped = Canvas::new(make(None));

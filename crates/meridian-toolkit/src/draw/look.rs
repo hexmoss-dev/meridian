@@ -29,11 +29,14 @@ pub(crate) struct DrawnFrom {
     hover_revealed: bool,
     touch_reveal: bool,
     reduced_motion: bool,
+    motion_style: meridian_motion::MotionStyle,
     cut_spring: Option<Spring>,
     stuck: Option<meridian_canvas::Sticky>,
     slide: Option<Slide>,
     scroll_bounds: Option<Insets>,
     owned_open: Option<bool>,
+    spatial_pose_weight_bits: u32,
+    pose_instant: bool,
     lens_flight: crate::lens::LensFlight,
     raised_child: Option<usize>,
 }
@@ -55,11 +58,14 @@ impl DrawnFrom {
             hover_revealed: inherited.hover_revealed,
             touch_reveal: mode.touch_reveal,
             reduced_motion: mode.pace.snaps_spatial(),
+            motion_style: mode.pace.effective_style(),
             cut_spring: node.cut_spring,
             stuck: node.stuck,
             slide: node.slide,
             scroll_bounds: node.scroll_bounds,
             owned_open: node.owned_open,
+            spatial_pose_weight_bits: node.spatial_pose_weight.to_bits(),
+            pose_instant: node.pose_instant,
             lens_flight: node.sent.lens_flight,
             raised_child: node
                 .touched_within
@@ -102,24 +108,73 @@ pub(super) fn dims_text_only<M>(node: &Node<M>) -> bool {
         && !look.pulse
 }
 
+fn press_pose(look: &Look, touched: Touched, pace: super::Pace) -> (f32, f32) {
+    if !look.sinks || pace.snaps_spatial() {
+        return (1.0, 0.0);
+    }
+    match pace.effective_style() {
+        meridian_motion::MotionStyle::DepthPeel => {
+            if touched.pressed {
+                (SUNK, 0.0)
+            } else {
+                (1.0, 0.0)
+            }
+        }
+        meridian_motion::MotionStyle::MagneticFan => {
+            if touched.pressed {
+                (0.935, 0.0)
+            } else if touched.hovered {
+                (1.015, 0.0)
+            } else {
+                (1.0, 0.0)
+            }
+        }
+        meridian_motion::MotionStyle::StackLift => {
+            if touched.pressed {
+                (SUNK, 1.5)
+            } else if touched.hovered {
+                (1.01, -1.2)
+            } else {
+                (1.0, 0.0)
+            }
+        }
+    }
+}
+
+fn weighted_spatial_pose(look: &Look, weight: f32, snaps_spatial: bool) -> (f32, Point) {
+    if snaps_spatial {
+        return (1.0, Point::default());
+    }
+    look.spatial_pose
+        .map_or((1.0, Point::default()), |(s, off)| {
+            (
+                1.0 + (s - 1.0) * weight,
+                Point {
+                    x: off.x * weight,
+                    y: off.y * weight,
+                },
+            )
+        })
+}
+
 pub(super) fn group_of<M>(
     node: &Node<M>,
     whole: Rect,
     keep_pivot: bool,
     hover_reveal: HoverReveal,
-    reduced_motion: bool,
+    pace: super::Pace,
 ) -> NodeData {
     let look = &node.look;
-    let sunk = if look.sinks && node.touched.pressed {
-        SUNK
-    } else {
-        1.0
-    };
-    let (scale_x, scale_y) = crate::lens::effective_scale(node, sunk, reduced_motion);
+    let snaps_spatial = pace.snaps_spatial();
+    let (pose_scale, pose_offset) =
+        weighted_spatial_pose(look, node.spatial_pose_weight, snaps_spatial);
+    let (sunk, press_y) = press_pose(look, node.touched, pace);
+    let (scale_x, scale_y) = crate::lens::effective_scale(node, sunk * pose_scale, snaps_spatial);
+    let lift_y = press_y + crate::lens::effective_lift_y(node, snaps_spatial);
     let live_pos = crate::reorder::is_lifted_key(node.key)
         .then(crate::reorder::live_lifted_position)
         .flatten();
-    let (translation, scale) = posed_xy(
+    let (mut translation, scale) = posed_xy(
         look,
         node.place,
         node.touched.lens_drag_x,
@@ -127,6 +182,8 @@ pub(super) fn group_of<M>(
         scale_x,
         scale_y,
     );
+    translation.x += pose_offset.x;
+    translation.y += pose_offset.y + lift_y;
     let reveal_scale = match hover_reveal {
         HoverReveal::Hidden => 0.0,
         HoverReveal::TouchRest => REVEAL_TOUCH_REST,
@@ -134,7 +191,7 @@ pub(super) fn group_of<M>(
     };
     let base_opacity = if reveal_scale == 0.0 || node.touched.torn_off {
         0.0
-    } else if node.handlers.insensitive() {
+    } else if node.handlers.insensitive() && !look.keep_opacity_when_disabled {
         look.opacity * reveal_scale * INSENSITIVE
     } else if dims_text_only(node) && hover_reveal == HoverReveal::Shown {
         1.0
@@ -333,6 +390,7 @@ fn width_free_label<M>(node: &Node<M>) -> bool {
         && !node.sent.turned
         && look.owned_turn.is_none()
         && look.scale.to_bits() == 1.0_f32.to_bits()
+        && look.spatial_pose.is_none()
         && !look.sinks
         && look.held_scale.is_none()
         && look.held_lens.is_none()
@@ -378,7 +436,8 @@ pub(super) fn transition_settled<M>(node: &Node<M>) -> bool {
     let spec = node
         .look
         .transition
-        .or_else(|| super::animate::implicit_resize_transition(node));
+        .or_else(|| super::animate::implicit_resize_transition(node))
+        .or_else(|| super::animate::implicit_panel_transition(node));
     let explicit = match (spec, node.sent.transition) {
         (None, None) => true,
         (Some((_, key)), Some((was, None))) => was == key,

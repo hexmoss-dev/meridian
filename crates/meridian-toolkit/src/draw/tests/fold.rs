@@ -381,3 +381,140 @@ fn holds_folds_short_circuits_non_folding_and_steady_scroll_subtrees() {
         "closing search_bar still folds clip height to 0"
     );
 }
+
+#[test]
+fn expander_unfold_and_fold_vary_vertical_settle_per_preset_and_fade_only_under_reduced_motion() {
+    use meridian_motion::MotionStyle;
+
+    let run = |style: MotionStyle, reduced: bool| -> (Option<f32>, Option<f32>, bool, bool) {
+        let view = |open: bool| -> View<()> {
+            crate::expander_row("Section", [crate::list_row("Item")])
+                .on_expand(open, ())
+                .key("exp")
+                .into()
+        };
+        let mut canvas = Canvas::new(view(false));
+        canvas.mode.pace = crate::draw::Pace {
+            speed: 1.0,
+            reduced,
+            style,
+        };
+        let _ = canvas.draw(None);
+
+        let open_edits = canvas.draw(Some(view(true)));
+        let rows = &canvas.root.children[1];
+        let rows_id = group_of(rows);
+        let rest_y = rows.place.y;
+        let (sent_y, open_trans) = sent_and_gliding_to(&open_edits, rows_id);
+        let open_delta = open_trans.and_then(|_| sent_y.map(|sy| sy - rest_y));
+        let open_bounds = animations(&open_edits)
+            .into_iter()
+            .any(|a| a.node == rows_id && a.channel == Channel::Bounds);
+
+        let close_edits = canvas.draw(Some(view(false)));
+        let close_anims = animations(&close_edits);
+        let close_delta = close_anims
+            .iter()
+            .find(|a| a.node == rows_id && a.channel == Channel::Translation)
+            .map(|a| a.target[1] - rest_y);
+        let close_bounds = close_anims
+            .iter()
+            .any(|a| a.node == rows_id && a.channel == Channel::Bounds);
+        (open_delta, close_delta, open_bounds, close_bounds)
+    };
+
+    // DepthPeel unfolds/folds cleanly in place (bounds + opacity only, zero extra Y shift).
+    let (dp_open, dp_close, dp_open_bounds, dp_close_bounds) = run(MotionStyle::DepthPeel, false);
+    assert_eq!(
+        (dp_open, dp_close, dp_open_bounds, dp_close_bounds),
+        (None, None, true, true)
+    );
+
+    // MagneticFan adds -6px unfold / -4px fold vertical settle.
+    let (mf_open, mf_close, mf_open_bounds, mf_close_bounds) = run(MotionStyle::MagneticFan, false);
+    assert!(mf_open.is_some_and(|d| (d + 6.0).abs() < 1e-3));
+    assert!(mf_close.is_some_and(|d| (d + 4.0).abs() < 1e-3));
+    assert!(mf_open_bounds && mf_close_bounds);
+
+    // StackLift adds -8px unfold / -6px fold vertical settle.
+    let (sl_open, sl_close, sl_open_bounds, sl_close_bounds) = run(MotionStyle::StackLift, false);
+    assert!(sl_open.is_some_and(|d| (d + 8.0).abs() < 1e-3));
+    assert!(sl_close.is_some_and(|d| (d + 6.0).abs() < 1e-3));
+    assert!(sl_open_bounds && sl_close_bounds);
+
+    // Reduced motion fades opacity only with zero bounds or vertical translation animations.
+    let (rm_open, rm_close, rm_open_bounds, rm_close_bounds) = run(MotionStyle::StackLift, true);
+    assert_eq!(
+        (rm_open, rm_close, rm_open_bounds, rm_close_bounds),
+        (None, None, false, false)
+    );
+}
+
+#[test]
+fn casts_out_rounded_glass_banner_animates_cut_and_surface_bounds_on_unfold_and_fold() {
+    let style = meridian_style::Style::new(meridian_style::Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        shadows: true,
+        ..meridian_style::Choices::default()
+    });
+    let view = |shown: bool| -> View<()> {
+        let banner = shown.then(|| {
+            crate::banner("Update available")
+                .collapse_transition()
+                .key("glass-banner")
+        });
+        View::from(crate::column![
+            ..banner,
+            empty().min_size(120.0, 20.0).key("body")
+        ])
+        .styled_in(&style)
+    };
+
+    let mut canvas = Canvas::new(view(false));
+    let _ = canvas.draw(None);
+
+    let opened = canvas.draw(Some(view(true)));
+    let banner = &canvas.root.children[0];
+    let cut_id = banner
+        .sent
+        .cut
+        .as_ref()
+        .map(|(id, _)| *id)
+        .expect("rounded glass banner casts_out and uses sent.cut");
+    let glass_id = banner
+        .sent
+        .glass
+        .as_ref()
+        .map(|(id, _)| *id)
+        .expect("glass banner emits glass node");
+    let open_anims = animations(&opened);
+    assert!(
+        open_anims
+            .iter()
+            .any(|a| a.node == cut_id && a.channel == Channel::Bounds && a.target[3] > 0.0),
+        "unfolding glass banner must animate sent.cut Bounds from 0 -> H: {open_anims:?}"
+    );
+    assert!(
+        open_anims
+            .iter()
+            .any(|a| a.node == glass_id && a.channel == Channel::Bounds && a.target[3] > 0.0),
+        "unfolding glass banner must animate glass Bounds from 0 -> H: {open_anims:?}"
+    );
+
+    let closed = canvas.draw(Some(view(false)));
+    let close_anims = animations(&closed);
+    assert!(
+        close_anims
+            .iter()
+            .any(|a| a.node == cut_id && a.channel == Channel::Bounds && a.target[3] == 0.0),
+        "folding glass banner must animate sent.cut Bounds H -> 0: {close_anims:?}"
+    );
+    assert!(
+        close_anims
+            .iter()
+            .any(|a| a.node == glass_id && a.channel == Channel::Bounds && a.target[3] == 0.0),
+        "folding glass banner must animate glass Bounds H -> 0: {close_anims:?}"
+    );
+}

@@ -486,20 +486,40 @@ impl<M: Clone + 'static> From<TabBar<M>> for View<M> {
             .collect();
         let room = bar_shadow_room();
         let half = TABS_SPACING / 2.0;
-        let mut tabs_scroll = scroll(
-            Axis::Across,
-            crate::overlay![crate::row(tabs).margin(Insets::new(
-                0.0,
-                room.right - half,
-                0.0,
-                room.left - half,
-            ))],
-        )
-        .max_content_size(f32::INFINITY)
-        .hide_scrollbar()
-        .cross_bleed(room.top, room.bottom)
-        .role(Role::TabList)
-        .expand_width();
+        let tabs_row =
+            crate::row(tabs).margin(Insets::new(0.0, room.right - half, 0.0, room.left - half));
+        let indicator = (bar.shown < count)
+            .then(|| {
+                u16::try_from(bar.shown + 1)
+                    .ok()
+                    .and_then(std::num::NonZeroU16::new)
+            })
+            .flatten()
+            .map(|target| {
+                let side_inset = half + CAPSULE_ROOM + TAB_SIDES;
+                let mut active_pill = empty()
+                    .min_size(0.0, 2.5)
+                    .max_height(2.5)
+                    .radius(1.25)
+                    .margin(Insets::new(0.0, side_inset, CAPSULE_ROOM + 2.0, side_inset))
+                    .align(Align::Fill, Align::End)
+                    .background(Paint::Foreground(0.55))
+                    .styled(|look, style| {
+                        look.fill = Some(style.accent.background.into());
+                    })
+                    .animate(Spring::QUICK)
+                    .hidden_from_access()
+                    .key("tab-active-indicator");
+                active_pill.look_mut().follow_sibling = Some(target);
+                active_pill.look_mut().held_instant = true;
+                active_pill
+            });
+        let mut tabs_scroll = scroll(Axis::Across, crate::overlay![tabs_row, ..indicator])
+            .max_content_size(f32::INFINITY)
+            .hide_scrollbar()
+            .cross_bleed(room.top, room.bottom)
+            .role(Role::TabList)
+            .expand_width();
         if let Some(wheel) = &bar.wheel {
             let wheel = Rc::clone(wheel);
             tabs_scroll = tabs_scroll.on_wheel(move |dx, dy| wheel(dx, dy));

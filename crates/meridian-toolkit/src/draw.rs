@@ -34,7 +34,10 @@ use meridian_motion::Spring;
 use meridian_text::{FontData, Typesetter};
 
 use self::look::{link_for, own_foreground};
-use crate::tree::{self, Node, Touched};
+use crate::{
+    tree::{self, Node, Touched},
+    view::FadePose,
+};
 
 pub(crate) trait Fonts {
     fn font(
@@ -194,21 +197,43 @@ fn curve(spring: Spring) -> Curve {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Fade {
-    In(Spring, Option<f32>, Point),
-    Out(Spring, u32, Option<f32>, Point),
-    PoseIn(Spring, Option<f32>, Point),
-    PoseOut(Spring, Option<f32>, Point),
+    In(Spring, FadePose),
+    Out(Spring, u32, FadePose),
+    PoseIn(Spring, FadePose),
+    PoseOut(Spring, FadePose),
+    PoseGone(FadePose),
     ChildrenIn,
     ChildrenOut(u32),
-    Gone(Option<f32>),
+    Gone(FadePose),
     Unfold(Spring, Point),
     Fold(Spring, u32, Point),
+}
+
+impl Fade {
+    pub(crate) fn turns(self) -> bool {
+        match self {
+            Self::In(_, pose)
+            | Self::Out(_, _, pose)
+            | Self::PoseIn(_, pose)
+            | Self::PoseOut(_, pose)
+            | Self::PoseGone(pose)
+            | Self::Gone(pose) => pose.turn != 0.0,
+            Self::ChildrenIn | Self::ChildrenOut(_) | Self::Unfold(..) | Self::Fold(..) => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum FoldBounds {
+    Unfold(Spring),
+    Fold(Spring),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParentFade {
     PoseIn,
     PoseOut,
+    PoseGone,
     ChildrenIn,
 }
 
@@ -251,6 +276,7 @@ pub(crate) enum Leaving {
 pub(crate) struct Pace {
     pub(crate) speed: f64,
     pub(crate) reduced: bool,
+    pub(crate) style: meridian_motion::MotionStyle,
 }
 
 impl Default for Pace {
@@ -258,6 +284,7 @@ impl Default for Pace {
         Self {
             speed: 1.0,
             reduced: false,
+            style: meridian_motion::MotionStyle::DepthPeel,
         }
     }
 }
@@ -271,6 +298,15 @@ impl Pace {
                 f64::INFINITY
             },
             reduced: rendering.reduced_motion,
+            style: rendering.motion_style,
+        }
+    }
+
+    pub(crate) fn effective_style(self) -> meridian_motion::MotionStyle {
+        if self.reduced {
+            meridian_motion::MotionStyle::DepthPeel
+        } else {
+            self.style
         }
     }
 
@@ -401,11 +437,7 @@ impl Drawing<'_> {
     ) {
         let active_resize = !clear_attention
             && (in_resize_transition
-                || animate::active_resize_transition(
-                    node,
-                    self.now,
-                    self.mode.pace.spatial_pace(),
-                ));
+                || animate::active_resize_transition(node, self.now, self.mode.pace));
         if !clear_attention && node.sent.subtree_clean && !active_resize {
             return;
         }
@@ -413,6 +445,10 @@ impl Drawing<'_> {
         let keep_resize_transition = !clear_attention && animate::has_resize_transition(node);
         if !keep_resize_transition && let Some((_, began)) = &mut node.sent.transition {
             *began = None;
+        }
+        if look::effective_turn(node) == 0.0 {
+            node.sent.turned = false;
+            node.sent.turn_until = None;
         }
         if clear_attention {
             node.sent.attention_cookie = None;

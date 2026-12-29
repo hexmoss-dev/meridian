@@ -39,8 +39,8 @@ pub(crate) use layout::{
     ScrollOffsetTarget, ScrollTo, Stack, When, Wrap,
 };
 pub(crate) use look::{
-    Arrival, BarEnds, CornerClearance, CornerScaling, FadeTransition, GlassScope, Leap, Look,
-    LookBox, Slide, Wave,
+    Arrival, BarEnds, CornerClearance, CornerScaling, FadePose, FadeTransition, GlassScope, Leap,
+    Look, LookBox, Slide, Wave,
 };
 pub use look::{BoxShadow, Fill, Glass, Paint};
 use making::Kept;

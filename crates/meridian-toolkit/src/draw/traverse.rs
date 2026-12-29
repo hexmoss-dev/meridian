@@ -1,14 +1,19 @@
 mod children;
 mod transitions;
 
+use std::time::Duration;
+
 use meridian_canvas::{Channel, Edit, NodeData, NodeId, Rect};
 use meridian_motion::Spring;
 
-use self::transitions::{child_parent_fade, child_sticky_top, fade_zoomed, update_settled_cookies};
+use self::transitions::{
+    child_parent_fade, child_sticky_top, fade_away_pose, resolve_root_fade, update_settled_cookies,
+};
 use super::{
-    CHANNELS, Drawing, Fade, HoverReveal, ParentFade, SNAP_LAYOUT_CHANNELS, SUNK_CHANNELS, animate,
+    CHANNELS, Drawing, Fade, FoldBounds, HoverReveal, ParentFade, SNAP_LAYOUT_CHANNELS,
+    SUNK_CHANNELS, animate,
     look::{
-        DrawnFrom, InheritedLook, effective_turn, group_of, posed, steady, touched,
+        DrawnFrom, InheritedLook, casts_out, effective_turn, group_of, posed, steady, touched,
         transition_settled,
     },
 };
@@ -47,7 +52,10 @@ impl Drawing<'_> {
             },
             self.mode,
         );
+        let turn_expired =
+            node.sent.turned && node.sent.turn_until.is_some_and(|until| self.now >= until);
         if node.sent.subtree_clean
+            && !turn_expired
             && self.transition.is_none()
             && from == current
             && transition_settled(node)
@@ -56,7 +64,8 @@ impl Drawing<'_> {
         }
         let listed_as_shown = (node.children.iter())
             .all(|child| node.shown.shows(child) == child.sent.listed && child.leaving.is_none());
-        let settled = from == current
+        let settled = !turn_expired
+            && from == current
             && transition_settled(node)
             && self.transition.is_none()
             && animate::starting_fold_spring(node, true).is_none()
@@ -158,7 +167,7 @@ impl Drawing<'_> {
         let spring = node
             .look
             .spring
-            .filter(|_| !(node.look.held_instant && self.held))
+            .filter(|_| !(node.pose_instant || node.look.held_instant && self.held))
             .or(self.transition);
         let whole = Rect {
             x: 0.0,
@@ -189,11 +198,21 @@ impl Drawing<'_> {
         {
             node.sent.lens_flight = crate::lens::LensFlight::Idle;
         }
+        let fold_bounds = if casts_out(node) && !self.mode.pace.snaps_spatial() {
+            match fade {
+                Some(Fade::Unfold(s, _)) => Some(FoldBounds::Unfold(s)),
+                Some(Fade::Fold(s, _, _)) => Some(FoldBounds::Fold(s)),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let pose = self.pose_node_group(node, whole, fade, drawn, hover_reveal, spring);
         let (children, children_faded) = self.emit_node_children(
             node,
             whole,
             fade,
+            fold_bounds,
             drawn,
             pose.opacity,
             inherited_parent_fade,
@@ -212,6 +231,81 @@ impl Drawing<'_> {
         (pose.group, pose.faded || children_faded)
     }
 
+    fn turn_settling(&self, spring: Spring) -> Duration {
+        let spatial = self.mode.pace.spatial_pace();
+        if !spatial.is_finite() {
+            return Duration::ZERO;
+        }
+        let style = self.mode.pace.effective_style();
+        Duration::from_millis(spring.for_style(style).at_speed(spatial).settled_millis())
+    }
+
+    fn apply_turn_span<M>(&self, node: &mut Node<M>, span: Duration) -> bool {
+        let active = !span.is_zero();
+        node.sent.turned = active;
+        node.sent.turn_until = active.then_some(self.now + span);
+        active
+    }
+
+    fn sync_fade_turn_pivot<M>(&self, node: &mut Node<M>, fade: Option<Fade>) -> bool {
+        let settling = match fade {
+            Some(Fade::In(s, _) | Fade::PoseIn(s, _)) => Some(self.turn_settling(s)),
+            _ => None,
+        };
+        if let Some(span) = settling {
+            self.apply_turn_span(node, span)
+        } else {
+            node.sent.turned = true;
+            node.sent.turn_until = None;
+            true
+        }
+    }
+
+    fn sync_turn_pivot<M>(
+        &self,
+        node: &mut Node<M>,
+        fade: Option<Fade>,
+        spring: Option<Spring>,
+        turn: f32,
+    ) -> bool {
+        if turn != 0.0 {
+            node.sent.turned = true;
+            node.sent.turn_until = None;
+            return true;
+        }
+        let snaps_spatial = self.mode.pace.snaps_spatial();
+        if !snaps_spatial && fade.is_some_and(Fade::turns) {
+            return self.sync_fade_turn_pivot(node, fade);
+        }
+        let arrival_turns = !snaps_spatial
+            && !self.mode.snap_layout
+            && self.mode.pace.effective_speed().is_finite()
+            && node.look.arrival.is_some_and(|arrival| {
+                arrival.turn.is_some_and(|deg| deg != 0.0) && node.sent.arrival != Some(arrival.key)
+            });
+        if arrival_turns {
+            let span = self.turn_settling(spring.unwrap_or(Spring::SWIFT));
+            if !span.is_zero() {
+                return self.apply_turn_span(node, span);
+            }
+        }
+        let prev_turn = node
+            .sent
+            .group
+            .as_ref()
+            .and_then(|(_, sent)| sent.channel(Channel::Turn))
+            .is_some_and(|v| v[0] != 0.0);
+        if prev_turn {
+            let span = spring.map_or(Duration::ZERO, |s| self.turn_settling(s));
+            return self.apply_turn_span(node, span);
+        }
+        if node.sent.turned && node.sent.turn_until.is_some_and(|until| self.now >= until) {
+            node.sent.turned = false;
+            node.sent.turn_until = None;
+        }
+        node.sent.turned
+    }
+
     fn pose_node_group<M>(
         &mut self,
         node: &mut Node<M>,
@@ -221,22 +315,23 @@ impl Drawing<'_> {
         hover_reveal: HoverReveal,
         spring: Option<Spring>,
     ) -> GroupPose {
+        let fade = resolve_root_fade(fade, node.look.fade);
         let turn = effective_turn(node);
-        let keep_pivot = turn != 0.0 || node.sent.turned;
-        let mut group = group_of(
-            node,
-            whole,
-            keep_pivot,
-            hover_reveal,
-            self.mode.pace.snaps_spatial(),
-        );
-        if turn != 0.0 {
-            node.sent.turned = true;
-        }
-        let zoomed = fade_zoomed(fade, &node.look, node.place);
-        let faded = fade.is_some_and(|fade| {
-            self.fade_group(&mut node.sent.group, &mut group, drawn, fade, zoomed)
-        });
+        let keep_pivot = self.sync_turn_pivot(node, fade, spring, turn);
+        let mut group = group_of(node, whole, keep_pivot, hover_reveal, self.mode.pace);
+        let away = fade_away_pose(fade, &node.look, node.place, turn);
+        let faded = match fade {
+            Some(fade) => self.fade_group(
+                &mut node.sent.group,
+                &mut group,
+                drawn,
+                &mut node.sent.pose_hidden,
+                node.place,
+                fade,
+                away,
+            ),
+            None => false,
+        };
         let arrival_cookies = self.apply_group_motion(node, &group, drawn, spring);
         let translation = group.channel(Channel::Translation).unwrap_or_default();
         let opacity = group.channel(Channel::Opacity).unwrap_or_default();
@@ -260,20 +355,21 @@ impl Drawing<'_> {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "internal node child emission passing layout and sticky state"
+        reason = "internal node child emission passing layout, fold, and sticky state"
     )]
     fn emit_node_children<M>(
         &mut self,
         node: &mut Node<M>,
         whole: Rect,
         fade: Option<Fade>,
+        fold_bounds: Option<FoldBounds>,
         drawn: bool,
         opacity: [f32; 4],
         inherited_parent_fade: Option<ParentFade>,
         sticky_top: f32,
     ) -> (Vec<NodeId>, bool) {
         let mut children = Vec::new();
-        let cut = self.own_cut(node, drawn, &mut children);
+        let cut = self.own_cut(node, drawn, fold_bounds, &mut children);
         self.fade_loaded_picture(node, drawn, opacity);
         self.parent_fade = child_parent_fade(fade, inherited_parent_fade);
         let mut children_out = match fade {
@@ -286,6 +382,7 @@ impl Drawing<'_> {
             self.parent_fade,
             children_out.as_mut(),
             cut,
+            fold_bounds,
             sticky_top,
             &mut children,
         );
@@ -328,6 +425,7 @@ impl Drawing<'_> {
                 group,
                 arrival,
                 grown,
+                node.place,
                 spring,
                 wants_settled || self.mode.track_arrivals,
             );
@@ -352,12 +450,24 @@ impl Drawing<'_> {
         hover_reveal: HoverReveal,
         mut arrival_cookies: Vec<(Channel, u32)>,
     ) -> NodeId {
-        // Only sinking and held-scale changes glide, not moving elsewhere.
+        // Only sinking, hover lift, and held-scale changes glide, not moving elsewhere.
         let sunk = node.look.sinks && node.touched.pressed;
-        let held = node.look.held_scale.is_some() && node.touched.held;
+        let held =
+            (node.look.held_scale.is_some() || node.look.held_lens.is_some()) && node.touched.held;
+        let hovered_lift = node.look.sinks
+            && !self.mode.pace.snaps_spatial()
+            && matches!(
+                self.mode.pace.effective_style(),
+                meridian_motion::MotionStyle::MagneticFan | meridian_motion::MotionStyle::StackLift
+            )
+            && node.touched.hovered
+            && !node.touched.pressed;
         let insensitive = node.handlers.insensitive();
-        let sinking =
-            spring.is_none() && drawn && (node.sent.sunk != sunk || node.sent.held != held);
+        let sinking = spring.is_none()
+            && drawn
+            && (node.sent.sunk != sunk
+                || node.sent.held != held
+                || node.sent.hovered_lift != hovered_lift);
         let toggling_enabled = spring.is_none() && drawn && node.sent.insensitive != insensitive;
         let toggling_hover_reveal =
             spring.is_none() && drawn && node.sent.hover_reveal != hover_reveal;
@@ -367,6 +477,7 @@ impl Drawing<'_> {
             && !node.look.pulse;
         node.sent.sunk = sunk;
         node.sent.held = held;
+        node.sent.hovered_lift = hovered_lift;
         node.sent.insensitive = insensitive;
         node.sent.hover_reveal = hover_reveal;
         let opacity_glide = ending_phased_pulse || toggling_enabled || toggling_hover_reveal;

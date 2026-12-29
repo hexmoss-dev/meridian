@@ -5,8 +5,8 @@ use meridian_canvas::{
 use meridian_motion::Spring;
 
 use super::{
-    BAND_FILL, BLINK_FADE, BLINK_FOR, BLINK_WAIT, Drawing, Slot, curve,
-    look::{background, casts_out, touched},
+    BAND_FILL, BLINK_FADE, BLINK_FOR, BLINK_WAIT, Drawing, FoldBounds, Slot, curve,
+    look::{background, casts_out, shut, touched},
 };
 use crate::tree::{Node, Shown};
 
@@ -108,9 +108,10 @@ impl Drawing<'_> {
         &mut self,
         node: &mut Node<M>,
         drawn: bool,
+        fold_bounds: Option<FoldBounds>,
         ids: &mut Vec<NodeId>,
     ) -> Vec<NodeId> {
-        let content = self.own(node, drawn, ids);
+        let content = self.own(node, drawn, fold_bounds, ids);
         if casts_out(node) {
             ids.split_off(content)
         } else {
@@ -118,7 +119,86 @@ impl Drawing<'_> {
         }
     }
 
-    fn own<M>(&mut self, node: &mut Node<M>, drawn: bool, ids: &mut Vec<NodeId>) -> usize {
+    fn send_foldable(
+        &mut self,
+        slot: &mut Slot,
+        data: Option<NodeData>,
+        spring: Option<Spring>,
+        fold_bounds: Option<FoldBounds>,
+        ids: &mut Vec<NodeId>,
+    ) {
+        let Some(fold) = fold_bounds else {
+            self.send_some(slot, data, spring, ids);
+            return;
+        };
+        let Some(mut data) = data else {
+            self.send_some(slot, None, spring, ids);
+            return;
+        };
+        let Some(bounds) = data.channel(Channel::Bounds) else {
+            self.send_some(slot, Some(data), spring, ids);
+            return;
+        };
+        match fold {
+            FoldBounds::Unfold(fold_spring) => {
+                if slot.is_none() {
+                    let mut hidden = data.clone();
+                    hidden.set_channel(Channel::Bounds, shut(bounds));
+                    self.send(slot, hidden);
+                }
+                self.animate(slot, Channel::Bounds, bounds, curve(fold_spring), 0);
+                ids.push(self.send_moving(slot, data, spring));
+            }
+            FoldBounds::Fold(fold_spring) => {
+                let closed = shut(bounds);
+                data.set_channel(Channel::Bounds, closed);
+                self.animate(slot, Channel::Bounds, closed, curve(fold_spring), 0);
+                ids.push(self.send(slot, data));
+            }
+        }
+    }
+
+    fn send_layer_shadow<M>(
+        &mut self,
+        node: &mut Node<M>,
+        shadow: Option<NodeData>,
+        recolor: Option<Spring>,
+        spring: Option<Spring>,
+        fold_bounds: Option<FoldBounds>,
+        ids: &mut Vec<NodeId>,
+    ) {
+        if let (Some(recolor), Some(shadow_data)) = (recolor, shadow.as_ref()) {
+            self.glide_color_on_existing(&mut node.sent.shadow, shadow_data, recolor);
+        }
+        self.send_foldable(&mut node.sent.shadow, shadow, spring, fold_bounds, ids);
+    }
+
+    fn send_layer_body<M>(
+        &mut self,
+        node: &mut Node<M>,
+        spring: Option<Spring>,
+        ids: &mut Vec<NodeId>,
+    ) {
+        if matches!(node.shown, Shown::CodeEditor(_)) {
+            crate::code_editor::send_code_editor(self, node, ids);
+            return;
+        }
+        if let Some(editor) = node.sent.code_editor.take() {
+            for id in editor.into_ids() {
+                self.destroy(id);
+            }
+        }
+        self.send_content(node, spring, ids);
+        self.blink(node, ids);
+    }
+
+    fn own<M>(
+        &mut self,
+        node: &mut Node<M>,
+        drawn: bool,
+        fold_bounds: Option<FoldBounds>,
+        ids: &mut Vec<NodeId>,
+    ) -> usize {
         let whole = Rect {
             x: 0.0,
             y: 0.0,
@@ -133,10 +213,7 @@ impl Drawing<'_> {
         let (glass, shadow, outer_rim, background, inset) = self.own_visuals(node, whole);
         let recolor = self.recolor.filter(|_| !self.mode.snap_color);
         if !inset {
-            if let (Some(recolor), Some(shadow_data)) = (recolor, shadow.as_ref()) {
-                self.glide_color_on_existing(&mut node.sent.shadow, shadow_data, recolor);
-            }
-            self.send_some(&mut node.sent.shadow, shadow.clone(), spring, ids);
+            self.send_layer_shadow(node, shadow.clone(), recolor, spring, fold_bounds, ids);
         }
         if let (Some(recolor), Some(rim_data)) = (recolor, outer_rim.as_ref()) {
             self.glide_color_on_existing(&mut node.sent.outer_rim, rim_data, recolor);
@@ -145,7 +222,7 @@ impl Drawing<'_> {
         if let (Some(recolor), Some(glass_data)) = (recolor, glass.as_ref()) {
             self.glide_color_on_existing(&mut node.sent.glass, glass_data, recolor);
         }
-        self.send_some(&mut node.sent.glass, glass, spring, ids);
+        self.send_foldable(&mut node.sent.glass, glass, spring, fold_bounds, ids);
         if node.sent.lens_flight == crate::lens::LensFlight::Armed
             && let Some((glass_id, _)) = node.sent.glass
         {
@@ -158,26 +235,13 @@ impl Drawing<'_> {
             .background
             .as_ref()
             .and_then(|(_, sent)| sent.channel(Channel::Bounds));
-        self.send_background(node, whole, background, spring, drawn, ids);
+        self.send_background(node, whole, background, spring, fold_bounds, drawn, ids);
         self.update_wave(node, was);
         if inset {
-            if let (Some(recolor), Some(shadow_data)) = (recolor, shadow.as_ref()) {
-                self.glide_color_on_existing(&mut node.sent.shadow, shadow_data, recolor);
-            }
-            self.send_some(&mut node.sent.shadow, shadow, spring, ids);
+            self.send_layer_shadow(node, shadow, recolor, spring, fold_bounds, ids);
         }
         let before = ids.len();
-        if matches!(node.shown, Shown::CodeEditor(_)) {
-            crate::code_editor::send_code_editor(self, node, ids);
-        } else {
-            if let Some(editor) = node.sent.code_editor.take() {
-                for id in editor.into_ids() {
-                    self.destroy(id);
-                }
-            }
-            self.send_content(node, spring, ids);
-            self.blink(node, ids);
-        }
+        self.send_layer_body(node, spring, ids);
         before
     }
 
@@ -306,15 +370,51 @@ impl Drawing<'_> {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "background emission carries layout bounds, spring, fold state, and output ids"
+    )]
     fn send_background<M>(
         &mut self,
         node: &mut Node<M>,
         whole: Rect,
-        background: Option<NodeData>,
+        mut background: Option<NodeData>,
         spring: Option<Spring>,
+        fold_bounds: Option<FoldBounds>,
         drawn: bool,
         ids: &mut Vec<NodeId>,
     ) {
+        if let (Some(fold), Some(bg)) = (fold_bounds, background.as_mut())
+            && let Some(bounds) = bg.channel(Channel::Bounds)
+        {
+            match fold {
+                FoldBounds::Unfold(fold_spring) => {
+                    if node.sent.background.is_none() {
+                        let mut hidden = bg.clone();
+                        hidden.set_channel(Channel::Bounds, shut(bounds));
+                        self.send(&mut node.sent.background, hidden);
+                    }
+                    self.animate(
+                        &mut node.sent.background,
+                        Channel::Bounds,
+                        bounds,
+                        curve(fold_spring),
+                        0,
+                    );
+                }
+                FoldBounds::Fold(fold_spring) => {
+                    let closed = shut(bounds);
+                    bg.set_channel(Channel::Bounds, closed);
+                    self.animate(
+                        &mut node.sent.background,
+                        Channel::Bounds,
+                        closed,
+                        curve(fold_spring),
+                        0,
+                    );
+                }
+            }
+        }
         let own_recolor = node
             .look
             .recolor
@@ -575,13 +675,26 @@ impl Drawing<'_> {
 }
 
 fn raise_dragged_children<M>(node: &Node<M>, children: &mut Vec<NodeId>) {
-    for child in &node.children {
-        if child.touched.lens_drag_x.is_some()
-            && let Some(group_id) = child.sent.group.as_ref().map(|(id, _)| *id)
-            && let Some(pos) = children.iter().position(|&id| id == group_id)
-        {
-            children.remove(pos);
-            children.push(group_id);
-        }
+    if !node.touched_within {
+        return;
     }
+    let dragged: Vec<NodeId> = node
+        .children
+        .iter()
+        .filter(|child| child.touched.lens_drag_x.is_some())
+        .filter_map(|child| child.sent.group.as_ref().map(|(id, _)| *id))
+        .collect();
+    if dragged.is_empty() {
+        return;
+    }
+    let mut raised = Vec::with_capacity(dragged.len());
+    children.retain(|&id| {
+        if dragged.contains(&id) {
+            raised.push(id);
+            false
+        } else {
+            true
+        }
+    });
+    children.extend(raised);
 }

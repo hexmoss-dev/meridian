@@ -102,6 +102,7 @@ pub(crate) struct Scrolled {
     pub(crate) hide_scrollbar: bool,
     pub(crate) cross_bleed: (f32, f32),
     pub(crate) anchors: Vec<ScrollAnchor>,
+    pub(crate) pace: crate::draw::Pace,
 }
 
 /// How long a scroll view's bar stays after its content stops moving, or
@@ -148,6 +149,7 @@ pub(crate) struct Glide {
     pub(crate) velocity: Option<f32>,
     pub(crate) carried: f32,
     pub(crate) pace: f64,
+    pub(crate) style: meridian_motion::MotionStyle,
     pub(crate) curve: Curve,
     pub(crate) since: Instant,
     pub(crate) cookie: Option<u32>,
@@ -190,6 +192,7 @@ pub(crate) struct Sent {
     pub(crate) fold_transition: Option<(Spring, std::time::Instant)>,
     pub(crate) starting_fold: Option<Spring>,
     pub(crate) sunk: bool,
+    pub(crate) hovered_lift: bool,
     pub(crate) held: bool,
     pub(crate) insensitive: bool,
     pub(crate) hover_reveal: crate::draw::HoverReveal,
@@ -197,6 +200,8 @@ pub(crate) struct Sent {
     pub(crate) stack_shown: Option<usize>,
     pub(crate) stack_slide_dir: f32,
     pub(crate) turned: bool,
+    pub(crate) turn_until: Option<Instant>,
+    pub(crate) pose_hidden: bool,
     pub(crate) pulse: Option<([f32; 4], Option<u32>)>,
     pub(crate) listed: bool,
     pub(crate) drawn_from: Option<DrawnFrom>,
@@ -437,6 +442,8 @@ pub(crate) struct Node<M> {
     pub(crate) slide: Option<Slide>,
     pub(crate) kept: Option<Box<dyn Any>>,
     pub(crate) owned_open: Option<bool>,
+    pub(crate) spatial_pose_weight: f32,
+    pub(crate) pose_instant: bool,
     pub(crate) tab_drag_snapshot: Option<Box<InBarDragSnapshot<M>>>,
 }
 

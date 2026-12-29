@@ -633,10 +633,12 @@ fn touch_swipe_stops_at_lift_off_under_reduced_motion_and_keeps_physical_decay_a
         crate::draw::Pace {
             speed: 1.0,
             reduced: true,
+            ..crate::draw::Pace::default()
         },
         crate::draw::Pace {
             speed: f64::INFINITY,
             reduced: false,
+            ..crate::draw::Pace::default()
         },
     ] {
         let mut surface = Surface::new(list());
@@ -659,6 +661,7 @@ fn touch_swipe_stops_at_lift_off_under_reduced_motion_and_keeps_physical_decay_a
         surface.fingers.set_pace(crate::draw::Pace {
             speed,
             reduced: false,
+            ..crate::draw::Pace::default()
         });
         surface.take(&down(50.0, 90.0));
         surface.take(&moved(50.0, 77.0));

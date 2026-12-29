@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use meridian_canvas::{Curve, NodeId};
-use meridian_motion::Spring;
+use meridian_motion::{MotionStyle, Spring};
 
 use super::{
     DECELERATION, Frame, Held, Press, RECENT, TURNING, along,
@@ -11,6 +11,7 @@ use super::{
     latest_span,
 };
 use crate::{
+    draw::Pace,
     tree::{BAR_REST, Glide, Node, Scrolled, Shown},
     view::{Axis, Finger},
 };
@@ -66,7 +67,7 @@ pub(super) fn wheel<M>(
     notches: bool,
     across: bool,
     now: Instant,
-    pace: f64,
+    pace: Pace,
 ) -> Option<(NodeId, f32)> {
     let id = if across || dx.abs() > dy.abs() {
         scrollable_on(root, at, Axis::Across)?
@@ -82,6 +83,7 @@ pub(super) fn wheel<M>(
     };
     let shown = shown_of(root, id);
     let scrolled = scrolled(root, id)?;
+    scrolled.pace = pace;
     scrolled.bar.until = Some(now + BAR_REST);
     // A wheel turning only up and down scrolls what scrolls across, too.
     let by = if scrolled.axis == Axis::Across && dx.abs() >= dy.abs() {
@@ -105,9 +107,6 @@ pub(super) fn wheel<M>(
             let to = (paged.page as f32 + turned.signum()).clamp(0.0, last);
             paged.page = whole_page(to);
             scrolled.glide_to(to * shown, None, now);
-            if let Some(glide) = &mut scrolled.glide {
-                glide.pace = pace;
-            }
         }
         return None;
     }
@@ -121,15 +120,21 @@ pub(super) fn wheel<M>(
         .map_or((scrolled.offset, 0.0), |glide| glide.state(now));
     let to = (scrolled.offset + by).clamp(0.0, scrolled.most);
     if notches {
+        let style = pace.effective_style();
+        let response = if style == MotionStyle::MagneticFan {
+            // Sub-0.10 s stays critically damped so discrete wheel ticks never bounce.
+            0.095
+        } else {
+            Spring::QUICK.response as f32
+        };
         scrolled.glide = Some(Glide {
             from,
             to,
             velocity: None,
             carried,
-            pace,
-            curve: Curve::Spring {
-                response: Spring::QUICK.response as f32,
-            },
+            pace: pace.spatial_pace(),
+            style,
+            curve: Curve::Spring { response },
             since: now,
             cookie: None,
         });
@@ -239,6 +244,7 @@ fn drag_scroll<M: Clone>(
             velocity: None,
             carried: 0.0,
             pace: 1.0,
+            style: MotionStyle::DepthPeel,
             curve: Curve::Follow { ago: 0.0 },
             since: at,
             cookie: None,
@@ -444,27 +450,36 @@ pub(super) fn step_code_glides<M>(
         .min()
 }
 
-pub(super) fn fling<M>(root: &mut Node<M>, scroll: NodeId, speed: f32, now: Instant, pace: f64) {
+pub(super) fn fling<M>(root: &mut Node<M>, scroll: NodeId, speed: f32, now: Instant, pace: Pace) {
     let Some(scrolled) = scrolled(root, scroll) else {
         return;
     };
+    scrolled.pace = pace;
+    let spatial = pace.spatial_pace();
+    let style = pace.effective_style();
     let was_overscroll = std::mem::take(&mut scrolled.overscroll);
     if was_overscroll != 0.0 {
+        let curve = if style == MotionStyle::MagneticFan {
+            Curve::Decay { rate: 11.0 }
+        } else {
+            Curve::Spring {
+                response: Spring::SWIFT.response as f32,
+            }
+        };
         scrolled.glide = Some(Glide {
             from: scrolled.offset + was_overscroll,
             to: scrolled.offset,
             velocity: None,
             carried: 0.0,
-            pace,
-            curve: Curve::Spring {
-                response: Spring::SWIFT.response as f32,
-            },
+            pace: spatial,
+            style,
+            curve,
             since: now,
             cookie: None,
         });
         return;
     }
-    if !pace.is_finite() {
+    if !spatial.is_finite() {
         scrolled.cancel_glide();
         return;
     }
@@ -477,7 +492,8 @@ pub(super) fn fling<M>(root: &mut Node<M>, scroll: NodeId, speed: f32, now: Inst
         to,
         velocity: Some(speed),
         carried: 0.0,
-        pace,
+        pace: spatial,
+        style,
         curve: Curve::Decay { rate: DECELERATION },
         since: now,
         cookie: None,
@@ -485,11 +501,12 @@ pub(super) fn fling<M>(root: &mut Node<M>, scroll: NodeId, speed: f32, now: Inst
     scrolled.offset = to;
 }
 
-pub(super) fn rest<M>(root: &mut Node<M>, id: NodeId, speed: f32, now: Instant, pace: f64) {
+pub(super) fn rest<M>(root: &mut Node<M>, id: NodeId, speed: f32, now: Instant, pace: Pace) {
     let shown = shown_of(root, id).max(1.0);
     let Some(scrolled) = scrolled(root, id) else {
         return;
     };
+    scrolled.pace = pace;
     let (at, last) = (scrolled.offset / shown, (scrolled.most / shown).round());
     let Some(paged) = &mut scrolled.paged else {
         return;
@@ -507,9 +524,6 @@ pub(super) fn rest<M>(root: &mut Node<M>, id: NodeId, speed: f32, now: Instant, 
     let to = to.clamp(rested - 1.0, rested + 1.0).clamp(0.0, last);
     paged.page = whole_page(to);
     scrolled.glide_to(to * shown, Some(speed), now);
-    if let Some(glide) = &mut scrolled.glide {
-        glide.pace = pace;
-    }
 }
 
 /// Has the bars in `node` take `now`, `over` the one under the pointer:

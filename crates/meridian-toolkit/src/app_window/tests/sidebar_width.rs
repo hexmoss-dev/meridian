@@ -521,6 +521,7 @@ fn dynamic_removal_springs_back_past_16px_deadband_and_snaps_under_reduced_motio
             pace: Pace {
                 speed: 1.0,
                 reduced,
+                ..Pace::default()
             },
             ..DrawMode::default()
         };

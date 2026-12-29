@@ -5,7 +5,7 @@
 use meridian_text::{Font, Weight};
 use std::rc::Rc;
 
-use meridian_motion::Spring;
+use meridian_motion::{MotionStyle, Spring};
 use meridian_style::Tier;
 
 use crate::{
@@ -69,6 +69,7 @@ pub fn navigation<M: 'static>(
         .into_iter()
         .enumerate()
         .map(|(at, page)| {
+            let page_key = page.key;
             let page = if at == 0 {
                 page
             } else {
@@ -85,11 +86,7 @@ pub fn navigation<M: 'static>(
                 });
                 crate::overlay![page, button].into()
             };
-            if at < top {
-                page.enabled(false).hidden_from_access()
-            } else {
-                page
-            }
+            style_stacked_page_keyed(page, at, page_key, at < top)
         })
         .collect();
     let turned = Rc::clone(&back);
@@ -103,6 +100,72 @@ pub fn navigation<M: 'static>(
         .shortcut("Escape", back(top))
         .shortcut("<Alt>Left", back(top))
         .into()
+}
+
+pub(crate) fn style_stacked_page<M>(page: View<M>, depth: usize, buried: bool) -> View<M> {
+    let page_key = page.key;
+    style_stacked_page_keyed(page, depth, page_key, buried)
+}
+
+pub(crate) fn style_stacked_page_keyed<M>(
+    page: View<M>,
+    depth: usize,
+    page_key: Option<crate::view::Key>,
+    buried: bool,
+) -> View<M> {
+    let page = page.animate(Spring::SMOOTH).styled(move |look, style| {
+        if buried {
+            style_buried_page(look, style.motion_style);
+        } else if depth > 0 {
+            style_pushed_page(look, style, depth, page_key);
+        }
+    });
+    if buried {
+        page.enabled(false).hidden_from_access()
+    } else {
+        page
+    }
+}
+
+fn style_buried_page(look: &mut crate::view::Look, motion_style: MotionStyle) {
+    look.keep_opacity_when_disabled = true;
+    look.spatial_pose = Some(match motion_style {
+        MotionStyle::DepthPeel => (0.94, meridian_canvas::Point::default()),
+        MotionStyle::MagneticFan => (1.0, meridian_canvas::Point { x: 24.0, y: 0.0 }),
+        MotionStyle::StackLift => (1.0, meridian_canvas::Point { x: 12.0, y: 0.0 }),
+    });
+}
+
+fn style_pushed_page(
+    look: &mut crate::view::Look,
+    style: &meridian_style::Style,
+    depth: usize,
+    page_key: Option<crate::view::Key>,
+) {
+    let key = crate::view::Key::of(("nav-push", depth, page_key));
+    match style.motion_style {
+        MotionStyle::DepthPeel => {}
+        MotionStyle::MagneticFan => {
+            look.arrival = Some(crate::view::Arrival {
+                from: meridian_canvas::Point { x: 18.0, y: 0.0 },
+                scale: 1.0,
+                opacity: Some(0.92),
+                turn: None,
+                lift: 0.0,
+                key,
+            });
+        }
+        MotionStyle::StackLift => {
+            look.arrival = Some(crate::view::Arrival {
+                from: meridian_canvas::Point { x: 0.0, y: 10.0 },
+                scale: 1.0,
+                opacity: Some(0.94),
+                turn: None,
+                lift: 0.0,
+                key,
+            });
+        }
+    }
 }
 
 /// What a page shows in place of what it has none of, from

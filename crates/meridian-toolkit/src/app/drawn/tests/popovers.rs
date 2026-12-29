@@ -444,6 +444,7 @@ fn ensure_popup_inherits_parent_motion_pace_before_first_draw() {
             crate::draw::Pace {
                 speed: 2.5,
                 reduced: false,
+                ..crate::draw::Pace::default()
             },
         ),
         (
@@ -451,6 +452,7 @@ fn ensure_popup_inherits_parent_motion_pace_before_first_draw() {
             crate::draw::Pace {
                 speed: 1.5,
                 reduced: true,
+                ..crate::draw::Pace::default()
             },
         ),
         (
@@ -458,6 +460,7 @@ fn ensure_popup_inherits_parent_motion_pace_before_first_draw() {
             crate::draw::Pace {
                 speed: f64::INFINITY,
                 reduced: false,
+                ..crate::draw::Pace::default()
             },
         ),
     ] {
@@ -622,6 +625,7 @@ fn test_window_shown<M>(
         fading: None,
         leaving: None,
         fading_out: false,
+        faded_in: false,
         left: false,
         hidden: false,
     }
@@ -1364,4 +1368,311 @@ fn shadow_room_reserves_outer_rim_gutter_without_shadows() {
         .styled_in(&style),
     );
     assert_eq!(shadow_room(&wrapped_card), expected);
+}
+
+#[test]
+fn popover_motion_presets_anchor_open_and_close_poses() {
+    use meridian_canvas::{Channel, Edit, Point};
+    use meridian_motion::MotionStyle;
+
+    use crate::{
+        app::drawn::popup_motion::{PopupMotion, popover_fade_pose, retire_popup_edits},
+        view::Side,
+    };
+
+    let depth = popover_fade_pose(Side::Bottom, MotionStyle::DepthPeel, false);
+    assert_eq!(
+        (depth.scale, depth.offset, depth.turn, depth.lift),
+        (Some(0.94), Point::default(), 0.0, 0.0)
+    );
+
+    let fan = popover_fade_pose(Side::Bottom, MotionStyle::MagneticFan, false);
+    assert_eq!(
+        (fan.scale, fan.offset),
+        (Some(0.90), Point { x: 0.0, y: -8.0 })
+    );
+    assert!((fan.turn - 1.5).abs() < 1e-4);
+
+    let lift = popover_fade_pose(Side::Bottom, MotionStyle::StackLift, false);
+    assert_eq!(lift.offset, Point { x: 0.0, y: -10.0 });
+    assert!((lift.lift - 4.0).abs() < 1e-4);
+
+    assert_eq!(
+        popover_fade_pose(Side::Top, MotionStyle::MagneticFan, false).offset,
+        Point { x: 0.0, y: 8.0 }
+    );
+    assert!(!popover_fade_pose(Side::Bottom, MotionStyle::MagneticFan, true).is_active());
+
+    let edits = retire_popup_edits(
+        test_node_id(1),
+        PopupMotion {
+            close_pose: fan,
+            root_origin: Point { x: 20.0, y: 20.0 },
+            root_size: (180.0, 120.0),
+            reduced: false,
+            ..PopupMotion::default()
+        },
+        42,
+    );
+    assert!(edits.iter().any(|e| matches!(
+        e,
+        Edit::Animate(a) if a.channel == Channel::Opacity && a.target[0] == 0.0 && a.cookie == 42
+    )));
+    assert!(edits.iter().any(|e| matches!(
+        e,
+        Edit::Animate(a) if a.channel == Channel::Scale && (a.target[0] - 0.90).abs() < 1e-4
+    )));
+    assert!(edits.iter().any(|e| matches!(
+        e,
+        Edit::Animate(a) if a.channel == Channel::Turn && (a.target[0] - 1.5).abs() < 1e-4
+    )));
+}
+
+#[test]
+fn popover_transparent_wrapper_delegates_pose_and_reserves_motion_room() {
+    use meridian_motion::{MotionStyle, Spring};
+
+    use crate::{
+        View, WidgetLayout, WidgetMotion,
+        app::drawn::popup_motion::{popup_fade_for, popup_room},
+        draw::Fade,
+        empty, overlay,
+        style::{Choices, Style, Tier},
+        surface::WidgetMaterial,
+        tree::Node,
+        view::Side,
+    };
+
+    let style = Style::new(Choices {
+        glass: false,
+        shadows: true,
+        ..Choices::default()
+    });
+    let wrapped = Node::new(
+        View::from(
+            overlay![
+                empty::<()>()
+                    .min_size(320.0, 240.0)
+                    .part(Tier::Card)
+                    .fade_pose(Spring::SWIFT, Some(0.94), 0.0, -16.0, 1.6)
+                    .fade_lift(10.0)
+            ]
+            .min_size(320.0, 900.0),
+        )
+        .styled_in(&style),
+    );
+    let (fade, close_pose) =
+        popup_fade_for(&wrapped, Side::Bottom, MotionStyle::MagneticFan, false);
+    assert!(
+        matches!(fade, Some(Fade::In(_, pose)) if !pose.is_active()),
+        "transparent wrapper root must not scale/rotate itself when inner card owns fade_pose"
+    );
+    assert!(!close_pose.is_active());
+    let base_room = crate::app::drawn::popup::shadow_room(&wrapped);
+    let room = popup_room(
+        &wrapped,
+        close_pose,
+        (320, 900),
+        MotionStyle::MagneticFan,
+        false,
+    );
+    assert!(
+        room.top >= base_room.top + 16,
+        "motion room must cover child card offset, tilt, and lift: base={base_room:?}, room={room:?}"
+    );
+    assert_eq!(
+        popup_room(
+            &wrapped,
+            close_pose,
+            (320, 900),
+            MotionStyle::MagneticFan,
+            true
+        ),
+        base_room,
+        "reduced motion adds zero extra popup room"
+    );
+}
+
+#[test]
+fn effective_side_flips_on_compositor_placement_and_tall_room_matches_descendant_spring() {
+    use meridian_motion::{MotionStyle, Spring};
+
+    use crate::{
+        View, WidgetLayout, WidgetMotion,
+        app::drawn::popup_motion::{effective_side, popup_fade_for, popup_room},
+        draw::Fade,
+        empty, overlay,
+        style::{Choices, Style, Tier},
+        surface::WidgetMaterial,
+        tree::Node,
+        view::Side,
+    };
+
+    let anchor = (100, 400, 40, 24);
+    assert_eq!(effective_side(Side::Bottom, anchor, None), Side::Bottom);
+    assert_eq!(
+        effective_side(Side::Bottom, anchor, Some((100, 200, 160, 180))),
+        Side::Top
+    );
+    assert_eq!(
+        effective_side(Side::Top, anchor, Some((100, 430, 160, 180))),
+        Side::Bottom
+    );
+    assert_eq!(
+        effective_side(Side::Right, anchor, Some((10, 400, 80, 120))),
+        Side::Left
+    );
+    assert_eq!(
+        effective_side(Side::Left, anchor, Some((150, 400, 80, 120))),
+        Side::Right
+    );
+
+    let style = Style::new(Choices {
+        glass: false,
+        shadows: true,
+        ..Choices::default()
+    });
+    let wrapped = Node::new(
+        View::from(
+            overlay![
+                empty::<()>()
+                    .min_size(320.0, 240.0)
+                    .part(Tier::Card)
+                    .fade_pose(Spring::SMOOTH, Some(0.94), 0.0, -16.0, 1.6)
+                    .fade_lift(10.0)
+            ]
+            .min_size(320.0, 900.0),
+        )
+        .styled_in(&style),
+    );
+    let (fade, close_pose) =
+        popup_fade_for(&wrapped, Side::Bottom, MotionStyle::MagneticFan, false);
+    assert!(
+        matches!(fade, Some(Fade::In(spring, _)) if spring == Spring::SMOOTH),
+        "transparent wrapper root opacity spring must match inner card fade_pose spring: {fade:?}"
+    );
+    let medium_room = popup_room(
+        &wrapped,
+        close_pose,
+        (320, 480),
+        MotionStyle::MagneticFan,
+        false,
+    );
+    let tall_room = popup_room(
+        &wrapped,
+        close_pose,
+        (320, 900),
+        MotionStyle::MagneticFan,
+        false,
+    );
+    assert!(
+        tall_room.left > medium_room.left && tall_room.top > medium_room.top,
+        "tall rotated/lifted popup must not cap motion room at 480 px: medium={medium_room:?}, tall={tall_room:?}"
+    );
+}
+
+#[test]
+fn retire_popup_edits_animates_inner_child_card_on_transparent_wrapper() {
+    use meridian_canvas::{Channel, Curve, Edit, Point};
+    use meridian_motion::Spring;
+
+    use crate::{
+        app::drawn::popup_motion::{ChildClosePose, PopupMotion, retire_popup_edits},
+        view::FadePose,
+    };
+
+    let child_pose = FadePose {
+        scale: Some(0.94),
+        offset: Point { x: 0.0, y: -16.0 },
+        turn: 1.6,
+        lift: 0.0,
+    };
+    let edits = retire_popup_edits(
+        test_node_id(1),
+        PopupMotion {
+            close_pose: FadePose::default(),
+            close_spring: Spring::SMOOTH,
+            child_close: Some(ChildClosePose {
+                node: test_node_id(2),
+                pose: child_pose,
+                origin: Point { x: 10.0, y: 12.0 },
+                size: (320.0, 240.0),
+            }),
+            root_origin: Point::default(),
+            root_size: (320.0, 900.0),
+            reduced: false,
+        },
+        77,
+    );
+    let smooth = Spring::SMOOTH.response as f32;
+    assert!(edits.iter().any(|e| matches!(
+        e,
+        Edit::Animate(a)
+            if a.node == test_node_id(1)
+                && a.channel == Channel::Opacity
+                && a.cookie == 77
+                && matches!(a.curve, Curve::Spring { response } if (response - smooth).abs() < 1e-4)
+    )));
+    assert!(edits.iter().any(|e| matches!(
+        e,
+        Edit::Animate(a)
+            if a.node == test_node_id(2)
+                && a.channel == Channel::Turn
+                && (a.target[0] - 1.6).abs() < 1e-4
+    )));
+    assert!(!edits.iter().any(|e| matches!(
+        e,
+        Edit::Animate(a) if a.node == test_node_id(1) && a.channel == Channel::Turn
+    )));
+}
+
+#[test]
+fn shown_fading_surface_emits_fade_in_once_and_resets_on_hide_and_come_back() {
+    use meridian_motion::Spring;
+
+    use crate::{
+        Display,
+        app::{Drawn, surface::Fading},
+        draw::Fade,
+        empty,
+        surface::{WindowOptions, WindowSurface},
+        tree::Node,
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, server) = spawn_glass_popup_stub(None, None);
+    let display = Display::from_socket(client).expect("display");
+    let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+    let mut shown = test_window_shown(window, Node::new(empty::<()>()), Drawn::default());
+    shown.fading = Some(Fading {
+        spring: Spring::QUICK,
+        zoom: Some(0.95),
+        coming: true,
+    });
+
+    assert!(
+        matches!(shown.fade_for(), Some(Fade::In(_, _))),
+        "first draw of a fading surface must emit Fade::In"
+    );
+    shown.faded_in = true;
+    assert!(
+        shown.fade_for().is_none(),
+        "steady redraws after first draw must pass None so subtree_clean stays active"
+    );
+
+    let mut told = Vec::new();
+    shown.hide(true, &mut told);
+    assert!(!shown.faded_in);
+    assert!(matches!(shown.fade_for(), Some(Fade::Gone(_))));
+
+    shown.hide(false, &mut told);
+    assert!(!shown.faded_in);
+    assert!(
+        matches!(shown.fade_for(), Some(Fade::In(_, _))),
+        "re-showing after hide must re-arm Fade::In"
+    );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
 }

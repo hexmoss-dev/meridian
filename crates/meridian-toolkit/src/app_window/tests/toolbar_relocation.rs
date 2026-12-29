@@ -553,6 +553,7 @@ fn paint_frame<M>(
         pace: Pace {
             speed: 1.0,
             reduced,
+            ..Pace::default()
         },
         snap_layout: snap_resize,
         ..DrawMode::default()
@@ -1085,6 +1086,8 @@ fn assert_bottom_bar_slide_fade<M>(
             spring: Spring::SWIFT,
             scale: None,
             offset: Point { x: 0.0, y: 16.0 },
+            turn: 0.0,
+            lift: 0.0,
             children_only: false,
         }),
     );
@@ -1115,6 +1118,8 @@ fn verify_returning_top_pills(reduced: bool, style: &Style) {
         spring: Spring::QUICK,
         scale: Some(0.85),
         offset: Point::default(),
+        turn: 0.0,
+        lift: 0.0,
         children_only: false,
     });
     let mut harness = WindowHarness::new();

@@ -717,6 +717,7 @@ fn handle_drag_edge_scroll_anchors_to_owning_scroller_honors_covered_and_skips_z
             velocity: None,
             carried: 0.0,
             pace: 1.0,
+            style: meridian_motion::MotionStyle::DepthPeel,
             curve: meridian_canvas::Curve::Spring { response: 0.2 },
             since: surface.now,
             cookie: Some(7),

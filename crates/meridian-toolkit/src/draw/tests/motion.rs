@@ -494,6 +494,7 @@ fn reduced_motion_snaps_spatial_arrivals_while_preserving_enter_opacity() {
     reduced.mode.pace = crate::draw::Pace {
         speed: 1.0,
         reduced: true,
+        ..crate::draw::Pace::default()
     };
     let edits = reduced.draw(None);
     let group = group_of(&reduced.root);
@@ -535,7 +536,7 @@ fn reduced_motion_snaps_spatial_arrivals_while_preserving_enter_opacity() {
         let pace = meridian_renderer::canvas::model::Pace {
             speed: 1.0,
             reduced: true,
-            style: Default::default(),
+            ..meridian_renderer::canvas::model::Pace::default()
         };
         let (started, refused) = model.apply(&wire, Instant::now(), pace);
         assert!(started);
@@ -555,6 +556,7 @@ fn reduced_motion_snaps_spatial_arrivals_while_preserving_enter_opacity() {
     spatial_only.mode.pace = crate::draw::Pace {
         speed: 1.0,
         reduced: true,
+        ..crate::draw::Pace::default()
     };
     assert_eq!(animations(&spatial_only.draw(None)), []);
 }
@@ -574,6 +576,7 @@ fn disabled_animations_snap_all_arrivals_including_enter_opacity() {
     disabled.mode.pace = crate::draw::Pace {
         speed: f64::INFINITY,
         reduced: false,
+        ..crate::draw::Pace::default()
     };
     let disabled_edits = disabled.draw(None);
     assert_eq!(
@@ -609,7 +612,7 @@ fn disabled_animations_snap_all_arrivals_including_enter_opacity() {
         let pace = meridian_renderer::canvas::model::Pace {
             speed: f64::INFINITY,
             reduced: false,
-            style: Default::default(),
+            ..meridian_renderer::canvas::model::Pace::default()
         };
         let (started, refused) = model.apply(&wire, Instant::now(), pace);
         assert!(!started);
@@ -1272,10 +1275,12 @@ fn held_optical_drag_lens_does_not_lift_or_stretch_under_reduced_motion() {
         crate::draw::Pace {
             speed: 1.0,
             reduced: true,
+            ..crate::draw::Pace::default()
         },
         crate::draw::Pace {
             speed: f64::INFINITY,
             reduced: false,
+            ..crate::draw::Pace::default()
         },
     ] {
         let mut switched = Canvas::new(build());
@@ -1316,4 +1321,435 @@ fn held_optical_drag_lens_does_not_lift_or_stretch_under_reduced_motion() {
                 .any(|anim| anim.node == fresh_knob && anim.channel == Channel::Scale)
         );
     }
+}
+
+#[test]
+fn enter_turned_and_enter_lift_animate_turn_and_lift_impulse_and_respect_reduced_motion() {
+    let shadow = BoxShadow {
+        offset: Point { x: 0.0, y: 6.0 },
+        blur: 18.0,
+        spread: 0.0,
+        color: [0.0, 0.0, 0.0, 0.25],
+        inset: false,
+    };
+    let tile = |arrival: u32| -> View<()> {
+        empty()
+            .min_size(80.0, 60.0)
+            .box_shadow(shadow)
+            .animate(Spring::SWIFT)
+            .enter_turned(4.2, arrival)
+            .enter_lift(10.0, arrival)
+    };
+    let mut canvas = Canvas::new(tile(1));
+    let edits = canvas.draw(None);
+    let group = group_of(&canvas.root);
+    let initial = edits.iter().find_map(|edit| match edit {
+        Edit::Node {
+            id,
+            node: NodeData::Group(g),
+        } if *id == group => Some((g.turn, g.pivot)),
+        _ => None,
+    });
+    assert_eq!(
+        initial,
+        Some((
+            4.2,
+            Point {
+                x: canvas.root.place.width / 2.0,
+                y: canvas.root.place.height / 2.0,
+            }
+        ))
+    );
+    let anims = animations(&edits);
+    assert!(
+        anims
+            .iter()
+            .any(|a| a.node == group && a.channel == Channel::Turn && a.target[0] == 0.0),
+        "enter_turned animates Turn back to resting 0: {anims:?}"
+    );
+    assert!(
+        anims.iter().any(|a| a.node == group
+            && a.channel == Channel::Translation
+            && a.velocity.is_some_and(|v| v[1] < 0.0)),
+        "enter_lift carries upward velocity impulse on Translation: {anims:?}"
+    );
+    assert!(
+        anims.iter().any(|a| a.node == group
+            && a.channel == Channel::Scale
+            && a.velocity.is_some_and(|v| v[0] > 0.0)),
+        "enter_lift carries centered outward scale pop velocity: {anims:?}"
+    );
+    assert!(
+        !anims
+            .iter()
+            .any(|a| a.channel == Channel::Color && matches!(a.curve, Curve::Leap { .. })),
+        "enter_lift keeps the normal resting shadow with no extra shadow bloom: {anims:?}"
+    );
+    assert_eq!(canvas.draw(Some(tile(1))), []);
+
+    // Under reduced motion, enter_turned and enter_lift emit zero spatial animations.
+    let mut reduced = Canvas::new(tile(1));
+    reduced.mode.pace.reduced = true;
+    let reduced_edits = reduced.draw(None);
+    assert_eq!(animations(&reduced_edits), []);
+}
+
+#[test]
+fn fade_pose_and_fade_lift_animate_open_close_hidden_cycle_and_respect_reduced_motion() {
+    use crate::draw::Fade;
+    use crate::view::FadePose;
+
+    let shadow = BoxShadow {
+        offset: Point { x: 0.0, y: 8.0 },
+        blur: 20.0,
+        spread: 0.0,
+        color: [0.0, 0.0, 0.0, 0.3],
+        inset: false,
+    };
+    let card = || -> View<()> {
+        crate::overlay![
+            empty()
+                .min_size(120.0, 80.0)
+                .box_shadow(shadow)
+                .fade_pose(Spring::SWIFT, Some(0.92), 0.0, -14.0, 1.6)
+                .fade_lift(8.0)
+                .key("card")
+        ]
+        .into()
+    };
+
+    // Start hidden (Surface::fading().hidden(true) -> Fade::Gone), then reveal (Fade::In),
+    // then hide (Fade::Out).
+    let mut canvas = Canvas::new(card());
+    let _ = canvas.draw_fade(None, Some(Fade::Gone(FadePose::default())));
+    assert!(canvas.root.children[0].sent.pose_hidden);
+
+    let open = canvas.draw_fade(None, Some(Fade::In(Spring::SWIFT, FadePose::default())));
+    let card_id = group_of(&canvas.root.children[0]);
+    let open_anims = animations(&open);
+    assert!(
+        open_anims
+            .iter()
+            .any(|a| a.node == card_id && a.channel == Channel::Turn && a.target[0] == 0.0),
+        "fade_pose Turn settles to 0 on reveal: {open_anims:?}"
+    );
+    assert!(
+        open_anims.iter().any(|a| a.node == card_id
+            && a.channel == Channel::Scale
+            && a.velocity.is_some_and(|v| v[0] > 0.0)),
+        "fade_lift carries scale pop velocity on reveal: {open_anims:?}"
+    );
+    assert!(
+        open_anims.iter().any(|a| a.node == card_id
+            && a.channel == Channel::Translation
+            && a.velocity.is_some_and(|v| v[1] < 0.0)),
+        "fade_lift carries upward velocity impulse on reveal: {open_anims:?}"
+    );
+    assert!(
+        !open_anims
+            .iter()
+            .any(|a| a.channel == Channel::Color && matches!(a.curve, Curve::Leap { .. })),
+        "fade_lift keeps resting shadow without extra shadow bloom: {open_anims:?}"
+    );
+    // Steady frame 2 emits zero duplicate edits or re-triggers.
+    assert_eq!(
+        canvas.draw_fade(None, Some(Fade::In(Spring::SWIFT, FadePose::default()))),
+        []
+    );
+
+    let close = canvas.draw_fade(None, Some(Fade::Out(Spring::SWIFT, 7, FadePose::default())));
+    let close_anims = animations(&close);
+    assert!(
+        close_anims.iter().any(|a| a.node == card_id
+            && a.channel == Channel::Turn
+            && (a.target[0] - 1.6).abs() < 1e-4),
+        "fade_pose Turn animates out on close: {close_anims:?}"
+    );
+    assert!(
+        close_anims.iter().any(|a| a.node == card_id
+            && a.channel == Channel::Scale
+            && (a.target[0] - 0.92).abs() < 1e-4),
+        "fade_pose Scale animates out on close: {close_anims:?}"
+    );
+
+    // Reduced motion keeps opacity fade on root and skips spatial pose on card.
+    let mut reduced = Canvas::new(card());
+    reduced.mode.pace.reduced = true;
+    let reduced_open = reduced.draw_fade(None, Some(Fade::In(Spring::SWIFT, FadePose::default())));
+    let reduced_card = group_of(&reduced.root.children[0]);
+    let reduced_anims = animations(&reduced_open);
+    assert!(
+        !reduced_anims.iter().any(|a| a.node == reduced_card),
+        "reduced motion skips spatial fade_pose and fade_lift on child card: {reduced_anims:?}"
+    );
+    assert!(
+        reduced_anims
+            .iter()
+            .any(|a| a.channel == Channel::Opacity && a.target[0] == 1.0),
+        "reduced motion preserves calm opacity fade on root"
+    );
+}
+
+#[test]
+fn lift_impulse_velocity_scales_with_motion_speed_and_skips_when_animations_disabled() {
+    use crate::draw::Fade;
+    use crate::view::FadePose;
+
+    let shadow = BoxShadow {
+        offset: Point { x: 0.0, y: 8.0 },
+        blur: 18.0,
+        spread: 0.0,
+        color: [0.0, 0.0, 0.0, 0.3],
+        inset: false,
+    };
+    let lifted_vy = |speed: f64| -> f32 {
+        let mut canvas = Canvas::new(
+            empty()
+                .min_size(120.0, 80.0)
+                .box_shadow(shadow)
+                .enter_lift(8.0, 1)
+                .animate(Spring::SWIFT),
+        );
+        canvas.mode.pace = crate::draw::Pace {
+            speed,
+            reduced: false,
+            style: meridian_motion::MotionStyle::StackLift,
+        };
+        let edits = canvas.draw(None);
+        animations(&edits)
+            .into_iter()
+            .find(|a| a.channel == Channel::Translation)
+            .and_then(|a| a.velocity)
+            .expect("lift translation impulse")[1]
+    };
+
+    let base_vy = lifted_vy(1.0);
+    let slow_vy = lifted_vy(0.25);
+    let fast_vy = lifted_vy(2.0);
+    assert!(base_vy < -10.0, "upward lift velocity must be negative");
+    assert!(
+        ((slow_vy / base_vy) - 0.25).abs() < 1e-3,
+        "0.25x pace must scale lift impulse velocity to 0.25x: slow={slow_vy}, base={base_vy}"
+    );
+    assert!(
+        ((fast_vy / base_vy) - 2.0).abs() < 1e-3,
+        "2.0x pace must scale lift impulse velocity to 2.0x: fast={fast_vy}, base={base_vy}"
+    );
+
+    // animations = false (`speed = INFINITY, reduced = false`) skips spatial arrival & fade_pose.
+    let mut off_arrival = Canvas::new(
+        empty()
+            .min_size(100.0, 60.0)
+            .box_shadow(shadow)
+            .enter_turned(2.0, 1)
+            .enter_lift(8.0, 1),
+    );
+    off_arrival.mode.pace.speed = f64::INFINITY;
+    assert_eq!(animations(&off_arrival.draw(None)), []);
+    assert!(!off_arrival.root.sent.turned);
+
+    let mut off_fade = Canvas::new(
+        crate::overlay![
+            empty()
+                .min_size(100.0, 60.0)
+                .box_shadow(shadow)
+                .fade_pose(Spring::SWIFT, Some(0.90), 0.0, 12.0, 2.0)
+                .fade_lift(8.0)
+        ]
+        .into(),
+    );
+    off_fade.mode.pace.speed = f64::INFINITY;
+    let edits = off_fade.draw_fade(None, Some(Fade::In(Spring::SWIFT, FadePose::default())));
+    let child_id = group_of(&off_fade.root.children[0]);
+    assert!(
+        !animations(&edits).iter().any(|a| a.node == child_id),
+        "animations=false must skip spatial fade_pose on child: {edits:?}"
+    );
+    assert!(!off_fade.root.children[0].sent.turned);
+}
+
+#[test]
+fn press_scale_adapts_press_and_hover_choreography_per_preset_and_snaps_under_reduced_motion() {
+    use meridian_motion::MotionStyle;
+
+    let sample = |style: MotionStyle, reduced: bool, hovered: bool, pressed: bool| -> (f32, f32) {
+        let styled = meridian_style::Style::new(meridian_style::Choices {
+            motion_style: style,
+            ..meridian_style::Choices::default()
+        });
+        let make = || -> View<()> {
+            View::from(crate::overlay![
+                crate::button("Save")
+                    .min_size(80.0, 34.0)
+                    .align(Align::Start, Align::Start)
+            ])
+            .styled_in(&styled)
+        };
+        let mut canvas = Canvas::new(make());
+        canvas.mode.pace = crate::draw::Pace {
+            speed: 1.0,
+            reduced,
+            style,
+        };
+        let _ = canvas.draw(None);
+        canvas.root.children[0].touched.hovered = hovered;
+        canvas.root.children[0].touched.pressed = pressed;
+        canvas.root.sent.subtree_clean = false;
+        let _ = canvas.draw(Some(make()));
+        let (_, sent) = canvas.root.children[0]
+            .sent
+            .group
+            .as_ref()
+            .expect("button group");
+        let scale = sent.channel(Channel::Scale).expect("scale")[0];
+        let ty = sent.channel(Channel::Translation).expect("translation")[1];
+        (scale, ty)
+    };
+
+    // DepthPeel: calm 0.95 press sink, zero hover lift.
+    let (dp_hover_s, dp_hover_y) = sample(MotionStyle::DepthPeel, false, true, false);
+    let (dp_press_s, dp_press_y) = sample(MotionStyle::DepthPeel, false, true, true);
+    assert!((dp_hover_s - 1.0).abs() < 1e-4 && dp_hover_y.abs() < 1e-4);
+    assert!((dp_press_s - 0.95).abs() < 1e-4);
+    assert!((dp_press_y - (1.0 - 0.95) * 34.0 / 2.0).abs() < 1e-3);
+
+    // MagneticFan: 1.015 hover swell, deeper 0.935 press sink.
+    let (mf_hover_s, _) = sample(MotionStyle::MagneticFan, false, true, false);
+    let (mf_press_s, _) = sample(MotionStyle::MagneticFan, false, true, true);
+    assert!((mf_hover_s - 1.015).abs() < 1e-4);
+    assert!((mf_press_s - 0.935).abs() < 1e-4);
+
+    // StackLift: upward hover lift (-1.2px) and downward press depress (+1.5px).
+    let (sl_hover_s, sl_hover_y) = sample(MotionStyle::StackLift, false, true, false);
+    let (sl_press_s, sl_press_y) = sample(MotionStyle::StackLift, false, true, true);
+    assert!((sl_hover_s - 1.01).abs() < 1e-4);
+    assert!((sl_hover_y - ((1.0 - 1.01) * 34.0 / 2.0 - 1.2)).abs() < 1e-3);
+    assert!((sl_press_s - 0.95).abs() < 1e-4);
+    assert!((sl_press_y - ((1.0 - 0.95) * 34.0 / 2.0 + 1.5)).abs() < 1e-3);
+
+    // Reduced motion snaps scale to 1.0 and translation to 0.0 across presets.
+    for style in [
+        MotionStyle::DepthPeel,
+        MotionStyle::MagneticFan,
+        MotionStyle::StackLift,
+    ] {
+        let (s, y) = sample(style, true, true, true);
+        assert!((s - 1.0).abs() < 1e-4 && y.abs() < 1e-4);
+    }
+}
+
+#[test]
+fn controls_apply_preset_indicator_scales_held_scales_and_press_feedback() {
+    use crate::draw::drawn_in_style;
+    use meridian_motion::MotionStyle;
+
+    let style_for = |motion_style: MotionStyle| {
+        meridian_style::Style::new(meridian_style::Choices {
+            motion_style,
+            shadows: true,
+            ..meridian_style::Choices::default()
+        })
+    };
+    let dp = style_for(MotionStyle::DepthPeel);
+    let mf = style_for(MotionStyle::MagneticFan);
+    let sl = style_for(MotionStyle::StackLift);
+
+    // Checkbox & radio unchecked indicator scale differs per preset with normal resting shadows.
+    let unchecked_tick = |style: &meridian_style::Style| {
+        let node = drawn_in_style(crate::check::<()>(false), style, 40.0, 40.0);
+        assert!(node.look.sinks, "checkbox carries press_scale");
+        node.children[0].look.scale
+    };
+    assert!((unchecked_tick(&dp) - 0.5).abs() < 1e-4);
+    assert!((unchecked_tick(&mf) - 0.3).abs() < 1e-4);
+    assert!((unchecked_tick(&sl) - 0.4).abs() < 1e-4);
+
+    let checked_dp = drawn_in_style(crate::check::<()>(true), &dp, 40.0, 40.0);
+    let checked_sl = drawn_in_style(crate::check::<()>(true), &sl, 40.0, 40.0);
+    assert!(checked_dp.look.box_shadow.is_none());
+    assert!(checked_sl.look.box_shadow.is_none());
+
+    let radio_sl = drawn_in_style(crate::radio::<()>(true), &sl, 40.0, 40.0);
+    assert!(radio_sl.look.sinks && radio_sl.look.box_shadow.is_none());
+
+    // Switch carries press_scale and normal resting knob without extra shadow.
+    let sw_dp = drawn_in_style(crate::switch::<()>(true), &dp, 60.0, 40.0);
+    let sw_sl = drawn_in_style(crate::switch::<()>(true), &sl, 60.0, 40.0);
+    assert!(sw_dp.look.sinks && sw_dp.children[0].look.box_shadow.is_none());
+    assert!(sw_sl.look.sinks && sw_sl.children[0].look.box_shadow.is_none());
+
+    // Slider knob held_scale differs across presets while keeping normal resting shadow.
+    let slider_knob = |style: &meridian_style::Style| {
+        let node = drawn_in_style(crate::slider(0.5, |_, _| ()), style, 200.0, 40.0);
+        let knob = &node.children[1];
+        (knob.look.held_scale, knob.look.box_shadow.map(|s| s.blur))
+    };
+    assert_eq!(slider_knob(&dp), (Some(1.3), Some(3.0)));
+    assert_eq!(slider_knob(&mf), (Some(1.36), Some(3.0)));
+    assert_eq!(slider_knob(&sl), (Some(1.26), Some(3.0)));
+
+    // Segmented control thumb keeps normal resting shadow across all presets.
+    let toggle_blur = |style: &meridian_style::Style| {
+        let group = crate::toggle_group(
+            [crate::Toggle::text("A", ()), crate::Toggle::text("B", ())],
+            Some(0),
+        );
+        let node = drawn_in_style(group, style, 200.0, 40.0);
+        node.children[0].children[0].look.box_shadow.map(|s| s.blur)
+    };
+    assert_eq!(toggle_blur(&dp), Some(3.0));
+    assert_eq!(toggle_blur(&mf), Some(3.0));
+    assert_eq!(toggle_blur(&sl), Some(3.0));
+}
+
+#[test]
+fn turned_pivot_clears_after_settling_to_zero_so_resizes_keep_origin_pivot() {
+    let view = |deg: f32| -> View<()> {
+        empty()
+            .min_size(80.0, 40.0)
+            .animate(Spring::QUICK)
+            .turn(deg)
+            .key("chevron")
+    };
+    let mut canvas = Canvas::new(view(90.0));
+    let _ = canvas.draw(None);
+    assert!(canvas.root.sent.turned);
+
+    // Turning back to 0 keeps the centered pivot while the return spring settles.
+    let _ = canvas.draw(Some(view(0.0)));
+    assert!(canvas.root.sent.turned);
+    assert!(canvas.root.sent.turn_until.is_some());
+    let pivot = |node: &Node<()>| match node.sent.group.as_ref() {
+        Some((_, NodeData::Group(group))) => group.pivot,
+        other => panic!("expected group, got {other:?}"),
+    };
+    assert!(pivot(&canvas.root).x > 0.0);
+
+    // Once settled past turn_until, turned clears and pivot returns to (0, 0).
+    canvas.now += Duration::from_secs(2);
+    let _ = canvas.draw(None);
+    assert!(!canvas.root.sent.turned);
+    assert_eq!(canvas.root.sent.turn_until, None);
+    assert_eq!(pivot(&canvas.root), meridian_canvas::Point::default());
+
+    // Subsequent resizes keep pivot at (0, 0).
+    canvas.width = 260.0;
+    let _ = canvas.draw(None);
+    assert!(!canvas.root.sent.turned);
+    assert_eq!(pivot(&canvas.root), meridian_canvas::Point::default());
+
+    // enter_turned arrival also clears turned once its settling window elapses.
+    let mut arrived = Canvas::new(
+        empty()
+            .min_size(100.0, 50.0)
+            .enter_turned(2.0, "card")
+            .animate(Spring::QUICK),
+    );
+    let _ = arrived.draw(None);
+    assert!(arrived.root.sent.turned);
+    assert!(arrived.root.sent.turn_until.is_some());
+    arrived.now += Duration::from_secs(2);
+    let _ = arrived.draw(None);
+    assert!(!arrived.root.sent.turned);
+    assert_eq!(pivot(&arrived.root), meridian_canvas::Point::default());
 }

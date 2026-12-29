@@ -20,13 +20,13 @@ pub use notices::{Banner, Toast, banner, toast};
 pub use sheet::{BusyDialog, Dialog, FormDialog, busy_dialog, dialog, form_dialog};
 pub(crate) use sheet::{dialog_on_sheet, dialog_sink, modal_sheet};
 
-use meridian_motion::Spring;
+use meridian_motion::{MotionStyle, Spring};
 use meridian_style::Scheme;
 
 use crate::{controls, paint};
 
 use crate::view::{
-    Align, Insets, IntoView, Kind, Paint, Sink, View, Widget, WidgetAccess, WidgetInput,
+    Align, FadePose, Insets, IntoView, Kind, Paint, Sink, View, Widget, WidgetAccess, WidgetInput,
     WidgetLayout, WidgetLook, WidgetMotion, empty,
 };
 
@@ -110,6 +110,7 @@ fn sheet<M>(radius: f32, width: f32, content: View<M>) -> View<M> {
             if style.shadows_enabled {
                 look.box_shadow = Some(controls::cast(style.shadows.dialog));
             }
+            apply_fade_pose(look, sheet_fade_for(style.motion_style));
         })
         .slide_fade_transition(Spring::SWIFT, 0.0, 24.0);
     along_bottom.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
@@ -154,7 +155,11 @@ pub(crate) fn wrap_scrim<M: Clone>(
     if sheet.layout.margin == Insets::default() {
         sheet.layout.margin = Insets::y(DIALOG_ROOM);
     }
-    sheet = sheet.fade_scaled(Spring::SWIFT, 0.94);
+    sheet = sheet
+        .fade_scaled(Spring::SWIFT, 0.94)
+        .styled(|look, style| {
+            apply_fade_pose(look, modal_fade_for(style.motion_style));
+        });
     if let Some(alt) = &mut sheet.alternate
         && alt.look.fade.is_none()
     {
@@ -169,6 +174,8 @@ pub(crate) fn wrap_scrim<M: Clone>(
         spring: Spring::SWIFT,
         scale: None,
         offset: meridian_canvas::Point::default(),
+        turn: 0.0,
+        lift: 0.0,
         children_only: true,
     });
     wrapped.key = key;
@@ -258,29 +265,39 @@ impl<M: Clone> From<Lightbox<M>> for View<M> {
             .hidden_from_access()
             .on_press(lightbox.close)
             .key("lightbox-scrim");
-        let stage: View<M> = crate::overlay![lightbox.stage]
-            .fade_scaled(Spring::SWIFT, 0.94)
-            .key("lightbox-stage")
-            .into();
+        let stage: View<M> = View::from(crate::overlay![lightbox.stage])
+            .fade_scaled(Spring::SMOOTH, 0.94)
+            .styled(|look, style| {
+                apply_fade_pose(look, lightbox_fade_for(style.motion_style));
+            })
+            .key("lightbox-stage");
         let mut layers: Vec<View<M>> = vec![backdrop, stage];
         if let Some(mut top) = lightbox.top {
             absorb_chrome_presses(&mut top);
             layers.push(
-                crate::overlay![top]
-                    .align(Align::Fill, Align::Start)
-                    .slide_fade_transition(Spring::QUICK, 0.0, -12.0)
-                    .key("lightbox-top")
-                    .into(),
+                View::from(
+                    crate::overlay![top]
+                        .align(Align::Fill, Align::Start)
+                        .slide_fade_transition(Spring::QUICK, 0.0, -10.0)
+                        .key("lightbox-top"),
+                )
+                .styled(|look, style| {
+                    apply_fade_pose(look, lightbox_chrome_fade_for(style.motion_style, -1.0));
+                }),
             );
         }
         if let Some(mut bottom) = lightbox.bottom {
             absorb_chrome_presses(&mut bottom);
             layers.push(
-                crate::overlay![bottom]
-                    .align(Align::Fill, Align::End)
-                    .slide_fade_transition(Spring::QUICK, 0.0, 12.0)
-                    .key("lightbox-bottom")
-                    .into(),
+                View::from(
+                    crate::overlay![bottom]
+                        .align(Align::Fill, Align::End)
+                        .slide_fade_transition(Spring::QUICK, 0.0, 10.0)
+                        .key("lightbox-bottom"),
+                )
+                .styled(|look, style| {
+                    apply_fade_pose(look, lightbox_chrome_fade_for(style.motion_style, 1.0));
+                }),
             );
         }
         let mut wrapped = lightbox.shell;
@@ -292,6 +309,8 @@ impl<M: Clone> From<Lightbox<M>> for View<M> {
             spring: Spring::SWIFT,
             scale: None,
             offset: meridian_canvas::Point::default(),
+            turn: 0.0,
+            lift: 0.0,
             children_only: true,
         });
         wrapped
@@ -308,6 +327,106 @@ impl<M: Clone> Widget for Lightbox<M> {
             shell: change(self.shell),
             ..self
         }
+    }
+}
+
+fn apply_fade_pose(look: &mut crate::view::Look, pose: FadePose) {
+    if let Some(fade) = &mut look.fade
+        && !fade.children_only
+    {
+        fade.scale = pose.scale;
+        fade.offset = pose.offset;
+        fade.turn = pose.turn;
+        fade.lift = pose.lift;
+    }
+}
+
+fn modal_fade_for(style: MotionStyle) -> FadePose {
+    match style {
+        MotionStyle::DepthPeel => FadePose {
+            scale: Some(0.94),
+            ..FadePose::default()
+        },
+        MotionStyle::MagneticFan => FadePose {
+            scale: Some(0.91),
+            offset: meridian_canvas::Point { x: 0.0, y: 14.0 },
+            turn: 1.4,
+            lift: 0.0,
+        },
+        MotionStyle::StackLift => FadePose {
+            scale: Some(0.95),
+            offset: meridian_canvas::Point { x: 0.0, y: -10.0 },
+            turn: 0.0,
+            lift: 8.0,
+        },
+    }
+}
+
+fn sheet_fade_for(style: MotionStyle) -> FadePose {
+    match style {
+        MotionStyle::DepthPeel => FadePose {
+            offset: meridian_canvas::Point { x: 0.0, y: 24.0 },
+            ..FadePose::default()
+        },
+        MotionStyle::MagneticFan => FadePose {
+            scale: Some(0.96),
+            offset: meridian_canvas::Point { x: 0.0, y: 32.0 },
+            ..FadePose::default()
+        },
+        MotionStyle::StackLift => FadePose {
+            offset: meridian_canvas::Point { x: 0.0, y: 20.0 },
+            lift: 8.0,
+            ..FadePose::default()
+        },
+    }
+}
+
+fn lightbox_fade_for(style: MotionStyle) -> FadePose {
+    match style {
+        MotionStyle::DepthPeel => FadePose {
+            scale: Some(0.94),
+            ..FadePose::default()
+        },
+        MotionStyle::MagneticFan => FadePose {
+            scale: Some(0.92),
+            offset: meridian_canvas::Point { x: -14.0, y: -10.0 },
+            turn: 1.4,
+            lift: 0.0,
+        },
+        MotionStyle::StackLift => FadePose {
+            scale: Some(0.96),
+            offset: meridian_canvas::Point { x: 0.0, y: 14.0 },
+            turn: 0.0,
+            lift: 0.0,
+        },
+    }
+}
+
+fn lightbox_chrome_fade_for(style: MotionStyle, dir: f32) -> FadePose {
+    match style {
+        MotionStyle::DepthPeel => FadePose {
+            offset: meridian_canvas::Point {
+                x: 0.0,
+                y: dir * 10.0,
+            },
+            ..FadePose::default()
+        },
+        MotionStyle::MagneticFan => FadePose {
+            scale: Some(0.96),
+            offset: meridian_canvas::Point {
+                x: 0.0,
+                y: dir * 16.0,
+            },
+            ..FadePose::default()
+        },
+        MotionStyle::StackLift => FadePose {
+            offset: meridian_canvas::Point {
+                x: 0.0,
+                y: dir * 12.0,
+            },
+            lift: 4.0,
+            ..FadePose::default()
+        },
     }
 }
 

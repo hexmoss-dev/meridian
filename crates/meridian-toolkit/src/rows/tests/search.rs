@@ -567,6 +567,7 @@ fn search_entry_clear_animates_with_scaled_fade_and_degrades_under_reduced_motio
             pace: Pace {
                 speed: 1.0,
                 reduced,
+                ..Pace::default()
             },
             ..DrawMode::default()
         };

@@ -395,6 +395,7 @@ impl<M: 'static> Shown<M> {
             self.come_back();
             return;
         }
+        self.faded_in = false;
         clear_shown_glass_gauge(self);
         self.drawn
             .fingers
@@ -416,6 +417,7 @@ impl<M: 'static> Shown<M> {
     pub(super) fn come_back(&mut self) {
         self.leaving = None;
         self.fading_out = false;
+        self.faded_in = false;
         self.left = false;
         if let Shell::Layer { sent, surface, .. } = &self.surface {
             surface.take_back(sent.passive);
@@ -724,26 +726,27 @@ impl<M: 'static> Shown<M> {
             (style, base_style),
             gauge,
         );
+        if !self.hidden && self.leaving.is_none() && self.drawn.root.is_some() {
+            self.faded_in = true;
+        }
         if self.leaving.is_some() && !self.fading_out {
             self.fading_out = true;
             self.left = !faded;
         }
     }
 
-    fn fade_for(&self) -> Option<Fade> {
+    pub(super) fn fade_for(&self) -> Option<Fade> {
+        let zoom_pose = |zoom| crate::view::FadePose {
+            scale: zoom,
+            ..crate::view::FadePose::default()
+        };
         match (self.fading, self.leaving) {
-            (Some(fading), Some(cookie)) => Some(Fade::Out(
-                fading.spring,
-                cookie,
-                fading.zoom,
-                meridian_canvas::Point::default(),
-            )),
-            (Some(fading), None) if self.hidden => Some(Fade::Gone(fading.zoom)),
-            (Some(fading), None) => fading.coming.then_some(Fade::In(
-                fading.spring,
-                fading.zoom,
-                meridian_canvas::Point::default(),
-            )),
+            (Some(fading), Some(cookie)) => {
+                Some(Fade::Out(fading.spring, cookie, zoom_pose(fading.zoom)))
+            }
+            (Some(fading), None) if self.hidden => Some(Fade::Gone(zoom_pose(fading.zoom))),
+            (Some(fading), None) => (fading.coming && !self.faded_in)
+                .then_some(Fade::In(fading.spring, zoom_pose(fading.zoom))),
             (None, _) => None,
         }
     }
