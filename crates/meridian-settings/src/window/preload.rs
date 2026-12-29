@@ -743,6 +743,14 @@ impl Settings {
         {
             page.showing(false);
         }
+        if let Some(sub_id) = self.subpage.active()
+            && self
+                .active_page_name()
+                .is_some_and(|name| self.subpage_available(name, sub_id))
+            && let Some(page) = self.pages[self.shown].as_mut()
+        {
+            page.subpage_changed(&self.ui, Some(sub_id));
+        }
     }
 
     pub(super) fn apply_preload(&mut self, message: &Message) -> bool {

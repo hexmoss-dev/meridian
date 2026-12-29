@@ -684,6 +684,7 @@ fn pictures_set_elsewhere_with_none_listed_differ() {
 #[test]
 fn glass_clear_and_tinted() {
     let settings = settings();
+    settings.click_on(Role::Button, "Glass");
     settings.click_on(Role::ToggleButton, "Glass");
     wait_until("glass", || glass(&settings).enabled);
     assert!(glass(&settings).apps);
@@ -749,6 +750,7 @@ fn surfaces_shadows_can_be_turned_off() {
 #[test]
 fn corners_by_steps_and_simple() {
     let settings = settings();
+    settings.click_on(Role::Button, "Corners");
     let corners = || appearance(&settings).corners;
     let slider = settings.view(&[], Role::Slider, "Corner Size");
     let (x, y) = along(&slider, 0.97);
@@ -766,6 +768,7 @@ fn corners_by_steps_and_simple() {
 #[test]
 fn a_shell_kept_dark() {
     let settings = settings();
+    settings.click_on(Role::Button, "Glass");
     assert!(!glass(&settings).enabled);
     assert!(!appearance(&settings).shell_dark);
 
@@ -797,6 +800,7 @@ fn a_shell_kept_dark() {
 #[test]
 fn a_layout_set_elsewhere_is_kept_until_changed() {
     let settings = settings();
+    settings.click_on(Role::Button, "Window Controls");
     assert_eq!(windows(&settings).button_layout, "close,minimize,maximize:");
     // Read as buttons on the left, which a new set of buttons keeps.
     settings.choose("Titlebar Buttons", &["Home", "Down"]);
@@ -814,6 +818,7 @@ fn turn_focused(settings: &Settings) {
 #[test]
 fn no_window_borders() {
     let settings = settings();
+    settings.click_on(Role::Button, "Window Borders");
     settings.click_on(Role::ToggleButton, "Window Borders");
     wait_until("no borders", || !borders(&settings).enabled);
 }
@@ -821,7 +826,7 @@ fn no_window_borders() {
 #[test]
 fn a_border_of_its_own_for_the_focused_window() {
     let settings = settings();
-    settings.click_on(Role::Panel, "Window Borders");
+    settings.click_on(Role::Button, "Window Borders");
     settings.click_on(Role::ToggleButton, "Default Colors");
     wait_until("colours of its own", || !borders(&settings).default_colors);
     // The width's, above the gradients'.
@@ -844,7 +849,7 @@ fn a_border_of_its_own_for_the_focused_window() {
 #[test]
 fn the_colours_wait_for_default_colours_to_be_off() {
     let settings = settings();
-    settings.click_on(Role::Panel, "Window Borders");
+    settings.click_on(Role::Button, "Window Borders");
     turn_focused(&settings);
     settings.session.compositor().settle();
     assert_eq!(borders(&settings).focused.angle, 45);
@@ -853,7 +858,7 @@ fn the_colours_wait_for_default_colours_to_be_off() {
 #[test]
 fn border_width_and_gradient_angle_accept_typed_digits() {
     let settings = settings();
-    settings.click_on(Role::Panel, "Window Borders");
+    settings.click_on(Role::Button, "Window Borders");
     settings.click_on(Role::ToggleButton, "Default Colors");
     wait_until("colors of its own", || !borders(&settings).default_colors);
     let width = settings.view(&[(Role::Panel, "Width")], Role::Entry, "Width");
@@ -877,6 +882,7 @@ fn border_width_and_gradient_angle_accept_typed_digits() {
 #[test]
 fn animation_speed() {
     let settings = settings();
+    settings.click_on(Role::Button, "Animations");
     settings.click_on(Role::ToggleButton, "Animations");
     wait_until("animations", || motion(&settings).animations);
     let (x, y) = slider_end(&settings, "Animation Speed");
@@ -887,6 +893,7 @@ fn animation_speed() {
 #[test]
 fn minimize_effect() {
     let settings = settings();
+    settings.click_on(Role::Button, "Animations");
     settings.click_on(Role::ToggleButton, "Animations");
     wait_until("animations", || motion(&settings).animations);
     let effect = || motion(&settings).minimize_effect;
@@ -902,6 +909,7 @@ fn minimize_effect() {
 #[test]
 fn titlebar_buttons_are_drawn_where_asked() {
     let settings = settings();
+    settings.click_on(Role::Button, "Window Controls");
     settings.choose("Button Placement", &["Home"]);
     wait_until("the buttons on the right", || {
         windows(&settings).button_layout == "appmenu:minimize,maximize,close"

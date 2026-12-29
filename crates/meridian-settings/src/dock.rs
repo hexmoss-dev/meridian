@@ -4,16 +4,19 @@
 use meridian_applets::Lane;
 use meridian_config::groups::{self, DockEdge, DockVisibility};
 use meridian_locale::{tr, tr_noop};
-use meridian_toolkit::{Sender, View, Widget, WidgetInput, list_row, section, sections};
+use meridian_toolkit::{Sender, View, Widget, WidgetInput, files, list_row, section, sections};
 
 use crate::{
     applets::{Applets, Owner},
     config,
     edge_style::{self, DockSettings, EdgeStyle},
-    rows::{group, row_button},
-    window::{Message as Shown, Page, Ui},
+    rows::{group, row_button, subpage_row},
+    window::{Message as Shown, Page, SubpageView, Ui},
 };
-use meridian_toolkit::files;
+
+const SUBPAGE_LAYOUT: &str = "layout";
+const SUBPAGE_APPLETS: &str = "applets";
+const SUBPAGE_FOLDERS: &str = "folders";
 
 const HIDING: [(DockVisibility, &str, &str); 3] = [
     (
@@ -83,41 +86,10 @@ impl Dock {
             tr!("magnification-size"),
             "",
             (*scales.start(), *scales.end()),
-        );
-        let magnification_size = magnification_size.enabled(dock.magnification);
-        let edges = || {
-            vec![
-                (DockEdge::Bottom, tr!("bottom")),
-                (DockEdge::Left, tr!("left")),
-                (DockEdge::Right, tr!("right")),
-            ]
-        };
-        let mut rows = vec![
-            config::choices::<groups::Dock, _>(
-                |dock| &mut dock.edge_landscape,
-                "edge-landscape",
-                tr!("position-in-landscape"),
-                "",
-                edges(),
-            ),
-            config::choices::<groups::Dock, _>(
-                |dock| &mut dock.edge_portrait,
-                "edge-portrait",
-                tr!("position-in-portrait"),
-                "",
-                edges(),
-            ),
-        ];
-        rows.extend(self.style.rows());
-        if !["scheme", "solid"].contains(&self.style.shown().as_str()) {
-            rows.push(config::switch::<groups::Dock>(
-                |dock| &mut dock.whole_edge,
-                "whole-edge",
-                tr!("along-the-whole-edge"),
-                tr!("applets-at-the-start-and-the"),
-            ));
-        }
+        )
+        .enabled(dock.magnification);
         let sizes = groups::Dock::ICON_SIZES;
+        let mut rows = self.style.rows();
         rows.extend(vec![
             config::choices::<groups::Dock, _>(
                 |dock| &mut dock.visibility,
@@ -160,6 +132,71 @@ impl Dock {
         group(tr!("dock"), tr!("apps-are-pinned-and-unpinned-from"), rows).key("dock")
     }
 
+    fn subpages_section(dock: &groups::Dock) -> View<Shown> {
+        let mut rows = vec![
+            subpage_row(
+                tr!("layout"),
+                edge_label(dock.edge_landscape),
+                SUBPAGE_LAYOUT,
+                "dock-layout-link",
+            ),
+            subpage_row(
+                tr!("applets"),
+                tr!("applets-count", count = dock.applets.len()),
+                SUBPAGE_APPLETS,
+                "dock-applets-link",
+            ),
+        ];
+        if meridian_applets::dock_applets(dock)
+            .iter()
+            .any(|applet| applet == "folders")
+        {
+            let folder_count = dock.folders.len() + usize::from(dock.show_downloads);
+            rows.push(subpage_row(
+                tr!("folders"),
+                tr!("folders-count", count = folder_count),
+                SUBPAGE_FOLDERS,
+                "dock-folders-link",
+            ));
+        }
+        section("").rows(rows).key("dock-subpages").into()
+    }
+
+    fn layout_section(&self) -> View<Shown> {
+        let edges = || {
+            vec![
+                (DockEdge::Bottom, tr!("bottom")),
+                (DockEdge::Left, tr!("left")),
+                (DockEdge::Right, tr!("right")),
+            ]
+        };
+        let mut rows = vec![
+            config::choices::<groups::Dock, _>(
+                |dock| &mut dock.edge_landscape,
+                "edge-landscape",
+                tr!("position-in-landscape"),
+                "",
+                edges(),
+            ),
+            config::choices::<groups::Dock, _>(
+                |dock| &mut dock.edge_portrait,
+                "edge-portrait",
+                tr!("position-in-portrait"),
+                "",
+                edges(),
+            ),
+        ];
+        if !["scheme", "solid"].contains(&self.style.shown().as_str()) {
+            rows.push(config::switch::<groups::Dock>(
+                |dock| &mut dock.whole_edge,
+                "whole-edge",
+                tr!("along-the-whole-edge"),
+                tr!("applets-at-the-start-and-the"),
+            ));
+        }
+        group(tr!("layout"), "", rows).key("layout")
+    }
+
     fn applets_area(&self, ui: &Ui) -> View<Shown> {
         let titles = [tr!("start"), tr!("center"), tr!("end")];
         let lanes = Lane::ALL
@@ -174,6 +211,18 @@ impl Dock {
             })
             .collect();
         Applets::area(lanes)
+    }
+
+    fn applets_subpage(&self, ui: &Ui) -> View<Shown> {
+        sections([
+            section(tr!("applets"))
+                .description(tr!("everything-on-the-dock-in-order"))
+                .suffix(self.applets.reset_button())
+                .key("applets")
+                .into(),
+            self.applets_area(ui),
+        ])
+        .into()
     }
 
     fn folders_section(&self, dock: &groups::Dock) -> View<Shown> {
@@ -222,6 +271,14 @@ impl Dock {
     }
 }
 
+fn edge_label(edge: DockEdge) -> String {
+    match edge {
+        DockEdge::Bottom => tr!("bottom"),
+        DockEdge::Left => tr!("left"),
+        DockEdge::Right => tr!("right"),
+    }
+}
+
 impl Page for Dock {
     fn showing(&mut self, shown: bool) {
         self.applets.showing(shown);
@@ -240,22 +297,25 @@ impl Page for Dock {
 
     fn view(&self, ui: &Ui) -> View<Shown> {
         let dock = config::get::<groups::Dock>();
-        let mut groups = vec![
-            self.dock_section(ui, &dock),
-            section(tr!("applets"))
-                .description(tr!("everything-on-the-dock-in-order"))
-                .suffix(self.applets.reset_button())
-                .key("applets")
-                .into(),
-            self.applets_area(ui),
-        ];
-        if meridian_applets::dock_applets(&dock)
-            .iter()
-            .any(|applet| applet == "folders")
-        {
-            groups.push(self.folders_section(&dock));
+        sections([self.dock_section(ui, &dock), Self::subpages_section(&dock)]).into()
+    }
+
+    fn subpage(&self, ui: &Ui, id: &str) -> Option<SubpageView> {
+        match id {
+            SUBPAGE_LAYOUT => Some(SubpageView::new(
+                tr!("layout"),
+                sections([self.layout_section()]),
+            )),
+            SUBPAGE_APPLETS => Some(SubpageView::new(tr!("applets"), self.applets_subpage(ui))),
+            SUBPAGE_FOLDERS => {
+                let dock = config::get::<groups::Dock>();
+                Some(SubpageView::new(
+                    tr!("folders"),
+                    sections([self.folders_section(&dock)]),
+                ))
+            }
+            _ => None,
         }
-        sections(groups).into()
     }
 
     fn dialog(&self, ui: &Ui) -> Option<View<Shown>> {

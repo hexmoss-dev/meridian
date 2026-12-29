@@ -337,7 +337,7 @@ fn clock_group() -> View<Shown> {
             nav_row(
                 tr!("panel-clock"),
                 tr!("panel-clock-subtitle"),
-                Shown::Found("panel", "clock"),
+                Shown::Found("panel", Some("clock"), Some("clock")),
                 "panel-clock",
             ),
         ],

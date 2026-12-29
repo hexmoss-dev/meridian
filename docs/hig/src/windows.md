@@ -37,10 +37,10 @@ default, Colored Window Buttons is on: active windows paint red, yellow, and
 green circles with 1 px darkening rims and subtle dark symbols, sharpening the
 symbol ink on hover and deepening the fill when pressed, while unfocused
 windows mute the circles to neutral gray and restore their color on hover.
-Turning Colored Window Buttons off in Settings > Appearance > Windows switches
-to neutral circles (backed by physical crystal App Glass over the page or
-docked scrolled header when App Glass is enabled, or flat on a panel's top row,
-with a red highlight on Close when hovered).
+Turning Colored Window Buttons off in Settings > Appearance > Window Controls
+switches to neutral circles (backed by physical crystal App Glass over the page
+or docked scrolled header when App Glass is enabled, or flat on a panel's top
+row, with a red highlight on Close when hovered).
 A plain button on a capsule is a flat round icon, small; a suggested or
 destructive one keeps its fill. The toolbar can hold a view switcher in its
 middle, in the title's place.

@@ -26,9 +26,12 @@ use self::{
 
 use crate::{
     config,
-    rows::{describe_seconds, property_row},
-    window::{Message as Shown, Page, Preload, Ui},
+    rows::{describe_seconds, property_row, subpage_row},
+    window::{Message as Shown, Page, Preload, SubpageView, Ui},
 };
+
+const SUBPAGE_SCREEN_SLEEP: &str = "screen-sleep";
+const SUBPAGE_BUTTONS_LID: &str = "buttons-lid";
 
 #[cfg(test)]
 use meridian_services::upower::{PROFILES, PROFILES_PATH, SERVICE as UPOWER};
@@ -360,6 +363,10 @@ impl Page for Power {
     fn view(&self, _: &Ui) -> View<Shown> {
         self.view_for(meridian_device::current().handheld())
     }
+
+    fn subpage(&self, _: &Ui, id: &str) -> Option<SubpageView> {
+        self.subpage_for(meridian_device::current().handheld(), id)
+    }
 }
 
 impl Power {
@@ -393,12 +400,58 @@ impl Power {
             );
             groups.push(self.low_battery_section().fade_transition(Spring::QUICK));
         }
-        groups.push(Self::screen_section(handheld));
-        if !handheld {
-            groups.push(self.suspend_section());
-        }
-        groups.push(self.button_or_wake_section(handheld));
+        groups.push(Self::subpages_section(handheld));
         sections(groups).into()
+    }
+
+    fn subpage_for(&self, handheld: bool, id: &str) -> Option<SubpageView> {
+        match id {
+            SUBPAGE_SCREEN_SLEEP => {
+                let mut groups = vec![Self::screen_section(handheld)];
+                if !handheld {
+                    groups.push(self.suspend_section());
+                }
+                Some(SubpageView::new(tr!("screen-and-sleep"), sections(groups)))
+            }
+            SUBPAGE_BUTTONS_LID => Some(SubpageView::new(
+                tr!("power-buttons-and-lid"),
+                sections([self.button_or_wake_section(handheld)]),
+            )),
+            _ => None,
+        }
+    }
+
+    fn subpages_section(handheld: bool) -> View<Shown> {
+        let power = config::get::<groups::Power>();
+        let buttons_subtitle = if handheld {
+            if config::get::<groups::DeviceSettings>().double_tap_to_wake {
+                tr!("on")
+            } else {
+                tr!("off")
+            }
+        } else {
+            match power.power_button {
+                groups::PowerButton::PowerOff => tr!("power-off"),
+                groups::PowerButton::Suspend => tr!("suspend"),
+            }
+        };
+        section("")
+            .rows([
+                subpage_row(
+                    tr!("screen-and-sleep"),
+                    delay(power.blank_screen_delay),
+                    SUBPAGE_SCREEN_SLEEP,
+                    "screen-sleep-link",
+                ),
+                subpage_row(
+                    tr!("power-buttons-and-lid"),
+                    buttons_subtitle,
+                    SUBPAGE_BUTTONS_LID,
+                    "buttons-lid-link",
+                ),
+            ])
+            .key("power-subpages")
+            .into()
     }
     fn apply_graph_pointer(&mut self, pointer: Option<(f32, f32)>) -> bool {
         let was = graph::hovered_sample(&self.history, self.graph_placed, self.graph_pointer);

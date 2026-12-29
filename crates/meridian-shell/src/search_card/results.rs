@@ -104,11 +104,11 @@ impl Card {
             .partition(|hit| hit.title.to_lowercase() == text);
         hits.extend(exact_actions);
         if finds.settings_pages {
+            let availability = self.shell.availability.get();
+            let modem = self.shell.modem.get();
             hits.extend(
-                meridian_pages::PAGES
-                    .iter()
-                    .filter(|page| self.lists(page) && page.matches(&text))
-                    .take(MAX_PAGES)
+                matching_settings_pages(&text, availability, modem)
+                    .into_iter()
                     .map(|page| Hit {
                         title: tr!(page.title),
                         kind: tr_noop!("settings-2"),
@@ -229,13 +229,20 @@ impl Card {
             self.done();
         }
     }
+}
 
-    fn lists(&self, page: &Page) -> bool {
-        self.shell
-            .availability
-            .get()
-            .lists_page(page, self.shell.modem.get())
-    }
+pub(super) fn matching_settings_pages(
+    text: &str,
+    availability: meridian_pages::Availability,
+    modem: bool,
+) -> Vec<&'static Page> {
+    meridian_pages::PAGES
+        .iter()
+        .filter(|page| {
+            availability.lists_page(page, modem) && page.matches_with(text, availability, modem)
+        })
+        .take(MAX_PAGES)
+        .collect()
 }
 
 pub(super) fn themed(name: &str) -> Face {

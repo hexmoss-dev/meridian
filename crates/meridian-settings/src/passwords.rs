@@ -21,8 +21,8 @@ use meridian_services::secret::{
     self, COLLECTION, ITEM, SERVICE as SECRETS, SERVICE_IFACE as SERVICE, SERVICE_PATH,
 };
 use meridian_toolkit::{
-    Align, Sender, Spring, View, Widget, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
-    card_list, dialog, icon, label, list_row, section, sections, style::DIM,
+    Align, Sender, Spring, View, Widget, WidgetLayout, WidgetLook, WidgetMotion, card_list, label,
+    list_row, section, sections, style::DIM,
 };
 
 use serde::Serialize;
@@ -33,10 +33,9 @@ use crate::{
     bus::{Properties, get},
     privacy::Message,
     rows::row_button,
-    window::{Message as Shown, Ui},
+    window::Message as Shown,
 };
 
-const DIALOG_WIDTH: f32 = 460.0;
 const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
 const SESSION: &str = "/org/freedesktop/secrets/collection/session";
 const KEYRING_PATH: &str = "/org/hexmoss/meridian/Keyring";
@@ -365,57 +364,98 @@ impl Passwords {
     }
 }
 
-/// The single compact Keyrings section for Privacy & Security.
-pub fn group(read: &Read, loaded: bool) -> View<Shown> {
+/// Summary subtitle for the `Keyrings & Passwords` subpage row on Privacy & Security.
+pub fn keyrings_summary(read: &Read, loaded: bool) -> String {
     if !loaded {
-        return section(tr!("keyrings")).key("keyrings").into();
+        return String::new();
     }
-    let mut rows: Vec<View<Shown>> = read.keyrings.iter().map(keyring_row).collect();
-    if let Some(locked) = read.login_locked {
-        rows.push(saved_summary_row(locked, read.saved.as_deref()));
+    let Some(locked) = read.login_locked else {
+        return if read.keyrings.is_empty() {
+            tr!("no-login-keyring-yet")
+        } else {
+            String::new()
+        };
+    };
+    if locked {
+        return tr!("locked");
     }
-    if !read.keys.is_empty() {
-        rows.push(ssh_keys_summary_row(&read.keys));
+    format!(
+        "{} · {}",
+        tr!("unlocked"),
+        saved_summary_subtitle(false, read.saved.as_deref())
+    )
+}
+
+/// Summary subtitle for the `SSH Keys` subpage row on Privacy & Security.
+pub fn ssh_keys_summary(read: &Read, loaded: bool) -> String {
+    if !loaded {
+        return String::new();
     }
-    if rows.is_empty() {
-        return section(tr!("keyrings"))
+    if read.keys.is_empty() {
+        tr!("none")
+    } else {
+        ssh_keys_summary_subtitle(&read.keys)
+    }
+}
+
+/// Level-2 subpage listing keyrings and saved passwords in the login keyring.
+pub fn keyrings_subpage(read: &Read, loaded: bool) -> View<Shown> {
+    if !loaded {
+        return sections([section(tr!("keyrings")).key("keyrings")]).into();
+    }
+    let rows: Vec<View<Shown>> = read.keyrings.iter().map(keyring_row).collect();
+    let keyrings = if rows.is_empty() {
+        section(tr!("keyrings"))
             .description(tr!("no-login-keyring-yet"))
             .key("keyrings")
-            .into();
-    }
-    section(tr!("keyrings"))
-        .contents(Some(card_list(rows).fade_transition(Spring::QUICK)))
-        .key("keyrings")
-        .into()
-}
-
-/// Scrollable dialog listing saved passwords in the login keyring.
-pub fn saved_dialog(ui: &Ui, read: &Read) -> View<Shown> {
-    let content = match (read.login_locked, read.saved.as_deref()) {
-        (Some(false), Some([])) => section("").description(tr!("none-saved")),
-        (Some(false), Some(saved)) => {
-            let rows: Vec<View<Shown>> = saved.iter().map(saved_row).collect();
-            section("").contents(Some(card_list(rows)))
-        }
-        _ => section("").description(tr!("locked")),
+            .into()
+    } else {
+        section(tr!("keyrings"))
+            .contents(Some(card_list(rows).fade_transition(Spring::QUICK)))
+            .key("keyrings")
+            .into()
     };
-    let body = sections([content])
-        .scrolled()
-        .max_content_size(ui.dialog_room());
-    dialog(tr!("saved-passwords"), Shown::Privacy(Message::Close), body)
-        .width(DIALOG_WIDTH)
-        .into()
+    let mut groups: Vec<View<Shown>> = vec![keyrings];
+    if let Some(locked) = read.login_locked {
+        let saved = match (locked, read.saved.as_deref()) {
+            (false, Some([])) => section(tr!("saved-passwords"))
+                .description(tr!("none-saved"))
+                .key("saved")
+                .into(),
+            (false, Some(items)) => {
+                let rows: Vec<View<Shown>> = items.iter().map(saved_row).collect();
+                section(tr!("saved-passwords"))
+                    .contents(Some(card_list(rows).fade_transition(Spring::QUICK)))
+                    .key("saved")
+                    .into()
+            }
+            _ => section(tr!("saved-passwords"))
+                .description(tr!("locked"))
+                .key("saved")
+                .into(),
+        };
+        groups.push(saved);
+    }
+    sections(groups).into()
 }
 
-/// Scrollable dialog listing SSH keys from `~/.ssh`.
-pub fn ssh_keys_dialog(ui: &Ui, read: &Read) -> View<Shown> {
-    let rows: Vec<View<Shown>> = read.keys.iter().map(ssh_key_row).collect();
-    let body = sections([section("").contents((!rows.is_empty()).then(|| card_list(rows)))])
-        .scrolled()
-        .max_content_size(ui.dialog_room());
-    dialog(tr!("ssh-keys"), Shown::Privacy(Message::Close), body)
-        .width(DIALOG_WIDTH)
-        .into()
+/// Level-2 subpage listing SSH keys from `~/.ssh`.
+pub fn ssh_keys_subpage(read: &Read, loaded: bool) -> View<Shown> {
+    let group: View<Shown> = if !loaded {
+        section(tr!("ssh-keys")).key("keys").into()
+    } else if read.keys.is_empty() {
+        section(tr!("ssh-keys"))
+            .description(tr!("no-ssh-keys"))
+            .key("keys")
+            .into()
+    } else {
+        let rows: Vec<View<Shown>> = read.keys.iter().map(ssh_key_row).collect();
+        section(tr!("ssh-keys"))
+            .contents(Some(card_list(rows).fade_transition(Spring::QUICK)))
+            .key("keys")
+            .into()
+    };
+    sections([group]).into()
 }
 
 fn keyring_row(keyring: &Keyring) -> View<Shown> {
@@ -455,23 +495,6 @@ fn saved_summary_subtitle(locked: bool, saved: Option<&[Saved]>) -> String {
     }
 }
 
-fn saved_summary_row(locked: bool, saved: Option<&[Saved]>) -> View<Shown> {
-    let openable = !locked && saved.is_some();
-    let row = list_row(tr!("saved-passwords"))
-        .subtitle(saved_summary_subtitle(locked, saved))
-        .suffix(
-            icon("go-next-symbolic", 16.0)
-                .opacity(DIM)
-                .align(Align::Center, Align::Center),
-        )
-        .key("saved");
-    if openable {
-        row.on_press(Shown::Privacy(Message::OpenSaved)).into()
-    } else {
-        row.enabled(false).into()
-    }
-}
-
 fn ssh_keys_summary_subtitle(keys: &[SshKey]) -> String {
     let total = tr!("ssh-keys-count", count = keys.len());
     let unlocked = keys.iter().filter(|key| key.loaded).count();
@@ -483,19 +506,6 @@ fn ssh_keys_summary_subtitle(keys: &[SshKey]) -> String {
     } else {
         total
     }
-}
-
-fn ssh_keys_summary_row(keys: &[SshKey]) -> View<Shown> {
-    list_row(tr!("ssh-keys"))
-        .subtitle(ssh_keys_summary_subtitle(keys))
-        .suffix(
-            icon("go-next-symbolic", 16.0)
-                .opacity(DIM)
-                .align(Align::Center, Align::Center),
-        )
-        .on_press(Shown::Privacy(Message::OpenSshKeys))
-        .key("keys")
-        .into()
 }
 
 fn ssh_key_row(key: &SshKey) -> View<Shown> {

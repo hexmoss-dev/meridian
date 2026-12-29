@@ -201,10 +201,27 @@ impl Availability {
         self.supports(page.needs(), has_modem)
     }
 
-    /// Whether the page named `name` should be listed in sidebars and search
-    /// indexes.
+    /// Whether subpage `subpage_id` on `page` should be listed in navigation
+    /// and search indexes.
+    pub fn lists_subpage(&self, page: &Page, subpage_id: &str, has_modem: bool) -> bool {
+        self.lists_page(page, has_modem) && self.supports(page.subpage_needs(subpage_id), has_modem)
+    }
+
+    /// Whether a resolved navigation `target` is available on this machine.
+    pub fn lists_target(&self, target: crate::Target, has_modem: bool) -> bool {
+        let Some(found) = page(target.page) else {
+            return true;
+        };
+        match target.subpage {
+            Some(sub_id) => self.lists_subpage(found, sub_id, has_modem),
+            None => self.lists_page(found, has_modem),
+        }
+    }
+
+    /// Whether the page, subpage path, or legacy alias named `name` should be
+    /// listed in sidebars and search indexes.
     pub fn lists_name(&self, name: &str, has_modem: bool) -> bool {
-        page(name).is_none_or(|found| self.lists_page(found, has_modem))
+        crate::resolve(name).is_none_or(|target| self.lists_target(target, has_modem))
     }
 }
 

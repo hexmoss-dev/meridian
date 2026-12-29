@@ -3,6 +3,7 @@ use super::*;
 fn on_panel() -> Settings {
     let settings = Settings::standard().tall(860);
     settings.open(Page::Panel);
+    settings.click_on(Role::Button, "Clock");
     settings
 }
 

@@ -149,9 +149,18 @@ impl Settings {
         self
     }
 
+    fn at_path(self, path: &str) -> Self {
+        self.open_path(path);
+        self
+    }
+
     fn open(&self, page: Page) {
+        self.open_path(page.name());
+    }
+
+    fn open_path(&self, path: &str) {
         let mut command = self.session.command(SETTINGS);
-        command.arg(page.name());
+        command.arg(path);
         assert!(command.status().expect("meridian-settings runs").success());
         self.session.compositor().settle();
     }
@@ -458,6 +467,18 @@ fn a_row_searched_for_opens_its_page_scrolled_to_it() {
     );
     settings.click(switch.middle().0, switch.middle().1);
     wait_until("the night light", || displays(&settings).night_light);
+}
+
+#[test]
+fn a_subpage_row_searched_for_opens_its_subpage_and_back_returns_to_landing() {
+    let settings = Settings::standard().at(Page::Sound);
+    let compositor = settings.session.compositor();
+    compositor.type_text("minimize effect");
+    compositor.settle();
+    settings.click_on(Role::PageTab, "Minimize Effect");
+    settings.view(&[], Role::ToggleButton, "Animations");
+    settings.click_on(Role::Button, "Back");
+    settings.view(&[], Role::Button, "Animations");
 }
 
 fn searching(settings: &Settings) -> bool {

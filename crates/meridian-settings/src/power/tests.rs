@@ -419,39 +419,55 @@ struct DevicePowerHarness {
     page: Power,
     ui: Ui,
     handheld: bool,
+    subpage: Option<String>,
 }
 
 impl App for DevicePowerHarness {
     type Message = Shown;
 
     fn update(&mut self, message: Self::Message) {
-        self.page.update(&self.ui, &message);
+        match message {
+            Shown::PushSubpage(id) => self.subpage = Some(id),
+            Shown::PopSubpage => self.subpage = None,
+            other => self.page.update(&self.ui, &other),
+        }
     }
 
     fn body(&self, _cx: &Context) -> Body<Self::Message> {
-        Body::page(ToolkitPage::new(self.page.view_for(self.handheld)))
+        let content = match self.subpage.as_deref() {
+            Some(id) => self
+                .page
+                .subpage_for(self.handheld, id)
+                .map_or_else(|| self.page.view_for(self.handheld), |sub| sub.content),
+            None => self.page.view_for(self.handheld),
+        };
+        Body::page(ToolkitPage::new(content))
     }
 }
 
 #[test]
 fn automatic_suspend_section_is_hidden_on_handhelds_and_shown_on_desktop() {
-    let desktop = AppDriver::new(|sender| DevicePowerHarness {
+    let mut desktop = AppDriver::new(|sender| DevicePowerHarness {
         page: Power::new(&sender, None),
         ui: Ui::default(),
         handheld: false,
+        subpage: Some(SUBPAGE_SCREEN_SLEEP.to_owned()),
     });
     assert!(desktop.shows(&tr!("automatic-suspend")));
     assert!(desktop.shows(&tr!("plugged-in")));
+    desktop.send(Shown::PushSubpage(SUBPAGE_BUTTONS_LID.to_owned()));
     assert!(desktop.shows(&tr!("power-button")));
     assert!(!desktop.shows(&tr!("double-tap-to-wake")));
 
-    let handheld = AppDriver::new(|sender| DevicePowerHarness {
+    let mut handheld = AppDriver::new(|sender| DevicePowerHarness {
         page: Power::new(&sender, None),
         ui: Ui::default(),
         handheld: true,
+        subpage: Some(SUBPAGE_SCREEN_SLEEP.to_owned()),
     });
     assert!(!handheld.shows(&tr!("automatic-suspend")));
     assert!(!handheld.shows(&tr!("plugged-in")));
+    handheld.send(Shown::PushSubpage(SUBPAGE_BUTTONS_LID.to_owned()));
     assert!(!handheld.shows(&tr!("power-button")));
     assert!(handheld.shows(&tr!("double-tap-to-wake")));
 }
@@ -467,6 +483,7 @@ fn lid_and_cover_rows_follow_device_kind_and_switch_presence() {
         page: Power::new(&sender, None),
         ui: Ui::default(),
         handheld: false,
+        subpage: Some(SUBPAGE_BUTTONS_LID.to_owned()),
     });
     assert!(laptop.shows(&power_button));
     assert!(!laptop.shows(&lid_label));
@@ -480,6 +497,7 @@ fn lid_and_cover_rows_follow_device_kind_and_switch_presence() {
         page: Power::new(&sender, None),
         ui: Ui::default(),
         handheld: true,
+        subpage: Some(SUBPAGE_BUTTONS_LID.to_owned()),
     });
     assert!(tablet.shows(&double_tap));
     assert!(!tablet.shows(&lid_label));
@@ -741,7 +759,8 @@ fn power_omits_daemon_backed_controls_when_ppd_and_upower_are_absent() {
     assert!(!app.shows("Power Mode"));
     assert!(!app.shows("Battery"));
     assert!(!app.shows("Power Saver When Low"));
-    assert!(app.shows("Blank Screen Delay"));
+    assert!(app.shows("Screen & Sleep"));
+    assert!(app.shows("Power Buttons & Lid"));
 
     // Battery without power-profiles-daemon shows low-battery thresholds without power saver.
     app.send(Shown::Power(Message::Battery(Some(Charge {
@@ -780,6 +799,7 @@ fn atomic_snapshot_populates_power_mode_battery_health_history_and_lid_together(
         page: Power::new(&sender, None),
         ui: Ui::default(),
         handheld: false,
+        subpage: None,
     });
     assert!(app.with(|harness| !harness.page.loaded));
 
@@ -815,6 +835,7 @@ fn atomic_snapshot_populates_power_mode_battery_health_history_and_lid_together(
     assert!(app.shows("Battery History"));
     assert!(app.shows("+15.0 W"));
     assert!(app.shows("Limit Charging"));
+    app.send(Shown::PushSubpage(SUBPAGE_BUTTONS_LID.to_owned()));
     assert!(app.shows(&tr!("lid-close")));
 }
 

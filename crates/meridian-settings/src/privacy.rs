@@ -21,9 +21,14 @@ use crate::{
     app_catalog::{self, AppCatalog},
     bus, config,
     passwords::{self, Passwords, Read, SECRETS_SERVICE},
-    rows::{app_name_and_icon, describe_seconds, group, row_button},
-    window::{Message as Shown, Page, Preload, Ui},
+    rows::{app_name_and_icon, describe_seconds, group, row_button, subpage_row},
+    window::{Message as Shown, Page, Preload, SubpageView, Ui},
 };
+
+const SUBPAGE_SCREEN_LOCK: &str = "screen-lock";
+const SUBPAGE_REMEMBERED: &str = "remembered-sharing";
+const SUBPAGE_KEYRINGS: &str = "keyrings";
+const SUBPAGE_SSH_KEYS: &str = "ssh-keys";
 
 pub(crate) const STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
 const STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
@@ -69,8 +74,6 @@ pub enum Message {
     Lock(String, bool),
     ChangePassword(String),
     LockKey(String),
-    OpenSaved,
-    OpenSshKeys,
     AskDelete {
         path: String,
         label: String,
@@ -79,12 +82,6 @@ pub enum Message {
     Delete(String),
     Failed(String),
     Close,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Manage {
-    SavedPasswords,
-    SshKeys,
 }
 
 enum Asking {
@@ -103,7 +100,6 @@ struct Privacy {
     passwords: Option<Rc<Passwords>>,
     keyrings: Rc<Read>,
     keyrings_loaded: bool,
-    manage: Option<Manage>,
     asking: Option<Asking>,
 }
 
@@ -242,7 +238,6 @@ pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
         passwords: None,
         keyrings: Rc::default(),
         keyrings_loaded: false,
-        manage: None,
         asking: None,
     };
     if let Some(initial) = preload.privacy() {
@@ -312,7 +307,7 @@ impl Privacy {
         self.passwords.clone_from(&initial.passwords);
         self.keyrings = Rc::clone(&initial.keyrings);
         self.keyrings_loaded = initial.keyrings_loaded;
-        self.reconcile_manage();
+        self.reconcile_asking();
         if !self.remembered_loaded {
             if let Some(store) = &self.store {
                 store.show();
@@ -329,35 +324,16 @@ impl Privacy {
         }
     }
 
-    fn reconcile_manage(&mut self) {
-        match self.manage {
-            Some(Manage::SavedPasswords)
-                if self.keyrings.login_locked != Some(false) || self.keyrings.saved.is_none() =>
-            {
-                self.manage = None;
-                if matches!(self.asking, Some(Asking::Delete { .. })) {
-                    self.asking = None;
-                }
-            }
-            Some(Manage::SshKeys) if self.keyrings.keys.is_empty() => {
-                self.manage = None;
-            }
-            _ => {}
+    fn reconcile_asking(&mut self) {
+        if (self.keyrings.login_locked != Some(false) || self.keyrings.saved.is_none())
+            && matches!(self.asking, Some(Asking::Delete { .. }))
+        {
+            self.asking = None;
         }
     }
 
     fn update_keyring_dialog(&mut self, message: &Message) {
         match message {
-            Message::OpenSaved => {
-                if self.keyrings.login_locked == Some(false) && self.keyrings.saved.is_some() {
-                    self.manage = Some(Manage::SavedPasswords);
-                }
-            }
-            Message::OpenSshKeys => {
-                if !self.keyrings.keys.is_empty() {
-                    self.manage = Some(Manage::SshKeys);
-                }
-            }
             Message::AskDelete {
                 path,
                 label,
@@ -376,67 +352,35 @@ impl Privacy {
                 }
             }
             Message::Failed(text) => self.asking = Some(Asking::Failed(text.clone())),
-            Message::Close => {
-                if self.asking.is_some() {
-                    self.asking = None;
-                } else {
-                    self.manage = None;
-                }
-            }
+            Message::Close => self.asking = None,
             _ => {}
         }
     }
-}
 
-impl Page for Privacy {
-    fn update(&mut self, _: &Ui, message: &Shown) {
-        let message = match message {
-            Shown::Privacy(message) => message,
-            Shown::Escape if self.asking.is_some() || self.manage.is_some() => &Message::Close,
-            _ => return,
-        };
-        match message {
-            Message::Loaded(initial) => self.apply_initial(initial),
-            Message::Remembered(granted) => {
-                self.remembered = Rc::clone(granted);
-                self.remembered_loaded = true;
-            }
-            Message::Forget(granted) => {
-                if let Some(store) = &self.store {
-                    store.forget(granted);
-                }
-            }
-            Message::Keyrings(read) => {
-                self.keyrings = Rc::clone(read);
-                self.keyrings_loaded = true;
-                self.reconcile_manage();
-            }
-            Message::Lock(keyring, locked) => {
-                if let Some(passwords) = &self.passwords {
-                    passwords.lock(keyring, *locked);
-                }
-            }
-            Message::ChangePassword(keyring) => {
-                if let Some(passwords) = &self.passwords {
-                    passwords.change(keyring);
-                }
-            }
-            Message::LockKey(key) => {
-                if let Some(passwords) = &self.passwords {
-                    passwords.lock_key(key);
-                }
-            }
-            Message::OpenSaved
-            | Message::OpenSshKeys
-            | Message::AskDelete { .. }
-            | Message::Delete(_)
-            | Message::Failed(_)
-            | Message::Close => self.update_keyring_dialog(message),
+    fn screen_lock_subtitle() -> String {
+        let kept = config::get::<Kept>();
+        if kept.automatic_screen_lock {
+            lock_delay(kept.lock_delay)
+        } else {
+            tr!("off")
         }
     }
 
-    fn view(&self, _: &Ui) -> View<Shown> {
-        let mut groups = Vec::new();
+    fn remembered_subtitle(&self) -> String {
+        if !self.remembered_loaded {
+            return String::new();
+        }
+        if self.remembered.is_empty() {
+            tr!("none")
+        } else {
+            tr!(
+                "remembered-permissions-count",
+                count = self.remembered.len()
+            )
+        }
+    }
+
+    fn screen_lock_group() -> View<Shown> {
         let mut lock = Vec::new();
         lock.push(config::switch::<Kept>(
             |kept| &mut kept.automatic_screen_lock,
@@ -464,20 +408,10 @@ impl Page for Privacy {
             tr!("lock-when-switching-away"),
             tr!("lock-as-the-login-screen-or"),
         ));
-        groups.push(group(tr!("screen-lock"), "", lock).key("lock"));
-        groups.push(
-            group(
-                tr!("clipboard"),
-                "",
-                [config::switch::<Kept>(
-                    |kept| &mut kept.clipboard_history,
-                    "clipboard-history",
-                    tr!("clipboard-history"),
-                    tr!("keep-the-text-copied-since-login"),
-                )],
-            )
-            .key("clipboard"),
-        );
+        group(tr!("screen-lock"), "", lock).key("lock")
+    }
+
+    fn remembered_group(&self) -> View<Shown> {
         let remembered: Vec<View<Shown>> = self
             .remembered
             .iter()
@@ -505,29 +439,137 @@ impl Page for Privacy {
         } else {
             tr!("what-apps-were-allowed-or-kept")
         };
-        groups.push(
-            section(tr!("remembered-sharing"))
-                .description(description)
-                .contents(
-                    (!remembered.is_empty())
-                        .then(|| card_list(remembered).fade_transition(Spring::QUICK)),
-                )
-                .key("remembered")
-                .into(),
-        );
-        groups.push(passwords::group(&self.keyrings, self.keyrings_loaded));
-        sections(groups).into()
+        section(tr!("remembered-sharing"))
+            .description(description)
+            .contents(
+                (!remembered.is_empty())
+                    .then(|| card_list(remembered).fade_transition(Spring::QUICK)),
+            )
+            .key("remembered")
+            .into()
+    }
+}
+
+impl Page for Privacy {
+    fn update(&mut self, _: &Ui, message: &Shown) {
+        let message = match message {
+            Shown::Privacy(message) => message,
+            Shown::Escape if self.asking.is_some() => &Message::Close,
+            _ => return,
+        };
+        match message {
+            Message::Loaded(initial) => self.apply_initial(initial),
+            Message::Remembered(granted) => {
+                self.remembered = Rc::clone(granted);
+                self.remembered_loaded = true;
+            }
+            Message::Forget(granted) => {
+                if let Some(store) = &self.store {
+                    store.forget(granted);
+                }
+            }
+            Message::Keyrings(read) => {
+                self.keyrings = Rc::clone(read);
+                self.keyrings_loaded = true;
+                self.reconcile_asking();
+            }
+            Message::Lock(keyring, locked) => {
+                if let Some(passwords) = &self.passwords {
+                    passwords.lock(keyring, *locked);
+                }
+            }
+            Message::ChangePassword(keyring) => {
+                if let Some(passwords) = &self.passwords {
+                    passwords.change(keyring);
+                }
+            }
+            Message::LockKey(key) => {
+                if let Some(passwords) = &self.passwords {
+                    passwords.lock_key(key);
+                }
+            }
+            Message::AskDelete { .. }
+            | Message::Delete(_)
+            | Message::Failed(_)
+            | Message::Close => self.update_keyring_dialog(message),
+        }
     }
 
-    fn dialog(&self, ui: &Ui) -> Option<View<Shown>> {
+    fn view(&self, _: &Ui) -> View<Shown> {
+        let clipboard = group(
+            tr!("clipboard"),
+            "",
+            [config::switch::<Kept>(
+                |kept| &mut kept.clipboard_history,
+                "clipboard-history",
+                tr!("clipboard-history"),
+                tr!("keep-the-text-copied-since-login"),
+            )],
+        )
+        .key("clipboard");
+        let subpages = section("")
+            .rows([
+                subpage_row(
+                    tr!("screen-lock"),
+                    Self::screen_lock_subtitle(),
+                    SUBPAGE_SCREEN_LOCK,
+                    "lock-link",
+                ),
+                subpage_row(
+                    tr!("remembered-sharing"),
+                    self.remembered_subtitle(),
+                    SUBPAGE_REMEMBERED,
+                    "remembered-link",
+                ),
+                subpage_row(
+                    tr!("keyrings-and-passwords"),
+                    passwords::keyrings_summary(&self.keyrings, self.keyrings_loaded),
+                    SUBPAGE_KEYRINGS,
+                    "keyrings-link",
+                ),
+                subpage_row(
+                    tr!("ssh-keys"),
+                    passwords::ssh_keys_summary(&self.keyrings, self.keyrings_loaded),
+                    SUBPAGE_SSH_KEYS,
+                    "ssh-keys-link",
+                ),
+            ])
+            .key("privacy-subpages")
+            .into();
+        sections([clipboard, subpages]).into()
+    }
+
+    fn subpage(&self, _: &Ui, id: &str) -> Option<SubpageView> {
+        match id {
+            SUBPAGE_SCREEN_LOCK => Some(SubpageView::new(
+                tr!("screen-lock"),
+                sections([Self::screen_lock_group()]),
+            )),
+            SUBPAGE_REMEMBERED => Some(SubpageView::new(
+                tr!("remembered-sharing"),
+                sections([self.remembered_group()]),
+            )),
+            SUBPAGE_KEYRINGS => Some(SubpageView::new(
+                tr!("keyrings-and-passwords"),
+                passwords::keyrings_subpage(&self.keyrings, self.keyrings_loaded),
+            )),
+            SUBPAGE_SSH_KEYS => Some(SubpageView::new(
+                tr!("ssh-keys"),
+                passwords::ssh_keys_subpage(&self.keyrings, self.keyrings_loaded),
+            )),
+            _ => None,
+        }
+    }
+
+    fn dialog(&self, _: &Ui) -> Option<View<Shown>> {
         let close = || (tr!("cancel"), Answer::Plain, Shown::Privacy(Message::Close));
-        if let Some(asking) = self.asking.as_ref() {
-            return Some(match asking {
-                Asking::Delete {
-                    path,
-                    label,
-                    warning,
-                } => alert(tr!("delete-label", label = label))
+        match self.asking.as_ref()? {
+            Asking::Delete {
+                path,
+                label,
+                warning,
+            } => Some(
+                alert(tr!("delete-label", label = label))
                     .body(warning.clone())
                     .answers([close()])
                     .answer(
@@ -536,15 +578,13 @@ impl Page for Privacy {
                         Shown::Privacy(Message::Delete(path.clone())),
                     )
                     .into(),
-                Asking::Failed(text) => alert(tr!("the-keyring-did-not-do-it"))
+            ),
+            Asking::Failed(text) => Some(
+                alert(tr!("the-keyring-did-not-do-it"))
                     .body(text.clone())
                     .answer(tr!("close"), Answer::Plain, Shown::Privacy(Message::Close))
                     .into(),
-            });
-        }
-        match self.manage? {
-            Manage::SavedPasswords => Some(passwords::saved_dialog(ui, &self.keyrings)),
-            Manage::SshKeys => Some(passwords::ssh_keys_dialog(ui, &self.keyrings)),
+            ),
         }
     }
 }

@@ -1704,3 +1704,24 @@ could-not-join-wifi = Could not join Wi-Fi network.
 could-not-connect-bluetooth = Could not connect to the Bluetooth device.
 could-not-disconnect-bluetooth = Could not disconnect the Bluetooth device.
 could-not-pair-bluetooth = Could not pair with the Bluetooth device.
+window-controls = Window Controls
+keyrings-and-passwords = Keyrings & Passwords
+no-ssh-keys = No SSH keys
+remembered-permissions-count =
+    { $count ->
+        [one] { $count } permission
+       *[other] { $count } permissions
+    }
+screen-and-sleep = Screen & Sleep
+power-buttons-and-lid = Power Buttons & Lid
+applets-count =
+    { $count ->
+        [one] { $count } applet
+       *[other] { $count } applets
+    }
+clock-time-only = Time only
+folders-count =
+    { $count ->
+        [one] { $count } folder
+       *[other] { $count } folders
+    }

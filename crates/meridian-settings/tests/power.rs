@@ -18,6 +18,7 @@ fn settings() -> Settings {
 #[test]
 fn a_delay_not_offered_is_kept_and_listed() {
     let settings = settings();
+    settings.click_on(Role::Button, "Screen & Sleep");
     assert_eq!(power(&settings).blank_screen_delay, 420);
     // Seven minutes is an item of its own after Never.
     settings.choose("Blank Screen Delay", &["End", "Up"]);
@@ -29,6 +30,7 @@ fn a_delay_not_offered_is_kept_and_listed() {
 #[test]
 fn suspending_while_plugged_in() {
     let settings = settings();
+    settings.click_on(Role::Button, "Screen & Sleep");
     assert_eq!(power(&settings).idle_suspend_plugged_in, 0);
     settings.choose("Plugged In", &["Home", "Down"]);
     wait_until("ten minutes", || {
@@ -226,6 +228,7 @@ fn the_battery_s_low_and_critical_levels() {
 fn suspending_on_battery() {
     let mut services = Vec::new();
     let settings = with_services(&mut services);
+    settings.click_on(Role::Button, "Screen & Sleep");
     assert_eq!(power(&settings).idle_suspend_on_battery, 900);
     settings.choose("On Battery", &["Home"]);
     wait_until("five minutes", || {
@@ -236,6 +239,7 @@ fn suspending_on_battery() {
 #[test]
 fn the_power_button_suspends_or_powers_off() {
     let settings = settings();
+    settings.click_on(Role::Button, "Power Buttons & Lid");
     assert_eq!(power(&settings).power_button, groups::PowerButton::Suspend);
     settings.choose("Power Button", &["Home"]);
     wait_until("Power Off", || {

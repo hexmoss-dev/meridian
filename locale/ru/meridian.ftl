@@ -1756,3 +1756,30 @@ could-not-join-wifi = Не удалось подключиться к сети W
 could-not-connect-bluetooth = Не удалось подключиться к устройству Bluetooth.
 could-not-disconnect-bluetooth = Не удалось отключить устройство Bluetooth.
 could-not-pair-bluetooth = Не удалось выполнить сопряжение с устройством Bluetooth.
+window-controls = Кнопки окон
+keyrings-and-passwords = Хранилища ключей и пароли
+no-ssh-keys = Нет ключей SSH
+remembered-permissions-count =
+    { $count ->
+        [one] { $count } разрешение
+        [few] { $count } разрешения
+        [many] { $count } разрешений
+       *[other] { $count } разрешений
+    }
+screen-and-sleep = Экран и сон
+power-buttons-and-lid = Кнопка питания и крышка
+applets-count =
+    { $count ->
+        [one] { $count } апплет
+        [few] { $count } апплета
+        [many] { $count } апплетов
+       *[other] { $count } апплетов
+    }
+clock-time-only = Только время
+folders-count =
+    { $count ->
+        [one] { $count } папка
+        [few] { $count } папки
+        [many] { $count } папок
+       *[other] { $count } папок
+    }
