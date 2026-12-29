@@ -154,13 +154,13 @@ they are colored. By default titlebars show Minimize, Maximize, and Close on
 the right (`appmenu:minimize,maximize,close`); hover snap layouts open from the
 maximize button, and drag edge tiling and Super+Arrows work out of the box.
 
-**Colored Window Buttons** (off by default, opt-in) leaves window buttons as
-neutral circles (with App Glass when floating over a page with App Glass on,
-and a red highlight on Close when hovered). Turning Colored Window Buttons on
-gives close, minimize, and maximize buttons red, yellow, and green fills with
-subtle 1 px darkening rims and dark symbols on active windows; unfocused
-windows mute the buttons to neutral gray and restore their colors when hovered.
-Dialog, info-sidebar, and tab close buttons stay neutral in both modes.
+**Colored Window Buttons** (on by default) gives close, minimize, and maximize
+buttons red, yellow, and green fills with subtle 1 px darkening rims and dark
+symbols on active windows; unfocused windows mute the buttons to neutral gray
+and restore their colors when hovered. Turning Colored Window Buttons off leaves
+window buttons as neutral circles (with App Glass when floating over a page with
+App Glass on, and a red highlight on Close when hovered). Dialog, info-sidebar,
+and tab close buttons stay neutral in both modes.
 
 ## Themes
 

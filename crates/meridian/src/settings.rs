@@ -324,7 +324,7 @@ impl Default for Look {
             dark: false,
             shell_dark: false,
             buttons: ButtonLayout::default(),
-            colored_window_buttons: false,
+            colored_window_buttons: true,
             title_font: Font::HEADING,
             monospace_font: String::new(),
             icon_theme: "Adwaita".to_owned(),

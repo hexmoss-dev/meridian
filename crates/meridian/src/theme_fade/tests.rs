@@ -83,7 +83,7 @@ fn only_what_apps_draw_differently_fades() {
     assert!(restyled(
         &look,
         &Look {
-            colored_window_buttons: true,
+            colored_window_buttons: false,
             ..look.clone()
         }
     ));

@@ -634,18 +634,18 @@ fn meridian_session_uses_appearance_defaults() {
         .choices_with(&store);
     assert!((chosen.corner_scale - 1.5).abs() < f32::EPSILON);
     assert!(!chosen.simple_corners);
-    assert!(!chosen.colored_window_buttons);
+    assert!(chosen.colored_window_buttons);
 
-    let colored_buttons: HashMap<String, OwnedVariant> = HashMap::from([(
+    let neutral_buttons: HashMap<String, OwnedVariant> = HashMap::from([(
         "colored-window-buttons".to_owned(),
-        OwnedVariant::try_from(Variant::from(true)).expect("zvariant"),
+        OwnedVariant::try_from(Variant::from(false)).expect("zvariant"),
     )]);
-    let chosen_colored = Portal::of(HashMap::from([(
+    let chosen_neutral = Portal::of(HashMap::from([(
         MERIDIAN_APPEARANCE.to_owned(),
-        colored_buttons,
+        neutral_buttons,
     )]))
     .choices_with(&store);
-    assert!(chosen_colored.colored_window_buttons);
+    assert!(!chosen_neutral.colored_window_buttons);
 }
 
 #[test]
