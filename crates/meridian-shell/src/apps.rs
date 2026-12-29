@@ -897,6 +897,30 @@ pub fn open_uri(uri: &str) {
     );
 }
 
+/// Reveals `uri` in its containing folder through `org.freedesktop.FileManager1`.
+pub fn show_in_files(uri: String) {
+    const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
+    const FILE_MANAGER_PATH: &str = "/org/freedesktop/FileManager1";
+    meridian_loop::spawn(async move {
+        let shown = async {
+            meridian_loop::bus::session()
+                .await?
+                .call_method(
+                    Some(FILE_MANAGER),
+                    FILE_MANAGER_PATH,
+                    Some(FILE_MANAGER),
+                    "ShowItems",
+                    &(vec![uri.as_str()], ""),
+                )
+                .await
+        }
+        .await;
+        if let Err(error) = shown {
+            tracing::warn!("{uri} was not shown in its folder: {error}");
+        }
+    });
+}
+
 /// Runs the action of `app`'s desktop entry named `action`.
 pub fn run_action(app: &DesktopEntry, action: &str) {
     let offered = app

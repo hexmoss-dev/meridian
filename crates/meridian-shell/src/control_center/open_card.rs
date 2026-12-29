@@ -1,7 +1,7 @@
 //! Where the Control Center's card is while it is open, on its display, for
 //! the dock to give way to it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::wayland::Rect;
 
@@ -9,6 +9,7 @@ use crate::wayland::Rect;
 pub struct OpenCard {
     place: RefCell<Option<(String, Rect)>>,
     center_output: RefCell<Option<String>>,
+    bar_menu_open: Cell<bool>,
     followers: RefCell<Vec<Box<dyn Fn()>>>,
 }
 
@@ -36,6 +37,19 @@ impl OpenCard {
         }
         self.center_output.replace(output);
         self.notify();
+    }
+
+    /// Marks whether any top-bar popover or menu is open so top-edge hover
+    /// triggers stay suppressed until it closes.
+    pub fn set_bar_menu_open(&self, open: bool) {
+        if self.bar_menu_open.replace(open) != open {
+            self.notify();
+        }
+    }
+
+    /// Whether any top-bar popover or menu is currently open.
+    pub fn bar_menu_open(&self) -> bool {
+        self.bar_menu_open.get()
     }
 
     /// Whether Control Center currently owns the panel popup on `output`.

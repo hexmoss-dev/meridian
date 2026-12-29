@@ -244,6 +244,7 @@ struct State {
     next_id: u32,
     activations: u64,
     copied: Option<ExtDataControlOfferV1>,
+    copied_taken: bool,
     popup: Option<Rect>,
     changes: Changes,
 }
@@ -335,6 +336,7 @@ impl Wayland {
             next_id: 1,
             activations: 0,
             copied: None,
+            copied_taken: false,
             popup: None,
             changes: Changes::default(),
         };
@@ -752,9 +754,14 @@ fn dispatch_as_events_come(wayland: &Rc<Wayland>) {
 
 impl Drop for Wayland {
     fn drop(&mut self) {
-        for (_, (_, reg)) in self.state.borrow_mut().app_menu_outputs.drain() {
+        let mut state = self.state.borrow_mut();
+        for (_, (_, reg)) in state.app_menu_outputs.drain() {
             reg.destroy();
         }
+        if let Some(offer) = state.copied.take() {
+            offer.destroy();
+        }
+        drop(state);
         let mut awake = self.awake.borrow_mut();
         if let Some(inhibitor) = awake.global_inhibitor.take() {
             inhibitor.destroy();

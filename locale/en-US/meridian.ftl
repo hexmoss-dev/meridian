@@ -1788,3 +1788,62 @@ connectivity-shelf-dwell-subtitle = Milliseconds before the shelf reveals on top
 connectivity-allow-streaming = Allow Streaming to This Computer
 connectivity-allow-streaming-subtitle = Still asks for your account password at each connection
 connectivity-forget-device = Forget Device
+connectivity-shelf-title = Connectivity
+connectivity-shelf-open = Open Connectivity Shelf
+connectivity-shelf-settings = Connectivity Settings…
+connectivity-shelf-accept = Accept
+connectivity-shelf-clear-finished = Clear Finished
+connectivity-shelf-drop-hint = Drop files, folders, or links here to share
+connectivity-shelf-drop-to = Drop → { $device }
+connectivity-shelf-send-files = Send Files…
+connectivity-shelf-send-files-title = Send Files to { $device }
+connectivity-shelf-send = Send
+connectivity-shelf-send-clipboard = Send Clipboard
+connectivity-shelf-send-to-device = Send to Device
+connectivity-shelf-show-in-folder = Show in Folder
+connectivity-shelf-copy-path = Copy Path
+connectivity-shelf-copy-link = Copy Link
+connectivity-shelf-cancel-transfer = Cancel Transfer
+connectivity-shelf-remove = Remove from Shelf
+connectivity-shelf-pairing-request = { $device } wants to pair
+connectivity-shelf-pairing-code = Enter { $code } on { $device } to finish pairing
+connectivity-shelf-peers-online =
+    { $count ->
+        [one] { $count } online
+       *[other] { $count } online
+    }
+connectivity-shelf-no-peers = No devices online
+connectivity-shelf-no-paired = No paired devices
+connectivity-shelf-active = { $count } active · { $percent }%
+connectivity-shelf-awaiting = { $count } awaiting
+connectivity-shelf-files-count =
+    { $count ->
+        [one] { $count } file
+       *[other] { $count } files
+    }
+connectivity-shelf-eta-finishing = finishing
+connectivity-shelf-eta-seconds = { $seconds } s left
+connectivity-shelf-eta-minutes = { $minutes }m { $seconds }s left
+connectivity-shelf-offline = Offline
+connectivity-shelf-verified = Verified key
+connectivity-shelf-status-ask = Ask
+connectivity-shelf-status-link = Link
+connectivity-shelf-status-sent = Sent
+connectivity-shelf-status-denied = Denied
+connectivity-shelf-status-canceled = Canceled
+connectivity-shelf-status-failed = Failed
+connectivity-shelf-policy-files = Files: { $policy }
+connectivity-shelf-policy-clipboard = Clipboard: { $policy }
+connectivity-shelf-policy-streaming = Streaming: { $policy }
+connectivity-shelf-policy-auto-accept = Auto-accept
+connectivity-shelf-policy-send = Send
+connectivity-shelf-policy-receive = Receive
+connectivity-shelf-policy-both = Both
+connectivity-shelf-detail-size = Size
+connectivity-shelf-detail-contents = Contents
+connectivity-shelf-detail-target = Target
+connectivity-shelf-detail-rate = Rate & ETA
+connectivity-shelf-detail-peer = Peer
+connectivity-shelf-detail-path = Saved path
+connectivity-shelf-drag-hint = Drag out or right-click
+connectivity-shelf-paired-devices = Paired Devices

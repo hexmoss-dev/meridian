@@ -1848,3 +1848,66 @@ connectivity-shelf-dwell-subtitle = Миллисекунд до открытия
 connectivity-allow-streaming = Разрешить трансляцию этого компьютера
 connectivity-allow-streaming-subtitle = По-прежнему запрашивает пароль учётной записи при каждом подключении
 connectivity-forget-device = Забыть устройство
+connectivity-shelf-title = Подключение
+connectivity-shelf-open = Открыть полку подключения
+connectivity-shelf-settings = Настройки подключения…
+connectivity-shelf-accept = Принять
+connectivity-shelf-clear-finished = Очистить завершённые
+connectivity-shelf-drop-hint = Перетащите файлы, папки или ссылки сюда для отправки
+connectivity-shelf-drop-to = Отправить → { $device }
+connectivity-shelf-send-files = Отправить файлы…
+connectivity-shelf-send-files-title = Отправить файлы на { $device }
+connectivity-shelf-send = Отправить
+connectivity-shelf-send-clipboard = Отправить буфер обмена
+connectivity-shelf-send-to-device = Отправить на устройство
+connectivity-shelf-show-in-folder = Показать в папке
+connectivity-shelf-copy-path = Копировать путь
+connectivity-shelf-copy-link = Копировать ссылку
+connectivity-shelf-cancel-transfer = Отменить передачу
+connectivity-shelf-remove = Убрать с полки
+connectivity-shelf-pairing-request = { $device } запрашивает сопряжение
+connectivity-shelf-pairing-code = Введите { $code } на { $device } для завершения сопряжения
+connectivity-shelf-peers-online =
+    { $count ->
+        [one] { $count } в сети
+        [few] { $count } в сети
+        [many] { $count } в сети
+       *[other] { $count } в сети
+    }
+connectivity-shelf-no-peers = Нет устройств в сети
+connectivity-shelf-no-paired = Нет сопряжённых устройств
+connectivity-shelf-active = { $count } актив. · { $percent }%
+connectivity-shelf-awaiting = { $count } ожидает
+connectivity-shelf-files-count =
+    { $count ->
+        [one] { $count } файл
+        [few] { $count } файла
+        [many] { $count } файлов
+       *[other] { $count } файлов
+    }
+connectivity-shelf-eta-finishing = завершается
+connectivity-shelf-eta-seconds = осталось { $seconds } с
+connectivity-shelf-eta-minutes = осталось { $minutes } мин { $seconds } с
+connectivity-shelf-offline = Не в сети
+connectivity-shelf-verified = Ключ подтверждён
+connectivity-shelf-status-ask = Запрос
+connectivity-shelf-status-link = Ссылка
+connectivity-shelf-status-sent = Отправлено
+connectivity-shelf-status-denied = Отклонено
+connectivity-shelf-status-canceled = Отменено
+connectivity-shelf-status-failed = Ошибка
+connectivity-shelf-policy-files = Файлы: { $policy }
+connectivity-shelf-policy-clipboard = Буфер: { $policy }
+connectivity-shelf-policy-streaming = Трансляция: { $policy }
+connectivity-shelf-policy-auto-accept = Автоприём
+connectivity-shelf-policy-send = Отправка
+connectivity-shelf-policy-receive = Приём
+connectivity-shelf-policy-both = Оба
+connectivity-shelf-detail-size = Размер
+connectivity-shelf-detail-contents = Содержимое
+connectivity-shelf-detail-target = Адрес
+connectivity-shelf-detail-rate = Скорость
+connectivity-shelf-detail-peer = Устройство
+connectivity-shelf-detail-path = Сохранено
+connectivity-shelf-drag-hint = Перетащите или нажмите ПКМ
+connectivity-shelf-paired-devices = Сопряжённые устройства

@@ -533,3 +533,22 @@ fn report_preserves_non_utf8_percent_encoded_file_uri_targets() {
         1
     );
 }
+
+#[test]
+fn dispatch_ignores_external_reports_for_internally_managed_connect_app_id() {
+    let mut reg = Registry::default();
+    let info = props(&[
+        ("title", Variant::from("photo.png")),
+        ("state", Variant::from("done")),
+        ("app-id", Variant::from(INTERNAL_MANAGED_APP_ID)),
+    ]);
+    let call = Message::method_call(PATH, "Report")
+        .interface(INTERFACE)
+        .sender(":1.99")
+        .build(&("t-1", info))
+        .unwrap();
+    let (reply, change) = dispatch(&mut reg, &call, || true).unwrap();
+    assert_eq!(reply, Reply::Shown(true));
+    assert_eq!(change, ChangeKind::None);
+    assert_eq!(reg.entries, Vec::new());
+}

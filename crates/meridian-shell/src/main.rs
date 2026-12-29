@@ -10,6 +10,7 @@ mod clipboard_history;
 mod color;
 mod color_picker;
 mod config;
+mod connectivity_shelf;
 mod control_center;
 mod cover;
 mod dock;
@@ -104,6 +105,8 @@ pub struct Shell {
     pub mtp: Rc<mtp::Mtp>,
     /// Active file transfers reported over the session bus.
     pub transfers: Rc<transfers::Transfers>,
+    /// Lazy client for `meridian-connect` peer discovery, sharing, and shelf state.
+    pub connectivity: Rc<connectivity_shelf::client::ConnectClient>,
 }
 
 impl Shell {
@@ -153,6 +156,7 @@ struct Started {
     _dock: Dock,
     _bar: bar::Bar,
     _banners: banners::Banners,
+    _connectivity_shelf: connectivity_shelf::ConnectivityShelf,
     _window_menu: Rc<WindowMenu>,
     _clipboard_history: Rc<ClipboardHistory>,
     _color_picker: Rc<ColorPicker>,
@@ -216,6 +220,7 @@ fn main() -> ExitCode {
         drives: drives::Drives::follow(),
         mtp: mtp::Mtp::follow(),
         transfers: transfers::Transfers::serve(application),
+        connectivity: connectivity_shelf::client::ConnectClient::follow(),
         questions,
         display,
         screenshots,
@@ -234,6 +239,7 @@ fn main() -> ExitCode {
         _dock: Dock::install(&shell, application, &search),
         _bar: bar::Bar::install(&shell, application, local_probe),
         _banners: banners::Banners::install(&shell),
+        _connectivity_shelf: connectivity_shelf::ConnectivityShelf::install(&shell, application),
         _window_menu: WindowMenu::new(&shell, application),
         _clipboard_history: ClipboardHistory::new(&shell, application),
         _color_picker: ColorPicker::new(&shell, application),
