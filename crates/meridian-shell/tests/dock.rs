@@ -257,27 +257,35 @@ impl Dock {
         )
     }
 
-    fn card_width(&self) -> i32 {
+    fn card_x_bounds(&self) -> Option<(i32, i32)> {
         let image = self.screenshot();
-        let on_card: Vec<i32> = (self.usable().y..self.usable_bottom() - 10)
-            .flat_map(|y| (0..self.width).map(move |x| (x, y)))
-            .filter(|&(x, y)| close_to(image.pixel(x, y), CARD, 8))
-            .map(|(x, _)| x)
-            .collect();
-        on_card
-            .iter()
-            .max()
-            .map_or(0, |right| right - on_card.iter().min().unwrap_or(right))
+        let top = self.usable().y;
+        let bottom = self.usable_bottom() - 10;
+        let mut left = None;
+        let mut right = None;
+        for x in 0..self.width {
+            let count = (top..bottom)
+                .filter(|&y| {
+                    let pixel = image.pixel(x, y);
+                    close_to(pixel, CARD, 8) && pixel[2] >= pixel[0].saturating_add(5)
+                })
+                .take(8)
+                .count();
+            if count >= 8 {
+                left.get_or_insert(x);
+                right = Some(x);
+            }
+        }
+        Some((left?, right?))
+    }
+
+    fn card_width(&self) -> i32 {
+        self.card_x_bounds().map_or(0, |(left, right)| right - left)
     }
 
     fn card_middle(&self) -> Option<i32> {
-        let image = self.screenshot();
-        let on_card: Vec<i32> = (self.usable().y..self.usable_bottom() - 10)
-            .flat_map(|y| (0..self.width).map(move |x| (x, y)))
-            .filter(|&(x, y)| close_to(image.pixel(x, y), CARD, 8))
-            .map(|(x, _)| x)
-            .collect();
-        Some(on_card.iter().min()?.midpoint(*on_card.iter().max()?))
+        let (left, right) = self.card_x_bounds()?;
+        Some(left.midpoint(right))
     }
 }
 
@@ -1143,12 +1151,16 @@ fn force_quit_in_an_app_s_menu_kills_a_window_that_ignores_close() {
         dock.settle();
         let middle = dock.card_middle().expect("the app's menu");
         let image = dock.screenshot();
-        let card_top = (dock.usable().y..dock.usable_bottom() - 10)
-            .find(|&row| close_to(image.pixel(middle, row), CARD, 8))
+        let on_card = |row: i32| {
+            let pixel = image.pixel(middle, row);
+            close_to(pixel, CARD, 8) && pixel[2] >= pixel[0].saturating_add(5)
+        };
+        let card_top = (dock.usable().y..dock.usable_bottom() - 14)
+            .find(|&row| (row..row + 4).all(on_card))
             .expect("the menu's top edge");
         let card_bottom = (dock.usable().y..dock.usable_bottom() - 10)
             .rev()
-            .find(|&row| close_to(image.pixel(middle, row), CARD, 8))
+            .find(|&row| on_card(row))
             .expect("the menu's bottom edge");
         (middle, card_top, card_bottom)
     };
@@ -3614,8 +3626,6 @@ fn a_menu_keeps_its_glass_as_it_fades_away() {
     compositor.move_window(red.id, x - 400, dock.height - 700);
     dock.settle();
     compositor.right_click(x, icon_y);
-    wait_until("the menu to open", || dock.card_width() > 0);
-    pause(1000);
     let spill = |image: &Image, y: i32| {
         let [red, green, _] = image.pixel(x + 1, y);
         i32::from(red) - i32::from(green)
@@ -3630,6 +3640,13 @@ fn a_menu_keeps_its_glass_as_it_fades_away() {
             + (i32::from(green) - 0x20).abs()
             + (i32::from(blue) - 0x20).abs()
     };
+    wait_until("the menu to open", || {
+        let image = dock.screenshot();
+        (icon.y - 300..icon.y).any(|y| {
+            spill(&image, y) > 2 && inside_red(&image, y) > 20 && card_delta(&image, y) > 15
+        })
+    });
+    pause(1000);
     // A plain glass row well inside the card, where the red spills past the edge.
     let open = dock.screenshot();
     let rows: Vec<i32> = (icon.y - 300..icon.y)

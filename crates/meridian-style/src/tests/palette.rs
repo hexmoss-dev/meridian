@@ -451,6 +451,8 @@ fn window_shadow_outline_and_inner_rim_tokens_keep_focus_hierarchy_and_surface_b
         assert!(WindowRim::ACTIVE_DARK.top >= WindowRim::ACTIVE_DARK.bottom);
         assert!(WindowRim::ACTIVE_DARK.bottom > WindowRim::INACTIVE_DARK.top);
         assert!(WindowRim::INACTIVE_DARK.top >= WindowRim::INACTIVE_DARK.bottom);
+        assert!(WindowShadow::ACTIVE_DARK.outline >= 0.90);
+        assert!(WindowShadow::INACTIVE_DARK.outline >= 0.60);
         assert!(WindowRim::INACTIVE_DARK.bottom > 0.0);
     }
     assert_eq!(WindowShadow::of(true, false), WindowShadow::ACTIVE);
@@ -469,13 +471,27 @@ fn window_shadow_outline_and_inner_rim_tokens_keep_focus_hierarchy_and_surface_b
         WindowRim::INACTIVE_DARK.bottom,
     );
     let dark_active = composite_over(white(active_dark_mid), dark_ground);
+    let dark_active_bottom = composite_over(white(WindowRim::ACTIVE_DARK.bottom), dark_ground);
     let dark_inactive = composite_over(white(inactive_dark_mid), dark_ground);
+    let dark_inactive_bottom = composite_over(white(WindowRim::INACTIVE_DARK.bottom), dark_ground);
     let light_active_mid = f32::midpoint(WindowRim::ACTIVE.top, WindowRim::ACTIVE.bottom);
     let light_active = composite_over(white(light_active_mid), WHITE);
 
     assert!(
         dark_active[0] > dark_inactive[0] && dark_inactive[0] > dark_ground[0],
         "unfocused inner rim must soften while staying visible over dark ground"
+    );
+    assert!(
+        contrast_ratio(dark_active, dark_ground) >= 3.0
+            && contrast_ratio(dark_active_bottom, dark_ground) >= 2.5,
+        "focused dark inner rim must stay legible along sides ({:.2}) and bottom ({:.2})",
+        contrast_ratio(dark_active, dark_ground),
+        contrast_ratio(dark_active_bottom, dark_ground),
+    );
+    assert!(
+        contrast_ratio(dark_inactive_bottom, dark_ground) >= 1.65,
+        "unfocused dark inner rim bottom must remain legible ({:.2})",
+        contrast_ratio(dark_inactive_bottom, dark_ground),
     );
     assert_eq!(
         light_active, WHITE,

@@ -93,12 +93,12 @@ impl WindowShadow {
     };
     /// The focused window's in the dark scheme.
     pub const ACTIVE_DARK: Self = Self {
-        outline: 0.85,
+        outline: 0.90,
         ..Self::ACTIVE
     };
     /// Every other window's in the dark scheme.
     pub const INACTIVE_DARK: Self = Self {
-        outline: 0.55,
+        outline: 0.65,
         ..Self::INACTIVE
     };
 
@@ -135,13 +135,13 @@ impl WindowRim {
     };
     /// Focused window's inner specular rim in the dark scheme.
     pub const ACTIVE_DARK: Self = Self {
-        top: 0.28,
-        bottom: 0.20,
+        top: 0.38,
+        bottom: 0.28,
     };
     /// Unfocused window's softer inner specular rim in the dark scheme.
     pub const INACTIVE_DARK: Self = Self {
-        top: 0.14,
-        bottom: 0.11,
+        top: 0.22,
+        bottom: 0.17,
     };
 
     pub const fn of(active: bool, dark: bool) -> Self {

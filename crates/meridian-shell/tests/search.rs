@@ -113,7 +113,8 @@ impl Searching {
         let image = self.session.compositor().screenshot();
         let on_card = |x: i32, y: i32| {
             let [red, green, blue] = image.pixel(x, y);
-            (40..=95).contains(&red) || u16::from(green.min(blue)) > u16::from(red) + 30
+            let card_tone = (38..=135).contains(&red) && blue >= red.saturating_add(4);
+            card_tone || u16::from(green.min(blue)) > u16::from(red) + 30
         };
         let column = 840;
         let top = (40..700).find(|&y| on_card(column, y))?;
@@ -1103,7 +1104,8 @@ fn category_chips_scroll_without_a_horizontal_scrollbar() {
         let image = compositor.screenshot();
         let on_card = |x: i32, y: i32| {
             let [red, green, blue] = image.pixel(x, y);
-            (40..=95).contains(&red) || u16::from(green.min(blue)) > u16::from(red) + 30
+            let card_tone = (38..=135).contains(&red) && blue >= red.saturating_add(4);
+            card_tone || u16::from(green.min(blue)) > u16::from(red) + 30
         };
         // Top along the unrounded middle of the field; bottom along the
         // 18 px left margin, clear of chips and tiles.
