@@ -86,32 +86,8 @@ pub(super) fn find_app_icon(
     {
         return Icon::Named(icon.to_owned());
     }
-    let app_id = app_id.to_lowercase();
-    let named = |matches: &dyn Fn(&DesktopEntry) -> bool| {
-        entries
-            .iter()
-            .filter(|entry| matches(entry))
-            .find_map(DesktopEntry::icon)
-    };
-    let by_app_id = (!app_id.is_empty())
-        .then(|| {
-            named(&|entry| {
-                let id = entry.app_id().to_lowercase();
-                id == app_id || id.ends_with(&format!(".{app_id}"))
-            })
-            .or_else(|| {
-                named(&|entry| {
-                    entry
-                        .program()
-                        .as_deref()
-                        .and_then(|program| program.rsplit('/').next())
-                        .is_some_and(|program| program.eq_ignore_ascii_case(&app_id))
-                })
-            })
-        })
-        .flatten();
-    by_app_id
-        .or_else(|| named(&|entry| entry.name().eq_ignore_ascii_case(name)))
+    meridian_desktop::apps::match_stream(entries, app_id, name)
+        .and_then(DesktopEntry::icon)
         .unwrap_or_else(|| Icon::Named("audio-x-generic-symbolic".to_owned()))
 }
 
@@ -125,6 +101,12 @@ impl Sound {
             .clone()
     }
 
+    fn app_display_name(&self, app_id: &str, name: &str) -> String {
+        let entries = self.installed.as_deref().unwrap_or(&[]);
+        let entry = meridian_desktop::apps::match_stream(entries, app_id, name);
+        meridian_desktop::apps::stream_label(entry, name)
+    }
+
     pub(super) fn app_row(
         &self,
         ui: &Ui,
@@ -133,7 +115,8 @@ impl Sound {
         app_icon: &Icon,
         devices: &[(String, String)],
     ) -> View<Shown> {
-        let (id, name, _, _, volume, muted, target) = playing;
+        let (id, name, _, app_id, volume, muted, target) = playing;
+        let title = self.app_display_name(app_id, name);
         let id = *id;
         let top = if kind.output { Self::top() } else { 1.0 };
         let volume = self.slid(Slid::App(id), *volume);
@@ -154,7 +137,7 @@ impl Sound {
                 Shown::Sound(Message::AppMute(id, !muted)),
             )
         };
-        let wide = list_row(name.clone())
+        let wide = list_row(title.clone())
             .prefix(desktop_icon(app_icon, 32.0))
             .suffix(
                 row![
@@ -170,7 +153,7 @@ impl Sound {
             column![
                 row![
                     desktop_icon(app_icon, 32.0).align(Align::Center, Align::Center),
-                    label(name.clone())
+                    label(title.clone())
                         .ellipsize()
                         .align(Align::Start, Align::Center)
                         .expand_width(),
@@ -195,7 +178,7 @@ impl Sound {
             })
         ]
         .role(Role::Group)
-        .accessible_name(name.clone());
+        .accessible_name(title);
         responsive(APP_ROW_NARROW, narrow, wide).key(("app", id))
     }
 

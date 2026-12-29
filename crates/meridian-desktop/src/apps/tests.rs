@@ -174,3 +174,58 @@ fn hyphenated_subdirectory_ids_are_found_and_moved_watched_dir_rearms() {
         "recreated applications folder must continue reporting new desktop entries"
     );
 }
+
+fn parsed_entry(id: &str, contents: &str) -> DesktopEntry {
+    let keyfile = crate::KeyFile::parse(contents);
+    DesktopEntry::of(id, Path::new(id), keyfile).expect("valid desktop entry")
+}
+
+#[test]
+fn match_stream_resolves_app_id_binary_fallback_name_and_prefers_visible_entries() {
+    let hidden_handler = parsed_entry(
+        "org.hexmoss.PulseHandler.desktop",
+        "[Desktop Entry]\nType=Application\nName=Hidden Handler\nExec=/usr/bin/meridian-pulse %u\nNoDisplay=true\n",
+    );
+    let pulse = parsed_entry(
+        "org.hexmoss.Pulse.desktop",
+        "[Desktop Entry]\nType=Application\nName=Pulse\nExec=/usr/bin/meridian-pulse\nStartupWMClass=PulseClass\nIcon=org.hexmoss.Pulse\n",
+    );
+    let empty_name = parsed_entry(
+        "org.example.Blank.desktop",
+        "[Desktop Entry]\nType=Application\nName=\nExec=blank-app\n",
+    );
+    let entries = [hidden_handler, pulse, empty_name];
+
+    // Exact app_id, short last segment, StartupWMClass, and Exec binary all resolve to visible Pulse.
+    for (app_id, raw_name) in [
+        ("org.hexmoss.Pulse", "pulse"),
+        ("org.hexmoss.Pulse.desktop", "pulse"),
+        ("pulse", "pulse"),
+        ("PulseClass", "pulse"),
+        ("meridian-pulse", "pulse"),
+        ("", "pulse"),
+        ("", "Pulse"),
+    ] {
+        let matched = match_stream(&entries, app_id, raw_name);
+        assert_eq!(
+            matched.map(DesktopEntry::id),
+            Some("org.hexmoss.Pulse.desktop"),
+            "app_id={app_id:?} raw_name={raw_name:?}"
+        );
+        assert_eq!(stream_label(matched, raw_name), "Pulse");
+    }
+
+    // Empty desktop entry Name falls back to raw stream name.
+    let blank = match_stream(&entries, "org.example.Blank", "blank-stream");
+    assert_eq!(
+        blank.map(DesktopEntry::id),
+        Some("org.example.Blank.desktop")
+    );
+    assert_eq!(stream_label(blank, "blank-stream"), "blank-stream");
+
+    // Unmatched stream keeps its raw PipeWire name without guessing.
+    assert_eq!(match_stream(&entries, "unknown-bin", "raw-synth"), None);
+    assert_eq!(stream_label(None, "raw-synth"), "raw-synth");
+    assert_eq!(match_stream(&entries, "", ""), None);
+    assert_eq!(match_stream(&entries, ".desktop", ""), None);
+}

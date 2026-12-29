@@ -16,7 +16,7 @@ impl App for SoundHarness {
     }
 
     fn body(&self, _cx: &Context) -> Body<Self::Message> {
-        Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+        Body::page(ToolkitPage::new(self.page.view(&self.ui))).over(self.page.dialog(&self.ui))
     }
 }
 
@@ -188,5 +188,107 @@ fn narrow_apps_dialog_fits_within_sheet_without_overflow() {
         "wide single-line row ({}) should be shorter than narrow two-line row ({})",
         wide.height,
         rect.height
+    );
+}
+
+#[test]
+fn apps_dialog_displays_localized_desktop_name_and_falls_back_to_raw_name() {
+    use std::path::Path;
+
+    use meridian_desktop::{DesktopEntry, KeyFile};
+
+    let pulse = DesktopEntry::of(
+        "org.hexmoss.Pulse.desktop",
+        Path::new("/usr/share/applications/org.hexmoss.Pulse.desktop"),
+        KeyFile::parse(
+            "[Desktop Entry]\nType=Application\nName=Pulse\nExec=/usr/bin/meridian-pulse\nIcon=org.hexmoss.Pulse\n",
+        ),
+    )
+    .expect("desktop entry");
+    let expected = pulse.name();
+
+    let mut audio = Properties::new();
+    audio.insert("Available".to_owned(), owned(true));
+    audio.insert("HasInput".to_owned(), owned(true));
+    audio.insert(
+        "Outputs".to_owned(),
+        owned(vec![("desk".to_owned(), "Desk Speakers".to_owned())]),
+    );
+    audio.insert(
+        "Inputs".to_owned(),
+        owned(vec![("mic".to_owned(), "Built-in Mic".to_owned())]),
+    );
+    audio.insert(
+        "Streams".to_owned(),
+        owned(vec![
+            (
+                1_u32,
+                "pulse".to_owned(),
+                String::new(),
+                "org.hexmoss.Pulse".to_owned(),
+                0.75_f64,
+                false,
+                "desk".to_owned(),
+            ),
+            (
+                2_u32,
+                "custom-synth".to_owned(),
+                String::new(),
+                "unknown-synth".to_owned(),
+                0.5_f64,
+                false,
+                "desk".to_owned(),
+            ),
+        ]),
+    );
+    audio.insert(
+        "RecordingStreams".to_owned(),
+        owned(vec![(
+            3_u32,
+            "pulse".to_owned(),
+            String::new(),
+            "pulse".to_owned(),
+            0.8_f64,
+            false,
+            "mic".to_owned(),
+        )]),
+    );
+
+    let mut app = AppDriver::with_size(720.0, 640.0, move |sender| SoundHarness {
+        page: Sound {
+            sender,
+            catalog: AppCatalog::new(),
+            audio,
+            owner: Some(":1.42".to_owned()),
+            loaded: true,
+            themes: Vec::new(),
+            theme: String::new(),
+            shown: true,
+            levels: (0.0, 0.0),
+            moved: SliderHolds::default(),
+            slider_pace: SliderPace::default(),
+            slider_flush: None,
+            audio_queue: CallQueue::new(),
+            testing: false,
+            apps: true,
+            installed: Some(std::sync::Arc::from([pulse])),
+            preview: None,
+            icons: RefCell::default(),
+        },
+        ui: Ui::default(),
+    });
+    app.settle();
+
+    assert!(
+        app.shows(&expected),
+        "apps dialog must show localized desktop entry Name ({expected:?})"
+    );
+    assert!(
+        !app.shows("pulse"),
+        "apps dialog must not display raw lowercase PipeWire name when desktop entry matches"
+    );
+    assert!(
+        app.shows("custom-synth"),
+        "apps dialog must fall back to raw PipeWire name when no desktop entry matches"
     );
 }

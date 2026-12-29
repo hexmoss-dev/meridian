@@ -81,6 +81,91 @@ fn is_app(entry: &DesktopEntry) -> bool {
         && (entry.exec().is_some() || entry.dbus_activatable())
 }
 
+fn find_preferred(
+    entries: &[DesktopEntry],
+    predicate: impl Fn(&DesktopEntry) -> bool,
+) -> Option<&DesktopEntry> {
+    let mut hidden_match = None;
+    for entry in entries {
+        if !predicate(entry) {
+            continue;
+        }
+        if !entry.no_display() {
+            return Some(entry);
+        }
+        hidden_match.get_or_insert(entry);
+    }
+    hidden_match
+}
+
+/// Matches an installed desktop entry by desktop id, `StartupWMClass`,
+/// last reverse-DNS segment, or `Exec` program basename.
+pub fn match_id<'a>(entries: &'a [DesktopEntry], id: &str) -> Option<&'a DesktopEntry> {
+    let trimmed = id.trim();
+    let bare = trimmed.strip_suffix(".desktop").unwrap_or(trimmed);
+    if bare.is_empty() {
+        return None;
+    }
+    find_preferred(entries, |entry| entry.app_id() == bare)
+        .or_else(|| find_preferred(entries, |entry| entry.app_id().eq_ignore_ascii_case(bare)))
+        .or_else(|| {
+            find_preferred(entries, |entry| {
+                entry
+                    .startup_wm_class()
+                    .is_some_and(|class| class.eq_ignore_ascii_case(bare))
+            })
+        })
+        .or_else(|| {
+            find_preferred(entries, |entry| {
+                entry
+                    .app_id()
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|last| last.eq_ignore_ascii_case(bare))
+            })
+        })
+        .or_else(|| {
+            find_preferred(entries, |entry| {
+                entry
+                    .program()
+                    .as_deref()
+                    .and_then(|program| program.rsplit('/').next())
+                    .is_some_and(|program| program.eq_ignore_ascii_case(bare))
+            })
+        })
+}
+
+/// Matches an installed desktop entry for an audio stream from its `app_id`
+/// (portal id, application id, or process binary) and fallback `name`.
+pub fn match_stream<'a>(
+    entries: &'a [DesktopEntry],
+    app_id: &str,
+    name: &str,
+) -> Option<&'a DesktopEntry> {
+    match_id(entries, app_id)
+        .or_else(|| match_id(entries, name))
+        .or_else(|| {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            find_preferred(entries, |entry| {
+                entry.name().eq_ignore_ascii_case(trimmed)
+                    || entry
+                        .string("Name")
+                        .is_some_and(|default_name| default_name.eq_ignore_ascii_case(trimmed))
+            })
+        })
+}
+
+/// Returns the localized desktop entry name when non-empty, else `fallback`.
+pub fn stream_label(entry: Option<&DesktopEntry>, fallback: &str) -> String {
+    entry
+        .map(DesktopEntry::name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
 fn path_of_id(folder: &Path, id: &str) -> Option<PathBuf> {
     path_of_id_at(folder, id, 0)
 }

@@ -666,3 +666,87 @@ fn volume_applet_card_shows_microphone_without_recording_and_hides_when_unavaila
         assert!(!host.events.iter().any(|e| matches!(e, Event::InputMute)));
     });
 }
+
+#[test]
+fn app_level_rows_display_localized_desktop_name_and_fall_back_to_raw_name() {
+    use std::path::Path;
+
+    use meridian_desktop::{DesktopEntry, KeyFile};
+    use meridian_toolkit::{
+        column,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    struct AppLevelsHost {
+        installed: Vec<DesktopEntry>,
+        compact: bool,
+    }
+
+    impl Component for AppLevelsHost {
+        type Message = crate::bar::Message;
+
+        fn update(&mut self, _: crate::bar::Message) {}
+
+        fn view(&self, _: &meridian_toolkit::Context) -> Vec<Surface<crate::bar::Message>> {
+            let playing = vec![
+                (
+                    1_u32,
+                    "pulse".to_owned(),
+                    String::new(),
+                    "org.hexmoss.Pulse".to_owned(),
+                    0.5_f64,
+                    false,
+                    String::new(),
+                ),
+                (
+                    2_u32,
+                    "pulse".to_owned(),
+                    String::new(),
+                    "meridian-pulse".to_owned(),
+                    0.6_f64,
+                    false,
+                    String::new(),
+                ),
+                (
+                    3_u32,
+                    "custom-synth".to_owned(),
+                    String::new(),
+                    "unknown-synth".to_owned(),
+                    0.7_f64,
+                    false,
+                    String::new(),
+                ),
+            ];
+            let rows = super::app_level_rows(playing, &self.installed, self.compact, 1.0, |_, v| v);
+            vec![window("app-levels", WindowOptions::new(), column(rows))]
+        }
+    }
+
+    let pulse = DesktopEntry::of(
+        "org.hexmoss.Pulse.desktop",
+        Path::new("/usr/share/applications/org.hexmoss.Pulse.desktop"),
+        KeyFile::parse(
+            "[Desktop Entry]\nType=Application\nName=Pulse\nExec=/usr/bin/meridian-pulse\nIcon=org.hexmoss.Pulse\n",
+        ),
+    )
+    .expect("desktop entry");
+    let expected = pulse.name();
+
+    for compact in [true, false] {
+        let installed = vec![pulse.clone()];
+        let driver = Driver::with_size(320.0, 400.0, move |_| AppLevelsHost { installed, compact });
+        assert!(
+            driver.shows(&expected),
+            "compact={compact}: matched stream must show localized desktop entry Name ({expected:?})"
+        );
+        assert!(
+            !driver.shows("pulse"),
+            "compact={compact}: raw lowercase PipeWire name must be replaced by desktop Name"
+        );
+        assert!(
+            driver.shows("custom-synth"),
+            "compact={compact}: unmatched stream must keep its raw PipeWire name"
+        );
+    }
+}
