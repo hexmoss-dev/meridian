@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.9.0
+Version:        0.10.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -701,6 +701,13 @@ done
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Tue Dec 29 2026 sachesi <xsachesi@pm.me> - 0.10.0-1
+- Split glass materials into frosted containers and physical crystal controls with cool-graphite inks across the compositor, shell, and meridian-toolkit, honor Always Dark shell while glass is enabled, and draw a double-hairline rim on framed windows
+- Add the meridian-app-menu-v1 protocol, declarative global menu bar with window-action fallback in meridian-toolkit, and a global-menu panel applet in meridian-shell
+- Split Notification Center from Control Center, add hardware-gated standalone network, bluetooth, volume, and battery status applets with compact menu cards and dimmed disabled icons, and default top panels to transparent style
+- Raise minimum touch targets to 44x44 logical pixels across meridian-toolkit and meridian-shell, offset touch menus with inline touch submenus, shift the floating on-screen keyboard clear of active text cursors, add touch controls to video_player, forward wl_touch shape and orientation events, resolve nested touch scroll by axis, and advertise wl_seat pointer capability dynamically
+- Clamp mouse window drags below outer top panels, inset and focus grabbed layer popups while reporting them for dock dodging, reconcile per-output bar layout and dock menu state, upgrade zbus to 6.9, and enforce VRR commit-timing, screen-lock grab isolation, XWayland sync, stream recovery, and input bounds across session services
+
 * Sat Dec 26 2026 sachesi <xsachesi@pm.me> - 0.9.0-1
 - Unify shell, compositor, and application glass onto a single clarity slider per scope with derived inward crown-glass bevel refraction, neutral adaptive fills, per-panel glass for overview, switcher, snap layouts, performance overlay, and stream cards, foreground legibility shadows behind text and monochrome icons on translucent glass, scheme-matched ink inside opaque modal dialogs, and meridian-canvas-v1 v16 recolor animation
 - Add a shared image annotation engine, virtualized Reorder::lazy_card and block reorder with edge scrolling, background handoff, live programmatic resize, SidebarItem, Button badge modifiers, floating circular icon buttons, and PixelBufferPool to meridian-toolkit, along with 320 px menu width caps, touch drag lifts after long-press menus, CodeEditor top-inset gutter clearance, batched live video presents with DMABUF slot reuse, and complex-scripts line breaking in meridian-text
