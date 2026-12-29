@@ -173,24 +173,24 @@ fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
         warm_dark[0] <= 90 && warm_dark[0].abs_diff(warm_dark[2]) <= 40,
         "warm cream under dark glass should stay clean smoked: {warm_dark:?}"
     );
-    // Black under light glass mirrors white under dark glass symmetrically
-    // across the full clarity range while descending monotonically.
+    // Black under light glass stays pearly and legible above the dark-backdrop
+    // floor across the full clarity range while opening monotonically.
     let black_light_frosted = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.0);
     let black_light_default = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.5);
     let black_light_three_quarter =
         sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.75);
     let black_light_clear = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 1.0);
     assert!(
-        (174..=184).contains(&black_light_frosted[0]),
-        "frosted light glass over black should mirror dark glass over white: {black_light_frosted:?}"
+        (200..=210).contains(&black_light_frosted[0]),
+        "frosted light glass over black should stay pearly and legible: {black_light_frosted:?}"
     );
     assert!(
-        (160..=170).contains(&black_light_default[0])
+        (187..=197).contains(&black_light_default[0])
             && black_light_default[0] < black_light_frosted[0],
-        "balanced light glass over black should stay legible and symmetric: {black_light_default:?} vs {black_light_frosted:?}"
+        "balanced light glass over black should stay legible and lower than frosted: {black_light_default:?} vs {black_light_frosted:?}"
     );
     assert!(
-        (146..=156).contains(&black_light_clear[0])
+        (175..=185).contains(&black_light_clear[0])
             && black_light_clear[0] < black_light_three_quarter[0]
             && black_light_three_quarter[0] < black_light_default[0],
         "clear light glass over black should open monotonically while keeping AA floor: {black_light_clear:?} < {black_light_three_quarter:?} < {black_light_default:?}"
@@ -215,7 +215,7 @@ fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
 fn light_glass_stays_monotonic_across_backdrop_luminances() {
     let mut renderer = renderer();
     let levels = [0.0f32, 0.15, 0.30, 0.42, 0.50, 0.65, 0.80, 1.0];
-    let cases = [(0.0f32, 174u8, 210u8), (0.5, 160, 206), (1.0, 146, 204)];
+    let cases = [(0.0f32, 200u8, 228u8), (0.5, 187, 221), (1.0, 175, 214)];
     for (clarity, min_floor, max_bright) in cases {
         let samples: Vec<(f32, [u8; 4])> = levels
             .iter()
@@ -415,8 +415,8 @@ fn expected_light_glass_with_luma(
     }
     let enc = scaled.map(|ch| (gray + sat * (ch - gray)).clamp(0.0, 1.0).powf(1.0 / 2.2));
     let el = luma[0] * enc[0] + luma[1] * enc[1] + luma[2] * enc[2];
-    let ceil_l = 0.930 + (0.980 - 0.930) * c;
-    let floor_l = 0.695 + (0.580 - 0.695) * c;
+    let ceil_l = 1.0;
+    let floor_l = 0.800 + (0.700 - 0.800) * c;
     let inv_el = 1.0 - el;
     let span = (ceil_l - floor_l).max(1e-4);
     let slope = 0.70 + 0.28 * c;
