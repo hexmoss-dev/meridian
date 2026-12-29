@@ -281,62 +281,20 @@ impl Bars {
         slider_tile(super::controls::CARD_TILES, rows)
     }
 
-    fn audio_devices(&self, inputs: bool) -> (Vec<(String, String)>, String) {
-        let audio = self.center.services.audio.as_ref();
-        let (listed, chosen) = if inputs {
-            ("Inputs", "DefaultInput")
-        } else {
-            ("Outputs", "DefaultOutput")
-        };
-        (
-            bus::cached(audio, listed).unwrap_or_default(),
-            bus::cached(audio, chosen).unwrap_or_default(),
+    fn output_parts(&self, volume: f64, silent: bool) -> (View<Message>, String, f64, f64) {
+        output_parts_of(
+            self.center.services.audio.as_ref(),
+            volume,
+            silent,
+            Self::top_volume(),
+            &|slider, value| self.slid(slider, value),
         )
     }
 
-    fn device_name(&self, inputs: bool, fallback: String) -> String {
-        let (devices, chosen) = self.audio_devices(inputs);
-        devices
-            .into_iter()
-            .find(|(name, description)| *name == chosen && !description.is_empty())
-            .map_or(fallback, |(_, description)| description)
-    }
-
-    fn output_parts(&self, volume: f64, silent: bool) -> (View<Message>, String, f64, f64) {
-        let shown = self.slid(&Slider::Volume, if silent { 0.0 } else { volume });
-        let top = Self::top_volume().max(volume).max(shown);
-        let mute = slider_button(
-            volume_icon(shown, shown <= 0.0),
-            if shown <= 0.0 {
-                tr!("unmute")
-            } else {
-                tr!("mute")
-            },
-            Event::Mute,
-        );
-        (mute, self.device_name(false, tr!("volume")), shown, top)
-    }
-
     fn input_parts(&self) -> (View<Message>, String, f64, f64) {
-        let audio = self.center.services.audio.as_ref();
-        let muted = bus::flag(audio, "InputMuted");
-        let level: f64 = bus::cached(audio, "InputVolume").unwrap_or_default();
-        let silent = muted || level <= 0.0;
-        let shown = self.slid(&Slider::Input, if silent { 0.0 } else { level });
-        let mute = slider_button(
-            if shown <= 0.0 {
-                "microphone-disabled-symbolic"
-            } else {
-                "audio-input-microphone-symbolic"
-            },
-            if shown <= 0.0 {
-                tr!("unmute")
-            } else {
-                tr!("mute")
-            },
-            Event::InputMute,
-        );
-        (mute, self.device_name(true, tr!("input")), shown, 1.0)
+        input_parts_of(self.center.services.audio.as_ref(), &|slider, value| {
+            self.slid(slider, value)
+        })
     }
 
     pub(super) fn output_level(
@@ -352,16 +310,6 @@ impl Bars {
     pub(super) fn input_level(&self, more: Option<View<Message>>) -> View<Message> {
         let (mute, name, shown, top) = self.input_parts();
         Self::level(Slider::Input, (mute, name), more, (shown, top))
-    }
-
-    fn compact_output_level(&self, volume: f64, silent: bool) -> View<Message> {
-        let (mute, name, shown, top) = self.output_parts(volume, silent);
-        Self::knob_level(Slider::Volume, mute, name, (shown, top))
-    }
-
-    fn compact_input_level(&self) -> View<Message> {
-        let (mute, name, shown, top) = self.input_parts();
-        Self::knob_level(Slider::Input, mute, name, (shown, top))
     }
 
     fn playing(&self) -> Vec<Playing> {
@@ -439,43 +387,14 @@ impl Bars {
     }
 
     fn volume_card(&self, style: &Style, output: &str, level: f64, silent: bool) -> View<Message> {
-        let title = label(tr!("volume"))
-            .font(PAGE_TITLE_FONT)
-            .ellipsize()
-            .expand_width()
-            .align(Align::Start, Align::Center)
-            .margin(COMPACT_HEADER_PADDING)
-            .min_size(0.0, COMPACT_HEADER);
-        let mut sliders = vec![self.compact_output_level(level, silent)];
-        let audio = self.center.services.audio.as_ref();
-        let recording: Vec<String> =
-            bus::cached(self.center.services.privacy.as_ref(), "Recording").unwrap_or_default();
-        if bus::flag(audio, "HasInput") && !recording.is_empty() {
-            sliders.push(self.compact_input_level());
-        }
-        let mut list = Vec::new();
-        let outputs = self.device_choices(style, false, true);
-        if !outputs.is_empty() {
-            list.push(section_heading(&tr!("sound-output"), None, true));
-            list.extend(outputs);
-        }
-        list.extend(self.app_levels(true));
-        let mut parts: Vec<View<Message>> = vec![
-            title.into(),
-            column(sliders).spacing(COMPACT_PAGE_SPACING).into(),
-        ];
-        if !list.is_empty() {
-            parts.push(
-                scroll(Axis::Down, column(list).spacing(COMPACT_CHOICES_SPACING))
-                    .max_content_size(LIST_HEIGHT)
-                    .into(),
-            );
-        }
-        self.status_card(
-            output,
-            STATUS_CARD_WIDTH,
-            column(parts).spacing(COMPACT_PAGE_SPACING).into(),
-        )
+        let content = volume_card_content(
+            &self.center.services,
+            style,
+            (level, silent, Self::top_volume()),
+            |slider, value| self.slid(slider, value),
+            self.app_levels(true),
+        );
+        self.status_card(output, STATUS_CARD_WIDTH, content)
     }
 
     pub(super) fn device_choices(
@@ -484,31 +403,7 @@ impl Bars {
         inputs: bool,
         compact: bool,
     ) -> Vec<View<Message>> {
-        let icon = if inputs {
-            "audio-input-microphone-symbolic"
-        } else {
-            "audio-speakers-symbolic"
-        };
-        let (devices, chosen) = self.audio_devices(inputs);
-        devices
-            .into_iter()
-            .map(|(name, description)| {
-                let checked = name == chosen;
-                let event = if inputs {
-                    Event::Input(name)
-                } else {
-                    Event::Output(name)
-                };
-                choice_sized(
-                    style,
-                    Some(icon),
-                    &description,
-                    checked,
-                    compact,
-                    Message::Center(event),
-                )
-            })
-            .collect()
+        device_choices_of(self.center.services.audio.as_ref(), style, inputs, compact)
     }
 
     fn call_audio(&self, method: &'static str, body: impl Serialize + DynamicType + 'static) {
@@ -884,6 +779,159 @@ fn brightness_rows(
         let named = (bright(), tr!("brightness"));
         vec![Bars::level(Slider::Brightness, named, None, (value, 1.0))]
     }
+}
+
+fn audio_devices_of(audio: Option<&bus::Watched>, inputs: bool) -> (Vec<(String, String)>, String) {
+    let (listed, chosen) = if inputs {
+        ("Inputs", "DefaultInput")
+    } else {
+        ("Outputs", "DefaultOutput")
+    };
+    (
+        bus::cached(audio, listed).unwrap_or_default(),
+        bus::cached(audio, chosen).unwrap_or_default(),
+    )
+}
+
+fn device_name_of(audio: Option<&bus::Watched>, inputs: bool, fallback: String) -> String {
+    let (devices, chosen) = audio_devices_of(audio, inputs);
+    devices
+        .into_iter()
+        .find(|(name, description)| *name == chosen && !description.is_empty())
+        .map_or(fallback, |(_, description)| description)
+}
+
+fn device_choices_of(
+    audio: Option<&bus::Watched>,
+    style: &Style,
+    inputs: bool,
+    compact: bool,
+) -> Vec<View<Message>> {
+    let icon = if inputs {
+        "audio-input-microphone-symbolic"
+    } else {
+        "audio-speakers-symbolic"
+    };
+    let (devices, chosen) = audio_devices_of(audio, inputs);
+    devices
+        .into_iter()
+        .map(|(name, description)| {
+            let checked = name == chosen;
+            let event = if inputs {
+                Event::Input(name)
+            } else {
+                Event::Output(name)
+            };
+            choice_sized(
+                style,
+                Some(icon),
+                &description,
+                checked,
+                compact,
+                Message::Center(event),
+            )
+        })
+        .collect()
+}
+
+fn output_parts_of(
+    audio: Option<&bus::Watched>,
+    volume: f64,
+    silent: bool,
+    top_volume: f64,
+    slid: &impl Fn(&Slider, f64) -> f64,
+) -> (View<Message>, String, f64, f64) {
+    let shown = slid(&Slider::Volume, if silent { 0.0 } else { volume });
+    let top = top_volume.max(volume).max(shown);
+    let mute = slider_button(
+        volume_icon(shown, shown <= 0.0),
+        if shown <= 0.0 {
+            tr!("unmute")
+        } else {
+            tr!("mute")
+        },
+        Event::Mute,
+    );
+    (
+        mute,
+        device_name_of(audio, false, tr!("volume")),
+        shown,
+        top,
+    )
+}
+
+fn input_parts_of(
+    audio: Option<&bus::Watched>,
+    slid: &impl Fn(&Slider, f64) -> f64,
+) -> (View<Message>, String, f64, f64) {
+    let muted = bus::flag(audio, "InputMuted");
+    let level: f64 = bus::cached(audio, "InputVolume").unwrap_or_default();
+    let silent = muted || level <= 0.0;
+    let shown = slid(&Slider::Input, if silent { 0.0 } else { level });
+    let mute = slider_button(
+        if shown <= 0.0 {
+            "microphone-disabled-symbolic"
+        } else {
+            "audio-input-microphone-symbolic"
+        },
+        if shown <= 0.0 {
+            tr!("unmute")
+        } else {
+            tr!("mute")
+        },
+        Event::InputMute,
+    );
+    (mute, device_name_of(audio, true, tr!("input")), shown, 1.0)
+}
+
+pub(super) fn volume_card_content(
+    services: &super::Services,
+    style: &Style,
+    (level, silent, top_volume): (f64, bool, f64),
+    slid: impl Fn(&Slider, f64) -> f64,
+    apps: Vec<View<Message>>,
+) -> View<Message> {
+    let title = label(tr!("volume"))
+        .font(PAGE_TITLE_FONT)
+        .ellipsize()
+        .expand_width()
+        .align(Align::Start, Align::Center)
+        .margin(COMPACT_HEADER_PADDING)
+        .min_size(0.0, COMPACT_HEADER);
+    let audio = services.audio.as_ref();
+    let (mute, name, shown, top) = output_parts_of(audio, level, silent, top_volume, &slid);
+    let mut sliders = vec![Bars::knob_level(Slider::Volume, mute, name, (shown, top))];
+    let has_input = bus::flag(audio, "HasInput");
+    if has_input {
+        let (mute, name, shown, top) = input_parts_of(audio, &slid);
+        sliders.push(Bars::knob_level(Slider::Input, mute, name, (shown, top)));
+    }
+    let mut list = Vec::new();
+    let outputs = device_choices_of(audio, style, false, true);
+    if !outputs.is_empty() {
+        list.push(section_heading(&tr!("sound-output"), None, true));
+        list.extend(outputs);
+    }
+    if has_input {
+        let inputs = device_choices_of(audio, style, true, true);
+        if !inputs.is_empty() {
+            list.push(section_heading(&tr!("sound-input"), None, true));
+            list.extend(inputs);
+        }
+    }
+    list.extend(apps);
+    let mut parts: Vec<View<Message>> = vec![
+        title.into(),
+        column(sliders).spacing(COMPACT_PAGE_SPACING).into(),
+    ];
+    if !list.is_empty() {
+        parts.push(
+            scroll(Axis::Down, column(list).spacing(COMPACT_CHOICES_SPACING))
+                .max_content_size(LIST_HEIGHT)
+                .into(),
+        );
+    }
+    column(parts).spacing(COMPACT_PAGE_SPACING).into()
 }
 
 pub(super) fn slider_tile(tiles: Tiles, levels: Vec<View<Message>>) -> View<Message> {
