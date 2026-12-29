@@ -88,24 +88,16 @@ fn held_lens_constructors_respect_app_glass_and_shell_slider_flags() {
     assert_eq!(switch_lens.glass.frost, 0);
     let toggle_lens = HeldLens::toggle_pill(&on, 1).expect("toggle lens when app_glass on");
     assert_eq!(toggle_lens.glass.frost, 0);
-    let tab_lens = HeldLens::tab_capsule(&on).expect("tab glass when app_glass on");
-    let bar_glass = on.app_glass_surface(meridian_style::Tier::Bar);
-    assert_eq!(tab_lens.glass.frost, bar_glass.frost);
-    assert!(tab_lens.glass.frost > 0);
-    assert_eq!(tab_lens.fill, bar_glass.fill);
-    assert!(!tab_lens.glass.behind_window);
 
     assert!(HeldLens::level_pill(&shell_on).is_none());
     assert!(HeldLens::switch_thumb(&shell_on, true).is_none());
     assert!(HeldLens::toggle_pill(&shell_on, 1).is_none());
-    assert!(HeldLens::tab_capsule(&shell_on).is_none());
 
     for disabled in [&off, &master_off, &shell_off] {
         assert!(HeldLens::slider_thumb(disabled).is_none());
         assert!(HeldLens::level_pill(disabled).is_none());
         assert!(HeldLens::switch_thumb(disabled, true).is_none());
         assert!(HeldLens::toggle_pill(disabled, 1).is_none());
-        assert!(HeldLens::tab_capsule(disabled).is_none());
     }
 }
 

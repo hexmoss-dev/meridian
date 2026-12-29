@@ -102,28 +102,22 @@ fn keyed_tabs_spring_shuffle_and_recess_dragged_slot_preserving_width() {
     );
 }
 
-fn assert_dragged_tab_lens<M>(dragged_pill: &Node<M>, styled: &meridian_style::Style) {
-    let expected_shadow = crate::controls::cast(styled.lens().depth);
+fn assert_dragged_tab_flat<M>(dragged_pill: &Node<M>) {
+    assert_eq!(
+        dragged_pill.look.held_lens, None,
+        "in-bar dragged tab must not attach a held drag lens"
+    );
     assert!(
-        matches!(
-            &dragged_pill.sent.shadow,
-            Some((_, meridian_canvas::NodeData::Shadow(shadow)))
-                if (shadow.blur - expected_shadow.blur).abs() < 1e-4
-                    && shadow
-                        .color
-                        .iter()
-                        .zip(expected_shadow.color)
-                        .all(|(a, b)| (a - b).abs() < 1e-4)
-        ),
-        "in-bar dragged tab must lift into the drag lens shadow"
+        dragged_pill.sent.shadow.is_none(),
+        "in-bar dragged tab must not emit a drop shadow"
     );
     assert!(
         matches!(
             &dragged_pill.sent.group,
             Some((_, meridian_canvas::NodeData::Group(group)))
-                if group.scale.x > 1.0 && group.scale.y > 1.0
+                if (group.scale.x - 1.0).abs() < 1e-4 && (group.scale.y - 1.0).abs() < 1e-4
         ),
-        "in-bar dragged tab must keep drag lens lift scale"
+        "in-bar dragged tab must stay at 1.0 scale with no popup zoom"
     );
 }
 
@@ -224,9 +218,7 @@ fn assert_in_bar_tab_drag(app_glass: bool) {
     assert!(group_x(dragged_slot) > initial_x + 40.0);
 
     assert_tab_bar_glass_count(&root, &styled, expected_glass, "in-bar drag glass count");
-    if app_glass {
-        assert_dragged_tab_lens(dragged_pill, &styled);
-    }
+    assert_dragged_tab_flat(dragged_pill);
 
     assert_tab_tear_off_is_solid(&mut fingers, &mut root, &styled, start, t0);
 }
@@ -252,6 +244,10 @@ fn assert_tab_tear_off_is_solid(
     let mut preview_glass = Vec::new();
     collect_tab_glass(&preview_root, &mut preview_glass);
     assert_eq!(preview_glass.len(), 0, "tear-off preview must stay solid");
+    assert!(
+        preview_root.sent.shadow.is_none(),
+        "tear-off preview must not cast a drop shadow"
+    );
 }
 
 #[test]

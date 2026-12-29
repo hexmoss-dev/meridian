@@ -147,10 +147,7 @@ fn assert_glass_tab_bar(scheme: meridian_style::Scheme, shadows: bool) {
         );
         assert_eq!(pill.look.border, None);
         assert_eq!(pill.look.box_shadow, expected_shadow);
-        assert_eq!(
-            pill.look.held_lens,
-            crate::lens::HeldLens::tab_capsule(&style)
-        );
+        assert_eq!(pill.look.held_lens, None);
         assert_glass_tab_face(&pill.children[0], &style, scheme, index == 1);
     }
 
@@ -232,4 +229,91 @@ fn floating_tabs_fall_back_to_solid_surface_and_rim_when_app_glass_off() {
             }
         }
     }
+}
+
+#[test]
+fn vertical_wheel_scrolls_overflowing_tab_bar_even_over_vertical_page() {
+    use std::time::Instant;
+
+    use crate::{
+        WidgetLayout,
+        input::Fingers,
+        seat::Input,
+        tree::Shown,
+        view::{Align, Axis, Finger, Modifiers, ScrollSource, empty, scroll},
+    };
+
+    let tabs = (0..8).map(|i| format!("Document {i}"));
+    let bar: View<usize> = tab_bar(tabs, 0, |i| i, |i| 100 + i).into();
+    let overlaid: View<usize> = crate::overlay![
+        scroll(Axis::Down, empty().min_size(260.0, 600.0)),
+        bar.align(Align::Fill, Align::Start),
+    ]
+    .into();
+    let mut root = drawn(overlaid, 260.0, 200.0);
+
+    let read_offset = |node: &crate::tree::Node<usize>| match &node.shown {
+        Shown::Scroll(scrolled) => scrolled.offset,
+        _ => panic!("expected scroll node"),
+    };
+    let page_offset = |root: &crate::tree::Node<usize>| read_offset(&root.children[0]);
+    let tab_offset = |root: &crate::tree::Node<usize>| read_offset(&root.children[1].children[0]);
+
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+    let (mut told, mut lifts) = (Vec::new(), Vec::new());
+    fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 80.0,
+            y: 20.0,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    fingers.take(
+        &mut root,
+        &Input::Scroll {
+            dx: 0.0,
+            dy: 1.0,
+            notches: true,
+            keys: Modifiers::default(),
+            source: ScrollSource::Wheel,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert!(
+        tab_offset(&root) > 0.0,
+        "vertical wheel over overflowing TabBar must scroll horizontally"
+    );
+    assert!(
+        page_offset(&root).abs() < f32::EPSILON,
+        "vertical wheel over overlaid TabBar must not scroll the vertical page behind it"
+    );
+
+    let after_vertical = tab_offset(&root);
+    fingers.take(
+        &mut root,
+        &Input::Scroll {
+            dx: 1.0,
+            dy: 0.0,
+            notches: true,
+            keys: Modifiers::default(),
+            source: ScrollSource::Wheel,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert!(
+        tab_offset(&root) > after_vertical,
+        "horizontal wheel must continue scrolling overflowing TabBar"
+    );
 }
