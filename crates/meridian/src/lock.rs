@@ -244,6 +244,7 @@ impl State {
             crate::cursor::CursorIcon::Default,
         ));
         self.repoint(time);
+        self.sync_startup_cursor(now);
         self.update_keyboard_focus();
         self.prioritize(None);
         self.tty_refresh_policy();
@@ -259,6 +260,7 @@ impl State {
             .is_some_and(|locked| locked.monitors_only);
         self.unlocked_with_stream(monitors_only);
         self.repoint(InputTime::now());
+        self.sync_startup_cursor(Instant::now());
         self.update_keyboard_focus();
         self.prioritize(self.focused());
         self.tty_refresh_policy();

@@ -422,6 +422,7 @@ impl State {
         self.tell_covered_layers();
         let now = Instant::now();
         self.sync_suspended(now);
+        self.sync_startup_cursor(now);
         self.last_frame = advance_frame_grid(self.last_frame, now, self.refresh());
         let scale = self
             .shell

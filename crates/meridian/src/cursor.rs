@@ -10,6 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod startup;
+
+pub(crate) use self::startup::{LaunchEvent, LaunchId, StartupLaunches};
+#[cfg(test)]
+pub(crate) use self::startup::{STARTUP_GRACE, STARTUP_TIMEOUT};
+
 pub use cursor_icon::CursorIcon;
 use meridian_kms::drm::buffer::DrmFourcc;
 use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
@@ -44,6 +50,8 @@ pub enum CursorImage {
 pub struct Cursor {
     pub status: CursorImage,
     held: Option<CursorIcon>,
+    startup: bool,
+    reduced_motion: bool,
     theme: xcursor::CursorTheme,
     theme_name: String,
     size: u32,
@@ -97,6 +105,8 @@ impl Default for Cursor {
         let mut cursor = Self {
             status: CursorImage::Named(CursorIcon::Default),
             held: None,
+            startup: false,
+            reduced_motion: false,
             theme: xcursor::CursorTheme::load(&name),
             theme_name: name,
             size: theme_size(0),
@@ -135,13 +145,38 @@ impl Cursor {
         self.held = icon;
     }
 
+    /// Enables or clears the lower-priority app-startup [`CursorIcon::Progress`]
+    /// overlay; returns whether the state changed.
+    pub fn set_startup(&mut self, active: bool) -> bool {
+        if self.startup == active {
+            return false;
+        }
+        if active {
+            self.load(CursorIcon::Progress);
+            self.started = Instant::now();
+        }
+        self.startup = active;
+        true
+    }
+
+    /// Freezes multi-frame cursor playback on the first static frame when
+    /// reduced motion or disabled animations are active.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+    }
+
     /// What is shown now.
     pub fn shown(&self) -> CursorImage {
         if self.away || self.resting {
             return CursorImage::Hidden;
         }
-        self.held
-            .map_or_else(|| self.status.clone(), CursorImage::Named)
+        if let Some(icon) = self.held {
+            return CursorImage::Named(icon);
+        }
+        if self.startup && !matches!(self.status, CursorImage::Hidden) {
+            return CursorImage::Named(CursorIcon::Progress);
+        }
+        self.status.clone()
     }
 
     pub fn set_away(&mut self, away: bool) {
@@ -168,6 +203,9 @@ impl Cursor {
 
     /// Whether what is shown plays frames in turn.
     pub fn animated(&self) -> bool {
+        if self.reduced_motion {
+            return false;
+        }
         let CursorImage::Named(icon) = self.shown() else {
             return false;
         };
@@ -244,7 +282,7 @@ impl Cursor {
                     .and_then(Option::as_ref)
             })?;
         let length: Duration = shape.frames.iter().map(|frame| frame.delay).sum();
-        if length.is_zero() {
+        if self.reduced_motion || length.is_zero() {
             return shape.frames.first();
         }
         let mut into = Duration::from_nanos(

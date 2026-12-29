@@ -12,9 +12,12 @@ use meridian_desktop::{DesktopEntry, terminal};
 
 use super::State;
 use crate::{
+    cursor::{LaunchEvent, LaunchId},
     session,
     spawner::{self, Program, Started},
 };
+
+type LaunchTracker = (LaunchId, calloop::channel::Sender<LaunchEvent>);
 
 const CONFIG_DIRS_DEFAULT: &str = "/etc/xdg";
 
@@ -70,10 +73,20 @@ impl State {
         self.dispatch_command(command, |_| {});
     }
 
+    fn start_launch_tracker(&mut self, app_id: Option<String>) -> Option<LaunchTracker> {
+        if self.locked() {
+            return None;
+        }
+        let tx = self.startup_cursor.events_sender()?;
+        let launch = self.begin_spawner_launch(app_id, std::time::Instant::now());
+        Some((launch, tx))
+    }
+
     /// Runs a shell command that starts an app in a scope of its own under
     /// `app.slice`, pre-exec via `systemd-run --user --scope` when user
     /// systemd is running and no custom test bus overrides the session bus.
-    pub fn spawn_app(&self, command: &str, id: &str) {
+    pub fn spawn_app(&mut self, command: &str, id: &str) {
+        let tracker = self.start_launch_tracker(Some(id.to_owned()));
         dispatch_scoped(
             self.spawner.as_ref(),
             self.environment.clone(),
@@ -81,19 +94,25 @@ impl State {
             vec!["-c".into(), command.into()],
             id,
             None,
+            tracker,
         );
     }
 
     /// Resolves and starts the preferred terminal emulator off the compositor
     /// loop without requiring `xdg-terminal-exec`.
-    pub fn spawn_terminal(&self) {
+    pub fn spawn_terminal(&mut self) {
         let spawner = self.spawner.clone();
         let environment = self.environment.clone();
+        let tracker = self.start_launch_tracker(None);
+        let launch_id = tracker.as_ref().map(|(id, _)| *id);
         if let Err(error) = std::thread::Builder::new()
             .name("terminal-launch".to_owned())
-            .spawn(move || launch_terminal(spawner.as_ref(), &environment))
+            .spawn(move || launch_terminal_tracked(spawner.as_ref(), &environment, tracker))
         {
             tracing::warn!("cannot start terminal launcher thread: {error}");
+            if let Some(id) = launch_id {
+                self.complete_startup_launch_by_id(id, std::time::Instant::now());
+            }
         }
     }
 
@@ -179,6 +198,29 @@ fn dispatch_program(
     });
 }
 
+fn report_launch_named(tracker: Option<&LaunchTracker>, app_id: &str) {
+    if let Some((id, tx)) = tracker {
+        let _ = tx.send(LaunchEvent::Named {
+            id: *id,
+            app_id: app_id.to_owned(),
+        });
+    }
+}
+
+fn report_launch_started(tracker: Option<LaunchTracker>, started: Option<Started>) {
+    let Some((id, tx)) = tracker else {
+        return;
+    };
+    let event = match started {
+        Some(started) => LaunchEvent::Started {
+            id,
+            ended: started.ended,
+        },
+        None => LaunchEvent::Failed { id },
+    };
+    let _ = tx.send(event);
+}
+
 fn dispatch_scoped(
     spawner: Option<&spawner::Spawner>,
     environment: Vec<(OsString, OsString)>,
@@ -186,6 +228,7 @@ fn dispatch_scoped(
     args: Vec<OsString>,
     id: &str,
     description: Option<&str>,
+    tracker: Option<LaunchTracker>,
 ) {
     let custom_bus = session::bus_address(&environment, session::BusType::Session);
     if custom_bus.is_none() {
@@ -201,7 +244,7 @@ fn dispatch_scoped(
                 systemd_run.into(),
                 scoped_args,
                 id,
-                |_| {},
+                move |started| report_launch_started(tracker, started),
             );
             return;
         }
@@ -209,14 +252,17 @@ fn dispatch_scoped(
     let scope_id = id.to_owned();
     dispatch_program(spawner, environment, program, args, id, move |started| {
         let Some(started) = started else {
+            report_launch_started(tracker, None);
             return;
         };
+        let pid = started.pid;
+        report_launch_started(tracker, Some(started));
         let label = scope_id.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("app-scope".to_owned())
             .spawn(move || {
                 if let Some(bus) = session::bus(custom_bus.as_deref()) {
-                    session::put_in_scope(&bus, &scope_id, started.pid);
+                    session::put_in_scope(&bus, &scope_id, pid);
                 }
             })
         {
@@ -394,16 +440,27 @@ fn resolve_terminal_with(variable: impl Fn(&str) -> Option<OsString>) -> Option<
     })
 }
 
+#[cfg(test)]
 pub(crate) fn launch_terminal(
     spawner: Option<&spawner::Spawner>,
     environment: &[(OsString, OsString)],
 ) {
+    launch_terminal_tracked(spawner, environment, None);
+}
+
+fn launch_terminal_tracked(
+    spawner: Option<&spawner::Spawner>,
+    environment: &[(OsString, OsString)],
+    mut tracker: Option<LaunchTracker>,
+) {
     let Some(plan) = resolve_terminal(environment) else {
         tracing::warn!("no terminal emulator found");
+        report_launch_started(tracker, None);
         return;
     };
     match plan {
         TerminalLaunch::Env { id } => {
+            report_launch_named(tracker.as_ref(), &id);
             dispatch_scoped(
                 spawner,
                 environment.to_vec(),
@@ -411,6 +468,7 @@ pub(crate) fn launch_terminal(
                 vec!["-c".into(), "exec $TERMINAL".into()],
                 &id,
                 None,
+                tracker,
             );
         }
         TerminalLaunch::Commands {
@@ -418,6 +476,7 @@ pub(crate) fn launch_terminal(
             description,
             commands,
         } => {
+            report_launch_named(tracker.as_ref(), &id);
             for command in commands {
                 let Some((program, arguments)) = command.split_first() else {
                     continue;
@@ -430,18 +489,27 @@ pub(crate) fn launch_terminal(
                     args,
                     &id,
                     description.as_deref(),
+                    tracker.take(),
                 );
             }
+            if tracker.is_some() {
+                report_launch_started(tracker, None);
+            }
         }
-        TerminalLaunch::DbusActivate { app_id } => activate_dbus_terminal(environment, &app_id),
+        TerminalLaunch::DbusActivate { app_id } => {
+            report_launch_named(tracker.as_ref(), &app_id);
+            if !activate_dbus_terminal(environment, &app_id) {
+                report_launch_started(tracker, None);
+            }
+        }
     }
 }
 
-fn activate_dbus_terminal(environment: &[(OsString, OsString)], app_id: &str) {
+fn activate_dbus_terminal(environment: &[(OsString, OsString)], app_id: &str) -> bool {
     let address = session::bus_address(environment, session::BusType::Session);
     let Some(bus) = session::bus(address.as_deref()) else {
         tracing::warn!("no session bus to activate {app_id}");
-        return;
+        return false;
     };
     let path = meridian_desktop::launch::object_path(app_id);
     let data = HashMap::<&str, zbus::Variant<'_>>::new();
@@ -453,7 +521,9 @@ fn activate_dbus_terminal(environment: &[(OsString, OsString)], app_id: &str) {
         &(data,),
     )) {
         tracing::warn!("cannot activate {app_id}: {error}");
+        return false;
     }
+    true
 }
 
 #[cfg(test)]

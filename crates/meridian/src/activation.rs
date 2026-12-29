@@ -119,7 +119,10 @@ impl State {
         }) else {
             return false;
         };
-        tokens.remove(at);
+        let removed = tokens.remove(at);
+        if let Some(token) = removed {
+            self.complete_activation_launch(&token.name, Instant::now());
+        }
         true
     }
 
@@ -140,6 +143,9 @@ impl State {
             .iter()
             .position(|token| token.name == name)
             .map(|at| tokens.remove(at).expect("the token found"));
+        if token.is_some() {
+            self.complete_activation_launch(name, Instant::now());
+        }
         // A window not mapped yet takes the focus when it maps anyway.
         let Some(id) = self
             .shell
@@ -267,14 +273,18 @@ impl Requests<XdgActivationTokenV1> for Asking {
                 {
                     state.autostart_activated_app(app_id);
                 }
+                let now = Instant::now();
                 let name = unguessable_name();
+                if !state.locked() && for_input {
+                    state.begin_activation_launch(name.clone(), app_id.clone(), now);
+                }
                 let tokens = &mut state.activation.given;
                 if tokens.len() == KEPT {
                     tokens.pop_front();
                 }
                 tokens.push_back(Token {
                     name: name.clone(),
-                    made: Instant::now(),
+                    made: now,
                     for_input,
                     had_serial: serial.is_some(),
                     layer_press,
@@ -288,3 +298,6 @@ impl Requests<XdgActivationTokenV1> for Asking {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

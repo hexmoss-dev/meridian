@@ -87,3 +87,126 @@ fn read_cursor_file_bounds_regular_files_and_rejects_fifos() {
         "FIFO cursor entry must fail fast without blocking"
     );
 }
+
+fn synthetic_frame(delay_ms: u64, hotspot_x: f64) -> Frame {
+    Frame {
+        buffer: Pixels::new(vec![0; 16], DrmFourcc::Argb8888 as u32, (2, 2), 1),
+        size: Size::from((24.0, 24.0)),
+        hotspot: Point::from((hotspot_x, 0.0)),
+        delay: Duration::from_millis(delay_ms),
+    }
+}
+
+#[test]
+fn startup_cursor_precedence_and_reduced_motion_static_frame() {
+    let mut cursor = Cursor::default();
+    cursor.shapes.insert(
+        CursorIcon::Progress,
+        Some(Shape {
+            frames: vec![synthetic_frame(50, 1.0), synthetic_frame(50, 2.0)],
+        }),
+    );
+
+    assert_eq!(cursor.shown(), CursorImage::Named(CursorIcon::Default));
+    assert!(cursor.set_startup(true));
+    assert!(!cursor.set_startup(true), "idempotent activation");
+    assert_eq!(cursor.shown(), CursorImage::Named(CursorIcon::Progress));
+    assert!(cursor.animated(), "animated progress cursor drives frames");
+
+    let start = cursor.started;
+    let first = cursor
+        .frame(CursorIcon::Progress, start + Duration::from_millis(10))
+        .expect("frame 0");
+    let second = cursor
+        .frame(CursorIcon::Progress, start + Duration::from_millis(60))
+        .expect("frame 1");
+    assert_eq!(first.hotspot.x, 1.0);
+    assert_eq!(second.hotspot.x, 2.0);
+
+    cursor.set_reduced_motion(true);
+    assert!(
+        !cursor.animated(),
+        "reduced motion disables cursor frame ticking"
+    );
+    let frozen = cursor
+        .frame(CursorIcon::Progress, start + Duration::from_millis(60))
+        .expect("static first frame");
+    assert_eq!(frozen.hotspot.x, 1.0);
+
+    // Held overrides (resize edges, color picker) always take priority over startup progress.
+    cursor.hold(Some(CursorIcon::NwResize));
+    assert_eq!(cursor.shown(), CursorImage::Named(CursorIcon::NwResize));
+    cursor.hold(None);
+    assert_eq!(cursor.shown(), CursorImage::Named(CursorIcon::Progress));
+
+    // Hidden client status, pointer away, and resting stay hidden.
+    cursor.set(CursorImage::Hidden);
+    assert_eq!(cursor.shown(), CursorImage::Hidden);
+    cursor.set(CursorImage::Named(CursorIcon::Text));
+    assert_eq!(cursor.shown(), CursorImage::Named(CursorIcon::Progress));
+    cursor.set_away(true);
+    assert_eq!(cursor.shown(), CursorImage::Hidden);
+    cursor.set_away(false);
+    cursor.rest();
+    assert_eq!(cursor.shown(), CursorImage::Hidden);
+    cursor.used(Instant::now());
+    assert_eq!(cursor.shown(), CursorImage::Named(CursorIcon::Progress));
+
+    assert!(cursor.set_startup(false));
+    assert_eq!(cursor.shown(), CursorImage::Named(CursorIcon::Text));
+}
+
+#[test]
+fn startup_launches_honor_grace_delay_matching_timeout_and_bounds() {
+    let t0 = Instant::now();
+    let mut launches = StartupLaunches::default();
+
+    // Fast app completing inside the 120 ms grace window never activates Progress.
+    let (fast_id, _) = launches.begin(Some("tok-fast".into()), Some("org.example.Fast".into()), t0);
+    assert!(!launches.should_show(t0));
+    assert!(!launches.should_show(t0 + STARTUP_GRACE.saturating_sub(Duration::from_millis(1))));
+    assert_eq!(launches.next_deadline(t0), Some(t0 + STARTUP_GRACE));
+    launches.complete_by_token("tok-fast", t0 + Duration::from_millis(40));
+    assert!(!launches.contains(fast_id));
+    assert!(!launches.should_show(t0 + STARTUP_GRACE));
+    assert_eq!(launches.next_deadline(t0 + Duration::from_millis(40)), None);
+
+    // Concurrent launches: one typed xdg-activation token and one spawner launch.
+    let (tok_a, _) = launches.begin(Some("tok-a".into()), Some("org.example.Alpha".into()), t0);
+    let (spawn_b, _) = launches.begin(None, Some("beta".into()), t0 + Duration::from_millis(20));
+    let at_grace = t0 + STARTUP_GRACE;
+    assert!(launches.should_show(at_grace));
+    assert_eq!(launches.next_deadline(at_grace), Some(t0 + STARTUP_TIMEOUT));
+
+    // Mapping an app matching Beta clears only Beta, leaving Alpha pending.
+    launches.complete_on_map("org.example.Beta", at_grace);
+    assert!(!launches.contains(spawn_b));
+    assert!(launches.contains(tok_a));
+    assert!(launches.should_show(at_grace));
+
+    // An unrelated app mapping does not clear a typed activation token launch.
+    launches.complete_on_map("org.example.Unrelated", at_grace);
+    assert!(launches.contains(tok_a));
+
+    // Timeout expiry clears the remaining launch and drops the deadline.
+    let after_timeout = t0 + STARTUP_TIMEOUT;
+    assert!(!launches.should_show(after_timeout));
+    assert_eq!(launches.next_deadline(after_timeout), None);
+    launches.prune_expired(after_timeout);
+    assert_eq!(launches.len(), 0);
+
+    // Token-less spawns fall back to clearing on any mapped toplevel when names differ.
+    let (spawn_c, _) = launches.begin(None, Some("custom-wrapper".into()), t0);
+    launches.complete_on_map("org.example.ActualWindow", t0 + STARTUP_GRACE);
+    assert!(!launches.contains(spawn_c));
+
+    // Queue remains strictly bounded even under bursts of launches.
+    for index in 0..48 {
+        launches.begin(
+            Some(format!("burst-{index}")),
+            None,
+            t0 + Duration::from_millis(index),
+        );
+    }
+    assert_eq!(launches.len(), 32);
+}

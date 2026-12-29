@@ -219,7 +219,7 @@ impl State {
             .collect()
     }
 
-    fn spawn_words(&self, words: &[String]) -> Response {
+    fn spawn_words(&mut self, words: &[String]) -> Response {
         let command: Vec<String> = words.iter().map(|word| quoted(word)).collect();
         let program = words[0].rsplit('/').next().unwrap_or("command");
         self.spawn_app(&command.join(" "), program);

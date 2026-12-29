@@ -154,6 +154,7 @@ impl State {
         let (socket_name, killed_clients) = serve(display, &handle, listen)?;
         let seat = new_seat(&config.desktop.input)?;
         let pictures = attach_wallpaper_channel(&handle)?;
+        let startup_cursor = crate::cursor::StartupLaunches::attach(&handle)?;
 
         register_core_globals(&dh);
         let backend = build_backend(config, &handle, &dh)?;
@@ -185,6 +186,7 @@ impl State {
             app_menus: crate::app_menu::AppMenus::new(&dh),
             workspace_list: WorkspaceList::new(&dh),
             activation: crate::activation::Tokens::default(),
+            startup_cursor,
             autostart: crate::autostart::Autostart::new(config.tray_grace),
             exports: crate::foreign::Exports::default(),
             heads: Vec::new(),
