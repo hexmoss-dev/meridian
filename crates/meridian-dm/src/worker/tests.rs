@@ -129,3 +129,113 @@ fn session_wait_timeout_terminates_wedged_worker() {
         started.elapsed()
     );
 }
+
+struct RecordedDrop {
+    label: &'static str,
+    events: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Drop for RecordedDrop {
+    fn drop(&mut self) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(self.label);
+    }
+}
+
+fn dummy_session_tty() -> SessionTty {
+    SessionTty {
+        terminal: tempfile::tempfile().expect("tempfile creates"),
+        path: Some(CString::new("/dev/tty2").expect("cstring")),
+    }
+}
+
+fn run_recorded_session(
+    open_result: Result<(), WorkError>,
+    child_result: impl FnOnce(Option<SessionTty>) -> Result<ExitStatus, WorkError>,
+) -> (Result<ExitStatus, WorkError>, Vec<&'static str>) {
+    let events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let pam = RecordedDrop {
+        label: "close_pam",
+        events: Arc::clone(&events),
+    };
+    let outcome = run_authenticated_session(
+        pam,
+        || {
+            events.lock().unwrap().push("prepare_tty");
+            Ok(Some((
+                dummy_session_tty(),
+                RecordedDrop {
+                    label: "restore_tty",
+                    events: Arc::clone(&events),
+                },
+            )))
+        },
+        |_| {
+            events.lock().unwrap().push("open_session");
+            open_result
+        },
+        |_, tty| {
+            events.lock().unwrap().push("run_child");
+            child_result(tty)
+        },
+    );
+    let recorded = events.lock().unwrap().clone();
+    (outcome, recorded)
+}
+
+#[test]
+fn tty_is_prepared_before_pam_open_and_restored_after_pam_close() {
+    let (outcome, events) = run_recorded_session(Ok(()), |tty| {
+        assert!(tty.is_some());
+        Ok(Command::new("true").status().expect("true runs"))
+    });
+    assert!(outcome.expect("session succeeds").success());
+    assert_eq!(
+        events,
+        vec![
+            "prepare_tty",
+            "open_session",
+            "run_child",
+            "close_pam",
+            "restore_tty",
+        ]
+    );
+}
+
+#[test]
+fn pam_closes_before_tty_restore_when_spawn_fails() {
+    let (outcome, events) = run_recorded_session(Ok(()), |_| {
+        Err(WorkError::Start {
+            command: "/usr/bin/meridian --session".to_owned(),
+            source: io::Error::from_raw_os_error(libc::EACCES),
+        })
+    });
+    assert!(matches!(outcome, Err(WorkError::Start { .. })));
+    assert_eq!(
+        events,
+        vec![
+            "prepare_tty",
+            "open_session",
+            "run_child",
+            "close_pam",
+            "restore_tty",
+        ]
+    );
+}
+
+#[test]
+fn tty_restores_when_pam_open_session_fails() {
+    let (outcome, events) = run_recorded_session(
+        Err(WorkError::Pam(PamError::Failed(
+            "session denied".to_owned(),
+        ))),
+        |_| unreachable!("child must not spawn after PAM open fails"),
+    );
+    assert!(matches!(outcome, Err(WorkError::Pam(_))));
+    assert_eq!(
+        events,
+        vec!["prepare_tty", "open_session", "close_pam", "restore_tty"]
+    );
+}
