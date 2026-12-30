@@ -38,8 +38,8 @@ use self::layout::{lift, placed_pose};
 pub use self::palette::*;
 use self::row::View;
 pub use self::strip::WorkspaceThumbnail;
-pub(crate) use self::title::{DARK_INK, WHITE_INK, set_title, title_pill_rect};
-pub use self::title::{TITLE_MAX_WIDTH, TITLE_PAD_X, TITLE_PAD_Y, TITLE_PILL, Title};
+pub(crate) use self::title::{DARK_INK, WHITE_INK, set_title, set_title_within, title_pill_rect};
+pub use self::title::{TITLE_MAX_WIDTH, TITLE_PAD_X, TITLE_PILL, Title};
 
 #[derive(Debug)]
 pub struct Overview {

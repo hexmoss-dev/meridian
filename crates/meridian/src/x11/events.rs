@@ -441,6 +441,7 @@ impl State {
         }
         if title_changed {
             self.refresh_overview_title(Some(id));
+            self.refresh_switcher_title(Some(id));
         }
         if title_changed || class_changed {
             self.sync_window_refresh_cap(id);

@@ -194,6 +194,7 @@ fn switch_hdr_off_succeeds_even_if_restoring_eight_bit_fails() {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TestWindowSpec {
     pub(crate) app_id: &'static str,
+    pub(crate) title: &'static str,
     pub(crate) size: (i32, i32),
     pub(crate) min_size: Option<(i32, i32)>,
     pub(crate) max_size: Option<(i32, i32)>,
@@ -206,6 +207,7 @@ impl Default for TestWindowSpec {
     fn default() -> Self {
         Self {
             app_id: "org.example.Test",
+            title: "",
             size: (200, 160),
             min_size: None,
             max_size: None,
@@ -411,6 +413,9 @@ fn run_harness_client(
         let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, index);
         let toplevel = xdg_surface.get_toplevel(&qh, index);
         toplevel.set_app_id(spec.app_id.to_owned());
+        if !spec.title.is_empty() {
+            toplevel.set_title(spec.title.to_owned());
+        }
         if let Some((w, h)) = spec.min_size {
             toplevel.set_min_size(w, h);
         }
