@@ -1155,6 +1155,65 @@ fn unrevealed_or_hidden_layer_still_resets_glass_probe_when_inactive() {
 }
 
 #[test]
+fn adaptive_layer_reseeds_midtone_polarity_on_scheme_switch_without_new_reading() {
+    use crate::surface::{LayerOptions, LayerSurface};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, server) = spawn_layer_probe_stub((1000, 36), 146);
+    let display = Display::from_socket(client).expect("display");
+    let light_style = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    });
+    let dark_style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let options = LayerOptions::new();
+    let layer = LayerSurface::new(&display, &options);
+    display.roundtrip();
+
+    let bar = empty()
+        .min_size(1000.0, 36.0)
+        .adaptive_bar()
+        .align(Align::Start, Align::Start);
+    let mut view: View<()> = overlay![bar].into();
+    view.in_style(&light_style);
+    let mut shown = make_test_layer_shown("floating-bar", options, layer, view);
+
+    let mut typesetter = Typesetter::default();
+    let t0 = Instant::now();
+    shown.draw(&display, &mut typesetter, &light_style, &light_style, t0);
+    display.roundtrip();
+    let t1 = t0 + Duration::from_millis(16);
+    let _ = super::poll_shown_glass(&mut shown, &light_style, t1);
+    shown.draw(&display, &mut typesetter, &light_style, &light_style, t1);
+    assert!(
+        shown
+            .glass_polarity
+            .style_for(&light_style)
+            .glass_dark_ink()
+    );
+
+    // Switch Light -> Dark with no new compositor behind reading: mid-tone 146
+    // must re-seed to light ink for dark glass instead of staying dark ink.
+    let t2 = t1 + Duration::from_millis(16);
+    let (redescribe, wake) = super::poll_shown_glass(&mut shown, &dark_style, t2);
+    assert!(redescribe);
+    assert_eq!(wake, None);
+    assert!(
+        !shown.glass_polarity.style_for(&dark_style).glass_dark_ink(),
+        "floating adaptive bar switching Light -> Dark over mid-tone backdrop must use light ink"
+    );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
 fn floating_edge_bar_islands_merge_into_stable_strip_gauge() {
     use crate::{Insets, view::Glass};
 

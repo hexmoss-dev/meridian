@@ -731,6 +731,7 @@ pub(crate) fn poll_shown_glass<M: Clone + 'static>(
         return (false, None);
     }
     if inactive {
+        shown.glass_polarity.follow_scheme(base_style);
         shown.glass_snap = false;
         reset_popup_polarities(&mut shown.drawn.popups);
         return (false, None);

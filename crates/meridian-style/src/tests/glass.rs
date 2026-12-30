@@ -621,6 +621,73 @@ fn initial_opposite_reading_does_not_arm_settle_cooldown() {
 }
 
 #[test]
+fn backdrop_polarity_reseeds_midband_on_scheme_switch_while_keeping_extremes() {
+    use std::time::{Duration, Instant};
+
+    let light_glass = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    });
+    let dark_glass = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let t0 = Instant::now();
+
+    // Mid-tone backdrop (146/255 inside 139..=165) starts dark ink in Light
+    // scheme, then switches to light ink on Dark scheme even without a fresh
+    // compositor reading.
+    let mut mid = BackdropPolarity::new();
+    mid.mark_revealed();
+    assert_eq!(
+        mid.update_at(&light_glass, 146, t0),
+        PolarityChange::Unchanged
+    );
+    assert!(mid.dark_ink(&light_glass));
+    assert_eq!(
+        mid.tick_at(&dark_glass, t0 + Duration::from_millis(16)),
+        PolarityChange::Changed { snap: false }
+    );
+    assert!(!mid.dark_ink(&dark_glass));
+    assert!(!mid.style_for(&dark_glass).glass_dark_ink());
+    // Switching back to Light re-seeds to dark ink via follow_scheme.
+    assert_eq!(
+        mid.follow_scheme(&light_glass),
+        PolarityChange::Changed { snap: false }
+    );
+    assert!(mid.dark_ink(&light_glass));
+    assert_eq!(mid.follow_scheme(&light_glass), PolarityChange::Unchanged);
+
+    // Decisive bright backdrop (>= 166) stays dark ink when switching Light -> Dark.
+    let mut bright = BackdropPolarity::new();
+    bright.mark_revealed();
+    assert_eq!(
+        bright.update_at(&light_glass, 240, t0),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(
+        bright.tick_at(&dark_glass, t0 + Duration::from_millis(16)),
+        PolarityChange::Unchanged
+    );
+    assert!(bright.dark_ink(&dark_glass));
+
+    // Decisive dark backdrop (<= 138) stays light ink when switching Dark -> Light.
+    let mut dark = BackdropPolarity::new();
+    dark.mark_revealed();
+    assert_eq!(
+        dark.update_at(&dark_glass, 10, t0),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(
+        dark.tick_at(&light_glass, t0 + Duration::from_millis(16)),
+        PolarityChange::Unchanged
+    );
+    assert!(!dark.dark_ink(&light_glass));
+}
+
+#[test]
 fn backdrop_polarity_snaps_on_first_open_supports_app_glass_and_bypasses_opaque() {
     use std::time::Instant;
 
