@@ -30,6 +30,8 @@ use wayland_server::protocol::wl_surface::WlSurface;
 #[cfg(test)]
 use self::overview::overview_highlight_shapes;
 #[cfg(test)]
+pub(crate) use self::overview::spread_stretch_resolution;
+#[cfg(test)]
 use self::window::{frame_covered_by, window_covers_interior};
 use self::{
     rounded::{Radii, RoundedRect, shaped},

@@ -141,10 +141,8 @@ impl Painter<'_> {
         let chrome_end = self.elements.len();
         self.rotate_elements(chrome_start..chrome_end, pose);
         let prev_resolution = self.stretch_resolution;
-        self.stretch_resolution = overview
-            .card_scale(window.id, window.frame())
-            .filter(|&scale| scale <= HALF_RES_CARD_SCALE)
-            .map_or(1.0, |_| 0.5);
+        self.stretch_resolution =
+            spread_stretch_resolution(overview, window.id, window.frame(), pose);
         self.window(window, pose, dimmed);
         self.stretch_resolution = prev_resolution;
     }
@@ -568,6 +566,33 @@ fn zoomed_sample(texture: &Texture, scale: f64) -> Sampled<Texture> {
         ),
         transform: Transform::Normal,
         content: None,
+    }
+}
+
+pub(crate) fn spread_stretch_resolution(
+    overview: &Overview,
+    id: WindowId,
+    real: Rectangle<i32, Logical>,
+    pose: Pose,
+) -> f64 {
+    if real.size.w <= 0 || real.size.h <= 0 {
+        return 1.0;
+    }
+    if overview
+        .card_scale(id, real)
+        .is_none_or(|scale| scale > HALF_RES_CARD_SCALE)
+    {
+        return 1.0;
+    }
+    if overview.active && !overview.scrubbing() {
+        return 0.5;
+    }
+    let pose_scale = (pose.frame.size.w / f64::from(real.size.w))
+        .max(pose.frame.size.h / f64::from(real.size.h));
+    if pose_scale <= HALF_RES_CARD_SCALE {
+        0.5
+    } else {
+        1.0
     }
 }
 
