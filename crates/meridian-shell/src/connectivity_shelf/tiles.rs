@@ -399,9 +399,8 @@ fn transfer_icon_names(transfer: &TransferInfo) -> Vec<String> {
 }
 
 pub(super) fn has_pending_ask(snapshot: &ConnectSnapshot, dismissed: &HashSet<String>) -> bool {
-    snapshot.pairing_prompt.is_some()
-        || snapshot
-            .visible_transfers(dismissed)
-            .iter()
-            .any(|transfer| transfer.state == TransferState::PendingApproval)
+    snapshot
+        .visible_transfers(dismissed)
+        .iter()
+        .any(|transfer| transfer.state == TransferState::PendingApproval)
 }

@@ -17,10 +17,7 @@ use super::{
         MenuTarget, TAILSCALE_TEXT, device_context_menu, device_hover_popover,
         empty_grid_context_menu, status_dot,
     },
-    model::{
-        ConnectSnapshot, PairedDeviceInfo, PairingPrompt, TransportKind, format_pairing_code,
-        summarize,
-    },
+    model::{ConnectSnapshot, PairedDeviceInfo, TransportKind, summarize},
     tiles::{GridViewState, TILE_HEIGHT, build_populated_grid},
 };
 
@@ -113,15 +110,11 @@ pub(super) fn build_shelf_card(
     motion_style: meridian_motion::MotionStyle,
 ) -> View<Message> {
     let summary = summarize(state.snapshot, state.dismissed);
-    let mut sections = vec![build_top_strip(
-        device_pills_strip(state),
-        summary.has_finished,
-    )];
-    if let Some(prompt) = &state.snapshot.pairing_prompt {
-        sections.push(pairing_banner(prompt));
-    }
-    sections.push(divider());
-    sections.push(items_grid(state, summary.has_finished));
+    let sections = vec![
+        build_top_strip(device_pills_strip(state), summary.has_finished),
+        divider(),
+        items_grid(state, summary.has_finished),
+    ];
 
     crate::motion::apply_card_pose(
         overlay![column(sections).spacing(8.0).margin(SHELF_PADDING)]
@@ -354,74 +347,6 @@ fn style_device_pill(
         .background(fill)
         .border(1.0, border_paint);
     if online { pill } else { pill.opacity(0.55) }
-}
-
-fn pairing_banner(prompt: &PairingPrompt) -> View<Message> {
-    let content = match &prompt.code {
-        Some(code) => pairing_code_row(&prompt.session_id, &prompt.peer_name, code),
-        None => pairing_request_row(&prompt.session_id, &prompt.peer_name),
-    };
-    overlay![content.margin(Insets {
-        top: 7.0,
-        right: 10.0,
-        bottom: 7.0,
-        left: 10.0,
-    })]
-    .radius(10.0)
-    .background(paint::ACCENT_SOFT)
-    .border(1.0, paint::ACCENT)
-    .into()
-}
-
-fn pairing_code_row(session_id: &str, peer_name: &str, code: &str) -> View<Message> {
-    let formatted = format_pairing_code(code);
-    row![
-        column![
-            label(tr!(
-                "connectivity-shelf-pairing-code",
-                code = &formatted,
-                device = peer_name
-            ))
-            .font(Font::SMALL.size(9.8))
-            .ellipsize(),
-            label(formatted)
-                .font(Font::MONOSPACE.size(16.0).bold())
-                .foreground(paint::ACCENT_TEXT),
-        ]
-        .spacing(2.0)
-        .expand_width(),
-        button(tr!("cancel"))
-            .small()
-            .on_press(Message::CancelPairing(session_id.to_owned()))
-            .align(Align::End, Align::Center),
-    ]
-    .spacing(8.0)
-    .align(Align::Fill, Align::Center)
-    .into()
-}
-
-fn pairing_request_row(session_id: &str, peer_name: &str) -> View<Message> {
-    row![
-        label(tr!(
-            "connectivity-shelf-pairing-request",
-            device = peer_name
-        ))
-        .font(Font::BODY.weight(Weight::SEMI_BOLD).size(10.5))
-        .ellipsize()
-        .expand_width()
-        .align(Align::Start, Align::Center),
-        button(tr!("connectivity-shelf-accept"))
-            .small()
-            .suggested()
-            .on_press(Message::AcceptPairing(session_id.to_owned())),
-        button(tr!("deny"))
-            .small()
-            .destructive()
-            .on_press(Message::CancelPairing(session_id.to_owned())),
-    ]
-    .spacing(6.0)
-    .align(Align::Fill, Align::Center)
-    .into()
 }
 
 pub(super) fn build_top_strip(pills: View<Message>, has_finished: bool) -> View<Message> {

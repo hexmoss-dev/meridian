@@ -1868,8 +1868,6 @@ connectivity-shelf-copy-path = Копировать путь
 connectivity-shelf-copy-link = Копировать ссылку
 connectivity-shelf-cancel-transfer = Отменить передачу
 connectivity-shelf-remove = Убрать с полки
-connectivity-shelf-pairing-request = { $device } запрашивает сопряжение
-connectivity-shelf-pairing-code = Введите { $code } на { $device } для завершения сопряжения
 connectivity-shelf-peers-online =
     { $count ->
         [one] { $count } в сети

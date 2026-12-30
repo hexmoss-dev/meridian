@@ -17,7 +17,7 @@ use meridian_toolkit::DropData;
 use zbus::Connection;
 
 use super::model::{
-    ConnectNotice, ConnectSnapshot, PairingPrompt, TransferState, merge_incoming_transfer_ids,
+    ConnectNotice, ConnectSnapshot, TransferState, merge_incoming_transfer_ids,
     parse_paired_devices, parse_transfers,
 };
 use crate::config;
@@ -111,13 +111,12 @@ impl ConnectClient {
     }
 
     #[cfg(test)]
-    pub(super) fn apply_pairing_signal(&self, session_id: String, state: &str, peer_name: String) {
-        self.handle_pairing_signal(session_id, state, peer_name);
-    }
-
-    #[cfg(test)]
-    pub(super) fn apply_pairing_code(&self, session_id: &str, code: String, expires_at: u64) {
-        self.set_pairing_code(session_id, code, expires_at);
+    pub(super) async fn dispatch_test_signal(
+        &self,
+        connection: &Connection,
+        message: &zbus::Message,
+    ) {
+        dispatch_signal(connection, self, message).await;
     }
 
     #[cfg(test)]
@@ -187,12 +186,6 @@ impl ConnectClient {
 
     pub(crate) fn dismiss_transfer(&self, id: &str) {
         if self.dismissed.borrow_mut().insert(id.to_owned()) {
-            self.notify(ConnectNotice::StateChanged);
-        }
-    }
-
-    pub(crate) fn clear_pairing_prompt(&self) {
-        if self.snapshot.borrow_mut().pairing_prompt.take().is_some() {
             self.notify(ConnectNotice::StateChanged);
         }
     }
@@ -286,38 +279,6 @@ impl ConnectClient {
         });
     }
 
-    pub(crate) fn accept_pairing_request(self: &Rc<Self>, session_id: String) {
-        if !self.can_call_bus() {
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        meridian_loop::spawn(async move {
-            match call_method::<(String, String, u64)>("AcceptPairingRequest", &(session_id,)).await
-            {
-                Ok((id, code, expires_at)) => {
-                    if let Some(client) = weak.upgrade() {
-                        client.set_pairing_code(&id, code, expires_at);
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!("AcceptPairingRequest failed: {error}");
-                }
-            }
-        });
-    }
-
-    pub(crate) fn cancel_pairing(self: &Rc<Self>, session_id: String) {
-        self.clear_pairing_prompt();
-        if !self.can_call_bus() {
-            return;
-        }
-        meridian_loop::spawn(async move {
-            if let Err(error) = call_void("CancelPairing", &(session_id,)).await {
-                tracing::warn!("CancelPairing failed: {error}");
-            }
-        });
-    }
-
     pub(crate) fn push_clipboard(&self, mime_type: String, payload: Vec<u8>) {
         if !self.can_call_bus() || payload.is_empty() {
             return;
@@ -340,7 +301,6 @@ impl ConnectClient {
                 snapshot.available = false;
                 snapshot.devices.clear();
                 snapshot.transfers.clear();
-                snapshot.pairing_prompt = None;
             }
             true
         };
@@ -371,7 +331,6 @@ impl ConnectClient {
         snapshot.available = false;
         snapshot.devices.clear();
         snapshot.transfers.clear();
-        snapshot.pairing_prompt = None;
         drop(snapshot);
         self.seen_transfers.borrow_mut().clear();
         self.transfers_seeded.set(false);
@@ -425,46 +384,6 @@ impl ConnectClient {
         snapshot.locked = locked;
         drop(snapshot);
         self.notify(ConnectNotice::StateChanged);
-    }
-
-    fn handle_pairing_signal(&self, session_id: String, state: &str, peer_name: String) {
-        let mut snapshot = self.snapshot.borrow_mut();
-        match state {
-            "requested" => {
-                snapshot.pairing_prompt = Some(PairingPrompt {
-                    session_id,
-                    peer_name,
-                    code: None,
-                    expires_at: None,
-                });
-                drop(snapshot);
-                self.notify(ConnectNotice::IncomingPairing);
-            }
-            "paired" | "canceled" | "failed" => {
-                let matches = snapshot
-                    .pairing_prompt
-                    .as_ref()
-                    .is_some_and(|prompt| prompt.session_id == session_id);
-                if matches {
-                    snapshot.pairing_prompt = None;
-                    drop(snapshot);
-                    self.notify(ConnectNotice::StateChanged);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn set_pairing_code(&self, session_id: &str, code: String, expires_at: u64) {
-        let mut snapshot = self.snapshot.borrow_mut();
-        if let Some(prompt) = snapshot.pairing_prompt.as_mut()
-            && prompt.session_id == session_id
-        {
-            prompt.code = Some(code);
-            prompt.expires_at = Some(expires_at);
-            drop(snapshot);
-            self.notify(ConnectNotice::StateChanged);
-        }
     }
 
     fn notify(&self, notice: ConnectNotice) {
@@ -536,13 +455,10 @@ async fn dispatch_signal(connection: &Connection, client: &ConnectClient, messag
         Some("DevicesChanged" | "DiscoveryChanged") => refresh_devices(connection, client).await,
         Some("TransferUpdated") => refresh_transfers(connection, client).await,
         Some("PairingStateChanged") => {
-            if let Ok((session_id, state, peer_name)) =
-                message.body().deserialize::<(String, String, String)>()
+            if let Ok((_, state, _)) = message.body().deserialize::<(String, String, String)>()
+                && state == "paired"
             {
-                client.handle_pairing_signal(session_id, &state, peer_name);
-                if state == "paired" {
-                    refresh_devices(connection, client).await;
-                }
+                refresh_devices(connection, client).await;
             }
         }
         Some("LockStateChanged") => {

@@ -198,8 +198,6 @@ enum Message {
     MenuAction(MenuAction),
     AcceptTransfer(String),
     DenyTransfer(String),
-    AcceptPairing(String),
-    CancelPairing(String),
     ClearFinished,
     Toggle(Option<String>),
     Open(Option<String>),
@@ -320,10 +318,7 @@ impl ShelfApp {
         let mut changed = true;
         changed |= self.sync_suppression();
         changed |= self.sync_pending_ask();
-        if matches!(
-            notice,
-            ConnectNotice::IncomingTransfer | ConnectNotice::IncomingPairing
-        ) {
+        if matches!(notice, ConnectNotice::IncomingTransfer) {
             let transition = self.machine.incoming_activity();
             changed |= self.apply_transition(transition);
         }
@@ -714,12 +709,6 @@ impl ShelfApp {
         match message {
             Message::AcceptTransfer(id) => self.shell.connectivity.accept_transfer(id),
             Message::DenyTransfer(id) => self.shell.connectivity.deny_transfer(id),
-            Message::AcceptPairing(session_id) => {
-                self.shell.connectivity.accept_pairing_request(session_id);
-            }
-            Message::CancelPairing(session_id) => {
-                self.shell.connectivity.cancel_pairing(session_id);
-            }
             Message::ClearFinished => self.shell.connectivity.clear_finished_transfers(),
             _ => {}
         }

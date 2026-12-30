@@ -17,9 +17,8 @@ use super::{
     model::{
         ConnectNotice, ConnectSnapshot, PairedDeviceInfo, TransferDirection, TransferInfo,
         TransferKind, TransferState, TransportKind, extract_drop_link, format_bytes, format_eta,
-        format_pairing_code, format_saved_path, format_speed, is_http_url,
-        merge_incoming_transfer_ids, parse_drop_uris, parse_paired_devices, parse_transfers,
-        summarize, transfer_meta_line,
+        format_saved_path, format_speed, is_http_url, merge_incoming_transfer_ids, parse_drop_uris,
+        parse_paired_devices, parse_transfers, summarize, transfer_meta_line,
     },
     state::{
         AUTO_HIDE_GRACE, ShelfConfig, ShelfStateMachine, ShelfSuppression, ShelfTimer,
@@ -513,7 +512,6 @@ fn transfer_parsing_summary_and_incoming_detection_work() {
             transport: TransportKind::Lan,
         }],
         transfers: parsed.clone(),
-        pairing_prompt: None,
     };
     let dismissed = HashSet::new();
     let summary = summarize(&snapshot, &dismissed);
@@ -547,9 +545,6 @@ fn transfer_formatting_covers_bytes_speed_eta_folder_counts_and_paths() {
     assert!(format_eta(Some(18)).contains("18"));
     assert!(format_eta(Some(125)).contains('2'));
     assert!(format_eta(Some(125)).contains('5'));
-
-    assert_eq!(format_pairing_code("123456"), "123 456");
-    assert_eq!(format_pairing_code("1234"), "1234");
 
     let home = meridian_dirs::home();
     let saved = home.join("Downloads/Meridian/photo.png");
@@ -886,7 +881,6 @@ fn transfer_tiles_keep_uniform_height_and_show_only_icon_and_title() {
         locked: false,
         devices: vec![sample_device(true, "both")],
         transfers: vec![ask, running, done, failed],
-        pairing_prompt: None,
     };
     let driver = meridian_toolkit::testing::Driver::with_size(524.0, 200.0, move |_| TileHarness {
         snapshot,
@@ -1145,7 +1139,6 @@ fn pending_ask_tile_renders_accept_and_deny_buttons_while_completed_tiles_do_not
         locked: false,
         devices: Vec::new(),
         transfers: vec![ask, done],
-        pairing_prompt: None,
     };
     let mut driver =
         meridian_toolkit::testing::Driver::with_size(420.0, 140.0, move |_| TileHarness {
@@ -1183,10 +1176,7 @@ fn pending_ask_tile_renders_accept_and_deny_buttons_while_completed_tiles_do_not
     assert_eq!(driver.with(|s| s.denied.clone()), vec!["t-ask".to_owned()]);
 }
 
-#[test]
-fn connect_client_reads_devices_transfers_and_pairing_over_mock_dbus() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let bus = meridian_testing::Bus::start(dir.path());
+fn start_mock_connect_service(address: &str) -> meridian_testing::Service {
     let introspection = format!(
         r#"<interface name="{INTERFACE_NAME}">
             <property name="Locked" type="b" access="read"/>
@@ -1194,6 +1184,7 @@ fn connect_client_reads_devices_transfers_and_pairing_over_mock_dbus() {
             <method name="ListTransfers"><arg type="aa{{sv}}" direction="out"/></method>
         </interface>"#
     );
+    let device_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let devices_reply = vec![device_dict(
         "d1",
         "workstation",
@@ -1202,6 +1193,10 @@ fn connect_client_reads_devices_transfers_and_pairing_over_mock_dbus() {
         &["192.168.1.42"],
         &[],
     )];
+    let paired_devices_reply = vec![
+        device_dict("d1", "workstation", true, "lan", &["192.168.1.42"], &[]),
+        device_dict("d2", "pipa", true, "lan", &["192.168.1.43"], &[]),
+    ];
     let transfers_reply = vec![transfer_dict(
         "t1",
         "d1",
@@ -1211,13 +1206,21 @@ fn connect_client_reads_devices_transfers_and_pairing_over_mock_dbus() {
         "design-assets",
         "running",
     )];
-    let _service = meridian_testing::Service::builder(BUS_NAME)
+    meridian_testing::Service::builder(BUS_NAME)
         .object_with_properties(
             OBJECT_PATH,
             &introspection,
             [("Locked", meridian_testing::value(false))],
             move |call, _| match call.method.as_str() {
-                "ListPairedDevices" => Ok(meridian_testing::Reply::with((devices_reply.clone(),))),
+                "ListPairedDevices" => {
+                    let count = device_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let reply = if count == 0 {
+                        devices_reply.clone()
+                    } else {
+                        paired_devices_reply.clone()
+                    };
+                    Ok(meridian_testing::Reply::with((reply,)))
+                }
                 "ListTransfers" => Ok(meridian_testing::Reply::with((transfers_reply.clone(),))),
                 other => Err((
                     "org.freedesktop.DBus.Error.UnknownMethod".to_owned(),
@@ -1225,7 +1228,14 @@ fn connect_client_reads_devices_transfers_and_pairing_over_mock_dbus() {
                 )),
             },
         )
-        .start(bus.address());
+        .start(address)
+}
+
+#[test]
+fn connect_client_reads_devices_and_transfers_and_ignores_pairing_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(dir.path());
+    let _service = start_mock_connect_service(bus.address());
 
     let mut running = meridian_loop::Loop::new().expect("loop");
     let address = bus.address().to_owned();
@@ -1236,12 +1246,32 @@ fn connect_client_reads_devices_transfers_and_pairing_over_mock_dbus() {
     let done = std::rc::Rc::new(std::cell::Cell::new(false));
     let finished = std::rc::Rc::clone(&done);
     let synced_client = std::rc::Rc::clone(&client);
+    let signal_notices = std::rc::Rc::clone(&notices);
     meridian_loop::spawn(async move {
         let connection = zbus::connection::Builder::address(address.as_str())
             .build()
             .await
             .expect("bus connection");
         synced_client.sync_from(&connection).await;
+        signal_notices.borrow_mut().clear();
+
+        let requested = zbus::Message::signal(OBJECT_PATH, INTERFACE_NAME, "PairingStateChanged")
+            .build(&("s1", "requested", "pipa"))
+            .expect("requested signal");
+        synced_client
+            .dispatch_test_signal(&connection, &requested)
+            .await;
+        assert!(
+            signal_notices.borrow().is_empty(),
+            "pairing requests must be handled in Settings, not wake the Connectivity Shelf"
+        );
+
+        let paired = zbus::Message::signal(OBJECT_PATH, INTERFACE_NAME, "PairingStateChanged")
+            .build(&("s1", "paired", "pipa"))
+            .expect("paired signal");
+        synced_client
+            .dispatch_test_signal(&connection, &paired)
+            .await;
         finished.set(true);
     });
     running.turn_until(|| done.get());
@@ -1249,24 +1279,14 @@ fn connect_client_reads_devices_transfers_and_pairing_over_mock_dbus() {
     let snapshot = client.snapshot();
     assert!(snapshot.available);
     assert!(!snapshot.locked);
-    assert_eq!(snapshot.devices.len(), 1);
-    assert_eq!(snapshot.devices[0].name, "workstation");
+    assert_eq!(snapshot.devices.len(), 2);
+    assert!(snapshot.devices.iter().any(|device| device.name == "pipa"));
     assert_eq!(snapshot.transfers.len(), 1);
     assert_eq!(snapshot.transfers[0].title, "design-assets");
-
-    client.apply_pairing_signal("s1".to_owned(), "requested", "pipa".to_owned());
-    assert!(notices.borrow().contains(&ConnectNotice::IncomingPairing));
-    client.apply_pairing_code("s1", "482913".to_owned(), 999);
-    assert_eq!(
-        client
-            .snapshot()
-            .pairing_prompt
-            .as_ref()
-            .and_then(|p| p.code.as_deref()),
-        Some("482913")
+    assert!(
+        !notices.borrow().contains(&ConnectNotice::IncomingTransfer),
+        "pairing completion must refresh devices without triggering incoming transfer auto-show"
     );
-    client.apply_pairing_signal("s1".to_owned(), "paired", "pipa".to_owned());
-    assert!(client.snapshot().pairing_prompt.is_none());
 }
 
 #[test]
