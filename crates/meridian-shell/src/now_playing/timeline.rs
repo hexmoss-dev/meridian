@@ -8,11 +8,12 @@ use meridian_mpris::Playing;
 /// `Position` replies from slow players cannot snap the scrubber back.
 const SEEK_SETTLE_GRACE: Duration = Duration::from_millis(750);
 
-type TrackKey = (String, String, String, String, i64);
+type TrackKey = (String, String, String, String);
 
 pub(super) struct Timeline {
     position: (i64, Instant),
     playing: bool,
+    optimistic_playing: Option<bool>,
     length: i64,
     rate: f64,
     jumps: u64,
@@ -27,6 +28,7 @@ impl Timeline {
         Self {
             position: (0, now),
             playing: false,
+            optimistic_playing: None,
             length: 0,
             rate: 1.0,
             jumps: 0,
@@ -68,20 +70,29 @@ impl Timeline {
             self.position = (0, now);
             self.seeking = None;
             self.seek_grace_until = None;
+            self.optimistic_playing = None;
             self.position_gen = self.position_gen.wrapping_add(1);
         } else if state_flipped || rate_changed {
             let current = self.extrapolated(now);
             self.position = (current, now);
+            if state_flipped {
+                self.optimistic_playing = None;
+            }
+            self.position_gen = self.position_gen.wrapping_add(1);
         }
 
         self.playing = next_playing;
         self.length = next_length;
         self.rate = next_rate;
+        if !track_changed && self.length > 0 {
+            self.position.0 = self.clamp(self.position.0);
+        }
 
         let jumped = jumps != self.jumps;
         self.jumps = jumps;
         let mut need_seek_poll = false;
         if jumped && self.seeking.is_none() {
+            self.position_gen = self.position_gen.wrapping_add(1);
             if let Some((pos, at)) = seeked {
                 self.position = (self.clamp(pos), at);
                 self.seek_grace_until = None;
@@ -91,18 +102,19 @@ impl Timeline {
         }
 
         open && self.should_poll(now)
-            && (track_changed || need_seek_poll || (state_flipped && self.playing))
+            && (track_changed || need_seek_poll || state_flipped || rate_changed)
     }
 
     /// Re-anchors the timeline when an optimistic play/pause toggle updates
     /// the displayed playback state before D-Bus confirms it.
-    pub(super) fn set_optimistic_playing(&mut self, playing: bool, now: Instant) {
-        if playing == self.playing {
-            return;
+    pub(super) fn set_optimistic_playing(&mut self, playing: Option<bool>, now: Instant) {
+        let next_effective = playing.unwrap_or(self.playing);
+        if next_effective != self.effective_playing() {
+            let current = self.extrapolated(now);
+            self.position = (current, now);
+            self.position_gen = self.position_gen.wrapping_add(1);
         }
-        let current = self.extrapolated(now);
-        self.position = (current, now);
-        self.playing = playing;
+        self.optimistic_playing = playing;
     }
 
     /// Handles a slider drag or release event. Returns `Some(microseconds)`
@@ -171,9 +183,13 @@ impl Timeline {
         (pos, self.length, share)
     }
 
+    fn effective_playing(&self) -> bool {
+        self.optimistic_playing.unwrap_or(self.playing)
+    }
+
     fn extrapolated(&self, now: Instant) -> i64 {
         let (said, at) = self.position;
-        let delta = if self.playing {
+        let delta = if self.effective_playing() {
             let elapsed_us =
                 i64::try_from(now.saturating_duration_since(at).as_micros()).unwrap_or(i64::MAX);
             (elapsed_us as f64 * self.rate) as i64
@@ -204,7 +220,6 @@ fn track_key(playing: Option<&Playing>) -> TrackKey {
                 p.track_id.clone(),
                 p.title.clone(),
                 p.artist.clone(),
-                p.length.max(0),
             )
         })
         .unwrap_or_default()
