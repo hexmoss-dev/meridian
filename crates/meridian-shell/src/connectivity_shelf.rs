@@ -186,6 +186,8 @@ enum Message {
     DwellElapsed,
     HideGraceElapsed,
     PlateHover(bool),
+    PlateInteracted,
+    PlateScrolled(f32),
     DragTarget(Option<DropTarget>),
     DragLeft(DropTarget),
     DeviceDrop(String, DropData),
@@ -705,6 +707,11 @@ impl ShelfApp {
         self.apply_transition(transition)
     }
 
+    fn handle_plate_interaction(&mut self, message: &Message) -> Option<bool> {
+        let transition = touch_interaction_transition(&mut self.machine, message)?;
+        Some(self.apply_transition(transition))
+    }
+
     fn handle_connect_action(&self, message: Message) {
         match message {
             Message::AcceptTransfer(id) => self.shell.connectivity.accept_transfer(id),
@@ -713,6 +720,24 @@ impl ShelfApp {
             _ => {}
         }
     }
+}
+
+fn touch_interaction_transition(
+    machine: &mut ShelfStateMachine,
+    message: &Message,
+) -> Option<ShelfTransition> {
+    let interacted = match message {
+        Message::PlateInteracted => true,
+        // `Scroll::on_scrolled` reports offset 0.0 on initial layout; ignore
+        // zero offsets so auto-shown shelves are not pinned before user input.
+        Message::PlateScrolled(offset) => *offset > 0.0,
+        _ => return None,
+    };
+    Some(if interacted {
+        machine.touch_interacted()
+    } else {
+        ShelfTransition::default()
+    })
 }
 
 impl Component for ShelfApp {
@@ -728,6 +753,9 @@ impl Component for ShelfApp {
 
     fn update_changed(&mut self, message: Message) -> bool {
         if let Some(changed) = self.handle_system_message(message.clone()) {
+            return changed;
+        }
+        if let Some(changed) = self.handle_plate_interaction(&message) {
             return changed;
         }
         if let Some(changed) = self.handle_pointer_message(message.clone()) {
