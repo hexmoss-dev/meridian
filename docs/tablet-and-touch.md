@@ -89,11 +89,12 @@ power menu. A few seconds after the screen goes off, by the button or after
 being left alone, the device sleeps, unless something plays or a window keeps
 it awake, and it sleeps again the same way after waking for the charger or an
 alarm. The lock comes 5 seconds after an idle screen goes off, so touching it
-again at once needs no unlocking; the delay is on the Privacy & Security page.
+again at once needs no unlocking; the delay is in Settings > Privacy & Security
+> Screen Lock.
 
 A finger on the dark screen reaches no app and does not light it. With Double
-Tap to Wake on (Settings > Power, on by default), two quick taps close
-together light it. Where the touchscreen can tell a double tap itself, while
+Tap to Wake on (Settings > Power > Buttons & Lid, on by default), two quick taps
+close together light it. Where the touchscreen can tell a double tap itself, while
 the device sleeps, it wakes the device the same way; whether it can depends
 on its driver. Neither lights the screen while the proximity sensor, where
 iio-sensor-proxy tells of one, reads something near it, as in a pocket.

@@ -10,8 +10,8 @@ Style is also a control in the Control Center, Super+Ctrl+T switches between the
 two, and `meridian style` sets it and the rest of this page from a script, as
 [command-line.md](command-line.md#the-look) tells.
 
-**Always Dark**, under Desktop Surfaces, keeps the panel, the dock, and their
-menus dark in the light style, whether Glass is on or off.
+**Always Dark**, under Settings > Appearance > Glass, keeps the panel, the dock,
+and their menus dark in the light style, whether Glass is on or off.
 
 ## Accent color
 
@@ -24,7 +24,8 @@ the accent: violet is told as purple and amber as yellow.
 
 ## Corners
 
-Corner size, on the Appearance page, rounds every corner more or less: windows,
+Corner size, under Settings > Appearance > Corners, rounds every corner more or
+less: windows,
 the sidebars, cards, menus and rows in them, and the panel, the dock and the
 Control Center. Changing Corner size morphs corners smoothly on the GPU without
 freezing the screen. Its five steps go from None, square everywhere, through Small,
@@ -119,8 +120,8 @@ accent tinting:
   their frosted frames in one shared blur.
 
 Ordinary inline buttons, search fields, dropdown triggers, and spin buttons on
-flat opaque app pages stay flat or tinted controls without glass. Under Desktop
-Surfaces on the Appearance page:
+flat opaque app pages stay flat or tinted controls without glass. On Settings >
+Appearance > Glass:
 
 - Glass turns glass on or off across the shell and apps (also available in the
   Control Center). When Glass is on, knob sliders lift into a clear refractive
@@ -156,10 +157,11 @@ bars, and menus) is off by default.
 
 ## Windows
 
-The Windows group sets which buttons titlebars show, on which side, and whether
-they are colored. By default titlebars show Minimize, Maximize, and Close on
-the right (`appmenu:minimize,maximize,close`); hover snap layouts open from the
-maximize button, and drag edge tiling and Super+Arrows work out of the box.
+Settings > Appearance > Window Controls sets which buttons titlebars show, on
+which side, and whether they are colored. By default titlebars show Minimize,
+Maximize, and Close on the right (`appmenu:minimize,maximize,close`); hover snap
+layouts open from the maximize button, and drag edge tiling and Super+Arrows
+work out of the box.
 
 **Colored Window Buttons** (on by default) gives close, minimize, and maximize
 buttons red, yellow, and green fills with subtle 1 px darkening rims and dark
@@ -168,6 +170,18 @@ and restore their colors when hovered. Turning Colored Window Buttons off leaves
 window buttons as neutral circles (with App Glass when floating over a page with
 App Glass on, and a red highlight on Close when hovered). Dialog, info-sidebar,
 and tab close buttons stay neutral in both modes.
+
+## Window borders
+
+Settings > Appearance > Window Borders configures borders around windows with
+rounded corners (floating windows, plus tiled and maximized windows while window
+gaps are on; fullscreen and square windows carry no border). Window Borders are
+on by default (`enabled = true`) at 1 px with neutral style-matched colors
+(`default-colors = true`) alongside a dedicated 1 logical px outer rim drawn by
+the compositor so window edges stay crisp on light and dark backgrounds. Turning
+default colors off unlocks solid or gradient borders for the focused window and
+other windows, with widths from 1 to 4 px; turning Window Borders off removes
+the border.
 
 ## Themes
 
@@ -195,22 +209,24 @@ symbols. Meridian installs both, so they are there on any distribution.
 
 ## Animations
 
-The Animations group turns animations on or off, sets how fast they play, from
-half as fast to twice as fast, chooses how windows minimize (Scale by default,
-or Magic Lamp), and picks the desktop-wide Motion Style: Depth Peel by default
-(critically damped, zero-overshoot transitions across windows, workspaces,
-shell surfaces, and toolkit controls, with z-order peel stagger in Overview and
-stationary inactive windows elsewhere), Magnetic Fan (lightly underdamped
-buoyant springs with curved arcs and subtle mid-flight tilt that settles flat
-at rest), or Stack Lift (crisp vertical detach lift and clean set-down before
-lateral glides, and the chosen window diving back ahead of the stack on
-Overview exit). All three styles share the center-focused Overview layout, keep
-the Overview wallpaper anchored full-bleed with a subtle `1.0` to `1.03` scale
-breath, and follow pointer and touch scrub gestures continuously.
+Settings > Appearance > Animations turns animations on or off, sets how fast they
+play, from half as fast to twice as fast, chooses how windows minimize (Scale by
+default, or Magic Lamp), and picks the desktop-wide Motion Style: Depth Peel by
+default (critically damped, zero-overshoot transitions across windows,
+workspaces, shell surfaces, and toolkit controls, with z-order peel stagger in
+Overview and stationary inactive windows elsewhere), Magnetic Fan (lightly
+underdamped buoyant springs with curved arcs and subtle mid-flight tilt that
+settles flat at rest), or Stack Lift (crisp vertical detach lift and clean
+set-down before lateral glides, and the chosen window diving back ahead of the
+stack on Overview exit). All three styles share the center-focused Overview
+layout, keep the Overview wallpaper anchored full-bleed with a subtle `1.0` to
+`1.03` scale breath, and follow pointer and touch scrub gestures continuously.
 Animations is also a control for the Control Center.
 
 Meridian's animations run on a few shared springs. Menus and cards are there at
 once and fade out; windows open at once and fade out when closed; dialogs fade
-in growing slightly. Nothing bounces past where it settles, and no animation
-holds up what you do while it plays. With animations off, glass is still there
-from a card's first frame and only what is on it fades.
+in growing slightly. In the default Depth Peel and Stack Lift styles, springs
+settle without bouncing past their end (Magnetic Fan uses lightly underdamped
+springs), and no animation holds up what you do while it plays. With animations
+off, glass is still there from a card's first frame and only what is on it
+fades.

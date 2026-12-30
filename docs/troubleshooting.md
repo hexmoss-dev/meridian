@@ -88,7 +88,7 @@ reads neither `Xft.dpi` nor `GDK_SCALE` stays small; set its own scaling option.
 
 Its program ended three times in a minute. The tooltip shows the last line it
 wrote to standard error. Fix the program, then disable and enable it in
-Settings > Panel, or restart the shell. See [writing applets](applets.md).
+Settings > Panel > Applets, or restart the shell. See [writing applets](applets.md).
 
 ## Starting over with a setting
 

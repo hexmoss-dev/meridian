@@ -28,9 +28,11 @@ the session depends on no other desktop's daemons and nothing has to be pieced
 together after installing it.
 
 It is also meant to stay out of the way: no animation holds up what you do,
-nothing bounces, an open menu holds the desktop until it closes, and a window
-cannot steal the keyboard while you type. And it is meant for games as much as
-for work, with frame pacing and variable refresh rate handled in the compositor.
+the default Depth Peel motion style settles without bounce (with Magnetic Fan
+available for buoyant springs), an open menu holds the desktop until it closes,
+and a window cannot steal the keyboard while you type. And it is meant for
+games as much as for work, with frame pacing and variable refresh rate handled
+in the compositor.
 
 ## What it does
 
@@ -48,6 +50,9 @@ for work, with frame pacing and variable refresh rate handled in the compositor.
 - A [screenshot tool](docs/screenshots-and-recording.md) that lets you paint on
   the shot before taking it, screen recording encoded on the GPU, a color
   picker with a loupe, clipboard history and an emoji picker.
+- [Connectivity](docs/connectivity.md) between paired Meridian devices over
+  LAN or Tailscale for encrypted file, folder, and link sharing, loop-guarded
+  clipboard sync, and the top-center Connectivity Shelf.
 - [Streaming](docs/streaming.md) the whole session to another machine running
   Meridian, for games on a tablet from a computer: H.265 or H.264 on the GPU
   where available (falling back to H.264 on the CPU), its sound, and every key,

@@ -15,6 +15,7 @@
 - [Tablet and touch](tablet-and-touch.md)
 - [The panel and the dock](panel-and-dock.md)
 - [Keyboard shortcuts](shortcuts.md)
+- [Connectivity](connectivity.md)
 - [Streaming](streaming.md)
 - [Screenshots and recording](screenshots-and-recording.md)
 - [Displays](displays.md)

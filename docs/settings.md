@@ -62,7 +62,7 @@ system reports the wrong kind, `meridian settings set device device-type tablet`
 
 | Page | Argument | Summary |
 | --- | --- | --- |
-| Connectivity | `connectivity` | Master toggle, device name and addresses, discovery status, and Paired Devices (each opening a per-device capabilities subpage) on the landing page, with subpages for File Sharing (`connectivity/file-sharing`), Clipboard (`connectivity/clipboard`), Shelf (`connectivity/shelf`), and Streaming (`connectivity/streaming`, also opened by `meridian-settings streaming` and hidden when `meridian-stream` is not installed). See [streaming](streaming.md). |
+| Connectivity | `connectivity` | Master toggle, device name and addresses, discovery status, and Paired Devices (each opening a per-device capabilities subpage) on the landing page, with subpages for File Sharing (`connectivity/file-sharing`), Clipboard (`connectivity/clipboard`), Shelf (`connectivity/shelf`), and Streaming (`connectivity/streaming`, also opened by `meridian-settings streaming` and hidden when `meridian-stream` is not installed). See [connectivity](connectivity.md) and [streaming](streaming.md). |
 | Date & Time | `date-time` | Automatic or manual clock, time zone, and 12/24-hour time format. |
 | Screen Time | `screen-time` | Off by default. Tracks daily screen-on time and per-app foreground time over the Last 7 Days while a display is lit and unlocked, keeping four weeks and deleting all recorded data when turned off. |
 | Privacy & Security | `privacy` | Clipboard History toggle and live summaries on the landing page, with subpages for Screen Lock (`privacy/screen-lock`), Remembered Permissions (`privacy/remembered-sharing`), Keyrings & Passwords (`privacy/keyrings`, also opened by `meridian-settings passwords`), and SSH Keys (`privacy/ssh-keys`). See [keyring](keyring.md). |
@@ -131,8 +131,8 @@ keyboard: how it is set out in landscape and portrait, gliding, suggestions, aut
 `mobile-network` (access points added by hand), `motion` (whether
 animations play, how fast, how windows minimize, the desktop-wide motion style, and less motion),
 `mouse` (when the pointer
-hides, and the mouse's and the touchpad's speed, acceleration, scrolling and
-clicks), `notifications` (the Do
+hides, and the mouse's and the touchpad's speed, acceleration, flat by default
+for mice, scrolling and clicks), `notifications` (the Do
 Not Disturb schedule, notifications on the lock screen, and what each app's
 may do: show at all, as banners, with a sound, on the lock screen,
 vibrating), `panel` (the bar's style
@@ -160,8 +160,8 @@ before each stream, live previews, the computer streamed from last), `surfaces`
 (accent tint on opaque surfaces, tint strength, and soft shadows), `themes`
 (the theme of GTK 3 apps, the icons, the cursor of each style and its
 size), `wallpaper` (each style's picture, how it is laid, and the colors around
-it), `window-borders` (whether windows get a border, how wide, and its
-colors), `window-rules` (see [windows](windows.md#window-rules)), `windows`
+it), `window-borders` (whether windows get a border, on by default at 1 px with
+neutral theme colors, how wide, and its colors), `window-rules` (see [windows](windows.md#window-rules)), `windows`
 (how windows are moved, tiled and opened, the room kept between and around
 them, snap layouts, the hot corner, what the overview hides and the
 titlebar buttons) and

@@ -7,12 +7,12 @@ opens from one of those, or from a shortcut.
 ## The panel
 
 Out of the box the panel uses the Transparent style and holds, from left to
-right: the Search magnifier, Workspace Dots, and the focused window's name at
-the left; Privacy Indicators, the tray, the keyboard layout, Network,
-Bluetooth, Volume, Battery, the Control Center, and Notification Center (the
-clock) at the right. Network, Bluetooth, Volume, and Battery appear only on
-machines with matching hardware. Each applet can be moved, removed, or joined
-by others; see [the panel and the dock](panel-and-dock.md).
+right: the Search magnifier, Workspace Dots, and Global Menu at the left;
+Privacy Indicators, the tray, the keyboard layout, Network, Bluetooth, Volume,
+Battery, the Control Center, and Notification Center (the clock) at the right.
+Network, Bluetooth, Volume, and Battery appear only on machines with matching
+hardware. Each applet can be moved, removed, or joined by others; see
+[the panel and the dock](panel-and-dock.md).
 
 - **Workspace Dots** shows a dot for each workspace of the display, the one shown
   lit, and each streamed computer as a ringed dot after a gap. Clicking opens
@@ -25,10 +25,12 @@ by others; see [the panel and the dock](panel-and-dock.md).
   while an app controls input. Its menu stops screen sharing and remote
   control, and a button stops a screen recording being made.
 - **The tray** holds the status icons apps put there. Icons can be kept
-  behind a chevron in Settings > Panel.
+  behind a chevron in Settings > Panel > Applets.
 - **Network, Bluetooth, Volume, and Battery** open compact popovers for their
   own controls. Scrolling over Volume adjusts the output level, and
-  middle-clicking mutes it.
+  middle-clicking mutes it; its popover shows output devices, per-app streams
+  with localized app names, and microphone volume, mute, and a Sound Input
+  selector when input hardware is present.
 - **Notification Center** shows the local time (and a crossed bell while Do Not
   Disturb is active) and opens the notifications list.
 
@@ -71,12 +73,16 @@ tie-breaking.
   actions, Pin to Dock or Unpin, and App Details.
 - The dock shows beside the card; an app dragged onto it is pinned.
 - Sandboxed (Flatpak) apps carry a small mark on their icon.
+- Launching an app displays the system progress cursor after a 120 ms grace
+  period until its window maps (or up to 8 seconds).
 
 ## The overview
 
 Super+S, the top left corner of the display, or three fingers swiped up on a
-touchpad or a touchscreen opens the overview: every window of the workspace laid out side by
-side, and a strip of the display's workspaces. Selected and hovered windows
+touchpad or a touchscreen opens the overview: every window of the workspace laid
+out side by side, and a strip of the display's workspaces. While Overview is
+active, desktop icons and the panel's Global Menu hide so the workspace canvas
+stays clear. Selected and hovered windows
 carry a hollow glass selection border (drawn ahead of the window so sidebar
 glass stays unaffected), a glass close button, and a glass window title pill,
 with a matching hollow glass ring on the workspace strip (and solid fallbacks
@@ -138,6 +144,11 @@ the power menu.
   Control Center page of Settings and then placed like the others.
 - While an app records sound, the Sound slider gains a microphone row: mute,
   input volume, and the choice of input.
+- The **Connectivity** tile is placed automatically on default layouts (or once
+  Connectivity is enabled). Clicking its icon toggles Connectivity; clicking the
+  tile body lists online paired peers alongside **Open Shelf** (for the
+  top-center [Connectivity Shelf](connectivity.md#the-connectivity-shelf)) and
+  **Open Settings**.
 - With a mobile modem in the machine, a Mobile Data tile and an Airplane
   Mode tile are put on the card the first time the modem is seen. Mobile Data
   switches data alone and shows the operator and the network; its page has

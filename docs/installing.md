@@ -92,11 +92,11 @@ What gets installed:
   session launcher, and spawner), `mdm` (the display manager),
   `meridian-greeter`, `meridian-lock`, `meridian-shell`, `meridian-settings`,
   `meridian-recorder` and `meridian-stream`
-- the helpers in `libexec`: `meridian-compositor`, `meridian-daemon`,
-  `meridian-ddc-helper`, `meridian-dmem`, `meridian-keyboard`,
-  `meridian-keyring`, `meridian-picture-loader`, `meridian-polkit-agent`,
-  `meridian-stream-serve`, `meridian-uinput-helper` and
-  `xdg-desktop-portal-meridian` (`meridian-compositor` and
+- the helpers in `libexec`: `meridian-compositor`, `meridian-connect`,
+  `meridian-daemon`, `meridian-ddc-helper`, `meridian-dmem`,
+  `meridian-keyboard`, `meridian-keyring`, `meridian-picture-loader`,
+  `meridian-polkit-agent`, `meridian-stream-serve`, `meridian-uinput-helper`
+  and `xdg-desktop-portal-meridian` (`meridian-compositor` and
   `meridian-stream-serve` receive `cap_sys_nice=p` on live installs)
 - the portal configuration, the session's desktop entry
   in `wayland-sessions`, the Settings app's desktop entry,
@@ -106,8 +106,9 @@ What gets installed:
   `meridian-ddc.socket`, `meridian-ddc.service`, `meridian-uinput.socket` and
   `meridian-uinput.service` for the system, and for each user the session
   target, `meridian-.service.d/part.conf`,
-  `session-meridian\x2dapplets.slice`, the parts of the session and the
-  keyring's sockets
+  `session-meridian\x2dapplets.slice`, the parts of the session (including
+  `meridian-connect.service`, disabled by default until Connectivity is
+  enabled), and the keyring's sockets
 - the PAM services `meridian-login`, `meridian-greeter`, `meridian-lock`,
   `meridian-pin` and `meridian-stream`, and the keyring's PAM module
   `pam_meridian_keyring.so`

@@ -39,13 +39,13 @@ system refuses, the displays only go dark.
 The screen locks:
 
 - with Super+L, Lock in the Control Center or Search, or `meridian lock`;
-- while Automatic Screen Lock is on (Privacy & Security page): once the lock
+- while Automatic Screen Lock is on (Settings > Privacy & Security > Screen Lock): once the lock
   delay has passed after the screen turns off when idle, and before the
   computer sleeps;
 - when the session goes to the background, as when you switch to another
   terminal or the login screen, so switching back asks for the password. This
-  can be turned off with "Lock When Switching Away" on the Privacy & Security
-  page.
+  can be turned off with "Lock When Switching Away" in Settings > Privacy &
+  Security > Screen Lock.
 
 The lock shows the blurred wallpaper, or a flat color without one, and
 notifications if Settings > Notifications allows it. On both screens, the

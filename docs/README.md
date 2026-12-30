@@ -25,6 +25,8 @@ and install it, how to use it, how its parts fit together, and how to extend it.
 - [The panel and the dock](panel-and-dock.md): their styles and the applets
   placed on them.
 - [Keyboard shortcuts](shortcuts.md): every shortcut the session starts with.
+- [Connectivity](connectivity.md): pairing Meridian devices for encrypted file,
+  folder, and link sharing, clipboard sync, and the Connectivity Shelf.
 - [Streaming](streaming.md): showing the session on another machine, pairing
   it, and what happens on the computer meanwhile.
 - [Screenshots and recording](screenshots-and-recording.md): the screenshot
