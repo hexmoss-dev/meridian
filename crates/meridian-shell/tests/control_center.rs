@@ -7693,7 +7693,7 @@ fn standalone_volume_popover_uses_knob_sliders_for_output_input_and_apps() {
 }
 
 #[test]
-fn standalone_battery_applet_opens_compact_card_and_switches_power_mode() {
+fn standalone_battery_applet_opens_compact_card_and_closes_without_battery() {
     let center = Center::start_configured(|builder| {
         builder.config::<groups::Panel>(|panel| {
             panel.layouts =
@@ -7707,33 +7707,50 @@ fn standalone_battery_applet_opens_compact_card_and_switches_power_mode() {
         !bright_pixels_in(&center.screenshot(), slot.clone()).is_empty()
     });
 
-    // Open compact battery status + power-profile card.
+    // Open compact battery charge card.
     let battery_pixels = bright_pixels_in(&center.screenshot(), slot.clone());
     let click_x = battery_pixels[battery_pixels.len() / 2].0;
     center.click((click_x, 16));
     let mut edges = None;
     wait_until("compact battery card open", || {
-        edges = popover_edges(&center.screenshot(), 120);
+        edges = popover_edges(&center.screenshot(), 72);
         edges.is_some_and(|(left, right)| right - left > 220 && right - left < 330)
     });
     let (left, right) = edges.expect("battery card edges");
-    // Power Saver is the first choice button under the Battery header & percentage.
-    let mut switched = false;
-    for y in [156, 174, 192] {
-        center.click((i32::midpoint(left, right), y));
-        center.session.compositor().settle();
-        if center
+    assert!(
+        popover_edges(&center.screenshot(), 160).is_none(),
+        "compact battery card must not include power mode rows below the charge summary"
+    );
+
+    // Clicking inside the card keeps it open and leaves power profile unchanged.
+    let initial_profile = center
+        .profiles
+        .properties(PROFILES_PATH)
+        .get_as::<String>("ActiveProfile");
+    center.click((i32::midpoint(left, right), 72));
+    center.session.compositor().settle();
+    assert!(popover_edges(&center.screenshot(), 72).is_some());
+    assert_eq!(
+        center
             .profiles
             .properties(PROFILES_PATH)
-            .get_as::<String>("ActiveProfile")
-            .as_deref()
-            == Some("power-saver")
-        {
-            switched = true;
-            break;
-        }
-    }
-    assert!(switched, "battery card switched active power profile");
+            .get_as::<String>("ActiveProfile"),
+        initial_profile
+    );
+
+    // Charging tints the horizontal charge bar green.
+    center
+        .battery
+        .properties(BATTERY_PATH)
+        .set("State", value(1u32));
+    wait_until("charging battery bar turns green", || {
+        let image = center.screenshot();
+        (left + 12..right - 12)
+            .flat_map(|x| (44..116).map(move |y| (x, y)))
+            .filter(|&(x, y)| greenish(image.pixel(x, y)))
+            .count()
+            > 80
+    });
 
     // Removing the battery closes the card and hides the applet.
     center
@@ -7741,7 +7758,7 @@ fn standalone_battery_applet_opens_compact_card_and_switches_power_mode() {
         .properties(BATTERY_PATH)
         .set("IsPresent", value(false));
     wait_until("battery card closes when battery disappears", || {
-        popover_edges(&center.screenshot(), 120).is_none()
+        popover_edges(&center.screenshot(), 72).is_none()
     });
     wait_until("battery icon hides when no battery is present", || {
         bright_pixels_in(&center.screenshot(), slot.clone()).is_empty()
