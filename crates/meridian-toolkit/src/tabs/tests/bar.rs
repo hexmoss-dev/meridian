@@ -551,3 +551,40 @@ fn tab_bar_uses_filled_active_pill_without_underline_indicator() {
     assert!(tabs[1].1.look.fill.is_some());
     assert!(tabs[2].1.look.fill.is_none());
 }
+
+#[test]
+fn tab_close_button_trailing_padding_matches_vertical_inset_across_densities() {
+    use meridian_style::Density;
+
+    for density in [Density::Compact, Density::Default, Density::Comfortable] {
+        let root = crate::density::with_density(density, || {
+            let bar: View<usize> = tab_bar_items(
+                [TabItem::new("First"), TabItem::new("Second")],
+                0,
+                |i| i,
+                |i| 10 + i,
+            )
+            .into();
+            drawn(bar, 600.0, 60.0)
+        });
+        let mut tabs = Vec::new();
+        find_tabs(&root, Frame::SURFACE, &mut tabs);
+        assert_eq!(tabs.len(), 2);
+        let (_, tab) = tabs[0];
+        let (close_frame, close) =
+            find_close(tab, Frame::SURFACE).expect("active tab close button");
+        let close_x = close_frame.x - tab.place.x;
+        let close_y = close_frame.y - tab.place.y;
+        let top_gap = close_y;
+        let bottom_gap = tab.place.height - (close_y + close.place.height);
+        let right_gap = tab.place.width - (close_x + close.place.width);
+        assert!(
+            (top_gap - bottom_gap).abs() <= 0.5,
+            "{density:?}: close button must stay vertically centered (top={top_gap}, bottom={bottom_gap})"
+        );
+        assert!(
+            (right_gap - top_gap).abs() <= 0.5,
+            "{density:?}: close button right gap ({right_gap}) must match vertical gap ({top_gap}) for concentric padding"
+        );
+    }
+}
