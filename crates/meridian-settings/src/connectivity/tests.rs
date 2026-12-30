@@ -31,8 +31,9 @@ use super::{
         CONNECT_BUS, CONNECT_PATH, accept_pairing_request, apply_stream_option_in_store,
         cancel_pairing, confirm_pairing, fetch_snapshot, forget_device, forget_on_bus_or_store,
         pair_with_address, refresh_discovery, request_pairing, set_device_policy, set_unit_enabled,
-        start_pairing, update_policy_on_bus_or_store, watch_connect_bus_with,
+        update_policy_on_bus_or_store, watch_connect_bus_with,
     },
+    views::device_kind_icon,
 };
 use crate::{
     streaming::Panel,
@@ -46,7 +47,6 @@ enum RecordedCall {
     StartWatching,
     RefreshSnapshot,
     RefreshDiscovery,
-    StartPairing,
     PairWithAddress(String, u16, String),
     RequestPairing(String, u16),
     AcceptPairingRequest(String, String),
@@ -105,10 +105,6 @@ impl ConnectAdapter for MockAdapter {
 
     fn refresh_discovery(&self) {
         self.calls.borrow_mut().push(RecordedCall::RefreshDiscovery);
-    }
-
-    fn start_pairing(&self) {
-        self.calls.borrow_mut().push(RecordedCall::StartPairing);
     }
 
     fn pair_with_address(&self, address: String, port: u16, code: String) {
@@ -588,7 +584,7 @@ fn connectivity_device_subpage_updates_policies_stream_options_and_forgets() {
 }
 
 #[test]
-fn show_code_and_incoming_pairing_request_use_method_reply_codes() {
+fn incoming_pairing_request_shows_method_reply_code_and_cancels_on_escape() {
     let cfg = groups::Connectivity {
         enabled: true,
         ..Default::default()
@@ -598,24 +594,11 @@ fn show_code_and_incoming_pairing_request_use_method_reply_codes() {
         ConnectivityHarness::new(Rc::clone(&adapter), sample_state(cfg), false, &sender)
     });
 
-    app.send(Shown::Connectivity(Message::StartPairing));
-    assert_eq!(adapter.calls(), vec![RecordedCall::StartPairing]);
-    app.send(Shown::Connectivity(Message::PairingStarted(Ok(
-        PairingSession {
-            session_id: "sess-1".to_owned(),
-            code: "482917".to_owned(),
-            expires_at: 9_999,
-        },
-    ))));
-    assert!(app.shows("482 917"));
-    adapter.clear_calls();
-    app.send(Shown::Escape);
-    assert_eq!(
-        adapter.calls(),
-        vec![RecordedCall::CancelPairing("sess-1".to_owned())]
+    // Paired Devices header exposes only Connect Manually (no standalone Pair a Device button).
+    assert!(
+        !app.shows(&tr!("pair-a-device-2")),
+        "standalone Pair a Device header button must be removed"
     );
-    assert!(!app.shows("482 917"));
-    adapter.clear_calls();
 
     app.send(Shown::Connectivity(Message::PairingStateChanged {
         session_id: "incoming-1".to_owned(),
@@ -642,15 +625,79 @@ fn show_code_and_incoming_pairing_request_use_method_reply_codes() {
     assert!(app.shows("903 154"));
     assert!(app.shows(&tr!("connectivity-enter-code-on-peer", device = "Pixel")));
     assert!(!app.shows(&tr!("connectivity-enter-code-from-peer", device = "Pixel")));
+
+    adapter.clear_calls();
+    app.send(Shown::Escape);
+    assert_eq!(
+        adapter.calls(),
+        vec![RecordedCall::CancelPairing("incoming-1".to_owned())]
+    );
+    assert!(!app.shows("903 154"));
+
+    // Paired state closes an active dialog and emits a toast.
+    app.send(Shown::Connectivity(Message::PairingRequestAccepted {
+        peer_name: "Pixel".to_owned(),
+        result: Ok(PairingSession {
+            session_id: "incoming-2".to_owned(),
+            code: "482917".to_owned(),
+            expires_at: 10_000,
+        }),
+    }));
+    assert!(app.shows("482 917"));
     app.send(Shown::Connectivity(Message::PairingStateChanged {
-        session_id: "incoming-1".to_owned(),
+        session_id: "incoming-2".to_owned(),
         state: "paired".to_owned(),
         peer_name: "Pixel".to_owned(),
     }));
-    assert!(!app.shows("903 154"));
+    assert!(!app.shows("482 917"));
     assert_eq!(
         app.with(|h| h.toasts.clone()),
         vec![tr!("connectivity-device-paired", device = "Pixel")]
+    );
+}
+
+#[test]
+fn failed_code_clears_session_so_user_can_request_fresh_code_and_icons_match_kind() {
+    assert_eq!(
+        device_kind_icon(DeviceKind::Desktop),
+        "video-display-symbolic"
+    );
+    assert_eq!(device_kind_icon(DeviceKind::Laptop), "computer-symbolic");
+    assert_eq!(device_kind_icon(DeviceKind::Tablet), "tablet-symbolic");
+    assert_eq!(device_kind_icon(DeviceKind::Phone), "phone-symbolic");
+
+    let cfg = groups::Connectivity {
+        enabled: true,
+        ..Default::default()
+    };
+    let adapter = MockAdapter::new(cfg.clone());
+    let mut app = AppDriver::with_size(800.0, 900.0, |sender| {
+        ConnectivityHarness::new(Rc::clone(&adapter), sample_state(cfg), false, &sender)
+    });
+
+    app.press("Pair");
+    app.send(Shown::Connectivity(Message::PairingRequested(Ok(
+        "out-1".to_owned()
+    ))));
+    app.send(Shown::Connectivity(Message::PairCodeInput(
+        "000000".to_owned(),
+    )));
+    app.send(Shown::Connectivity(Message::SubmitPairByAddress));
+    adapter.clear_calls();
+
+    app.send(Shown::Connectivity(Message::PairingCompleted(Err(
+        ConnectError::Rejected("wrong pairing code".to_owned()),
+    ))));
+    assert!(app.shows("wrong pairing code"));
+    assert!(app.shows(&tr!("connectivity-request-code")));
+
+    app.press(&tr!("connectivity-request-code"));
+    assert_eq!(
+        adapter.calls(),
+        vec![RecordedCall::RequestPairing(
+            "192.168.1.88".to_owned(),
+            DEFAULT_CONNECT_PORT
+        )]
     );
 }
 
@@ -736,9 +783,10 @@ fn unit_sync_unavailable_falls_back_quietly_while_failure_shows_toast() {
     )));
     assert_eq!(app.with(|h| h.toasts.len()), 1);
 
-    app.send(Shown::Connectivity(Message::PairingStarted(Err(
-        ConnectError::ServiceUnavailable,
-    ))));
+    app.send(Shown::Connectivity(Message::PairingRequestAccepted {
+        peer_name: "Pixel".to_owned(),
+        result: Err(ConnectError::ServiceUnavailable),
+    }));
     assert!(app.shows(&tr!("connectivity-service-not-running")));
 
     adapter.clear_calls();
@@ -1015,11 +1063,6 @@ impl FakeConnectService {
         self.log.lock().expect("lock").refreshed += 1;
     }
 
-    fn start_pairing(&self) -> (String, String, u64) {
-        self.log.lock().expect("lock").queries += 1;
-        ("s-start".to_owned(), "246810".to_owned(), 5000)
-    }
-
     fn accept_pairing_request(&self, session_id: &str) -> (String, String, u64) {
         self.log.lock().expect("lock").queries += 1;
         (session_id.to_owned(), "135791".to_owned(), 6000)
@@ -1239,9 +1282,6 @@ fn live_dbus_client_roundtrips_all_connect_methods_and_systemd_unavailable_fallb
         );
 
         refresh_discovery(&client).await.expect("refresh discovery");
-        let started = start_pairing(&client).await.expect("start pairing");
-        assert_eq!(started.session_id, "s-start");
-        assert_eq!(started.code, "246810");
 
         let accepted = accept_pairing_request(&client, "inc-7")
             .await

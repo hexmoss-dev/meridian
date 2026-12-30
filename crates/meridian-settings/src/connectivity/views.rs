@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use meridian_config::groups;
 use meridian_locale::tr;
-use meridian_paired::Size;
+use meridian_paired::{DeviceKind, Size};
 use meridian_toolkit::{
     Align, Steps, View, Widget, WidgetInput, WidgetLayout, WidgetLook, button, card_list,
-    combo_row, icon, list_row, row, section, sections, spin_row, style::DIM, switch_row,
+    combo_row, icon, list_row, section, sections, spin_row, style::DIM, switch_row,
 };
 
 use super::{
@@ -19,7 +19,7 @@ use super::{
     },
 };
 use crate::{
-    rows::{SUFFIX_SPACING, property_row, row_button, subpage_row, text_row},
+    rows::{property_row, row_button, subpage_row, text_row},
     streaming::{self, Streaming},
     window::{Message as Shown, SubpageView, Ui},
 };
@@ -100,26 +100,13 @@ impl Connectivity {
     }
 
     fn pairing_header_actions(&self) -> View<Shown> {
-        let enabled = self.state.config.enabled;
-        row([
-            row_button(
-                "list-add-symbolic",
-                &tr!("pair-a-device-2"),
-                Shown::Connectivity(Message::StartPairing),
-            )
-            .enabled(enabled)
-            .key("connectivity-pair"),
-            row_button(
-                "network-workgroup-symbolic",
-                &tr!("connectivity-pair-by-address-2"),
-                Shown::Connectivity(Message::OpenPairByAddress),
-            )
-            .enabled(enabled)
-            .key("connectivity-pair-address"),
-        ])
-        .spacing(SUFFIX_SPACING)
-        .align(Align::End, Align::Center)
-        .into()
+        row_button(
+            "network-workgroup-symbolic",
+            &tr!("connectivity-pair-by-address-2"),
+            Shown::Connectivity(Message::OpenPairByAddress),
+        )
+        .enabled(self.state.config.enabled)
+        .key("connectivity-pair-address")
     }
 
     fn nearby_devices_section(&self) -> Option<View<Shown>> {
@@ -531,11 +518,20 @@ fn device_status_subtitle(device: &PairedDevice) -> String {
     }
 }
 
+pub(super) fn device_kind_icon(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Desktop => "video-display-symbolic",
+        DeviceKind::Laptop => "computer-symbolic",
+        DeviceKind::Tablet => "tablet-symbolic",
+        DeviceKind::Phone => "phone-symbolic",
+    }
+}
+
 fn paired_device_row(device: &PairedDevice) -> View<Shown> {
     let subpage = format!("{DEVICE_SUBPAGE_PREFIX}{}", device.id);
     list_row(device.name.clone())
         .subtitle(device_status_subtitle(device))
-        .prefix(icon("computer-symbolic", 24.0))
+        .prefix(icon(device_kind_icon(device.kind), 24.0))
         .suffix(
             icon("go-next-symbolic", 16.0)
                 .opacity(DIM)
@@ -559,7 +555,7 @@ fn discovered_device_row(peer: &DiscoveredDevice) -> View<Shown> {
     };
     list_row(name.clone())
         .subtitle(subtitle)
-        .prefix(icon("computer-symbolic", 24.0))
+        .prefix(icon(device_kind_icon(peer.kind), 24.0))
         .suffix(
             button(tr!("connectivity-pair"))
                 .on_press(Shown::Connectivity(Message::RequestPairPeer {

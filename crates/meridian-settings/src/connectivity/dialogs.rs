@@ -24,7 +24,6 @@ const CODE_FIELD: &str = "connectivity:pair-code";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PairingModal {
-    Starting,
     ShowCode {
         session_id: String,
         code: String,
@@ -108,14 +107,13 @@ impl PairingModal {
                 Some(session_id.as_str())
             }
             Self::PairByAddress(form) => form.session_id.as_deref(),
-            Self::Starting | Self::Failed(_) => None,
+            Self::Failed(_) => None,
         }
     }
 }
 
 pub fn view(ui: &Ui, modal: &PairingModal, state: &ConnectivityState) -> View<Shown> {
     match modal {
-        PairingModal::Starting => starting_dialog(),
         PairingModal::ShowCode {
             code,
             peer_name,
@@ -130,23 +128,6 @@ pub fn view(ui: &Ui, modal: &PairingModal, state: &ConnectivityState) -> View<Sh
         PairingModal::PairByAddress(form) => pair_by_address_dialog(ui, form),
         PairingModal::Failed(message) => failed_dialog(message),
     }
-}
-
-fn starting_dialog() -> View<Shown> {
-    let content = column![
-        label(tr!("connectivity-starting-pairing"))
-            .wrap()
-            .align(Align::Center, Align::Center)
-    ]
-    .spacing(12.0)
-    .margin(Insets::all(18.0));
-    dialog(
-        tr!("pair-a-device"),
-        Shown::Connectivity(Message::ClosePairing),
-        content,
-    )
-    .width(DIALOG_WIDTH)
-    .into()
 }
 
 fn show_code_dialog(

@@ -21,15 +21,18 @@ status with a refresh button.
 
 ## Pairing devices
 
-Pairing uses a six-digit SPAKE2 code over a Noise XX encrypted channel and
-exchanges long-term public keys. The paired device store is shared between
-Connectivity and [Streaming](streaming.md), so a device paired once works for
-file sharing, clipboard sync, and session streaming.
+Pairing uses a single-use six-digit SPAKE2 code over a Noise XX encrypted
+channel and exchanges long-term public keys; a failed attempt invalidates the
+code so retrying generates a new one. All pairing prompts and controls live in
+Settings > Connectivity. The paired device store is shared between Connectivity
+and [Streaming](streaming.md), so a device paired once works for file sharing,
+clipboard sync, and session streaming.
 
-- **Nearby devices**: pick a discovered device on Settings > Connectivity and
-  confirm the six-digit code shown on the peer.
-- **Pair by Address**: enter a peer's IP address or host name and port (default
-  `47992`) to request or enter a pairing code across subnets or over Tailscale.
+- **Nearby devices**: pick a discovered device on Settings > Connectivity to
+  request pairing, approve the prompt on the target device, and enter the fresh
+  six-digit code shown there.
+- **Connect Manually**: enter a peer's IP address or host name and port
+  (default `47992`) to request a pairing code across subnets or over Tailscale.
 
 Selecting a paired device on Settings > Connectivity opens its per-device
 capabilities subpage, where you set its file sharing policy, clipboard

@@ -71,8 +71,6 @@ pub enum Message {
     SetDeviceStreamQuality(String, usize),
     ForgetDevice(String),
     ForgetDeviceResult(bool),
-    StartPairing,
-    PairingStarted(Result<PairingSession, ConnectError>),
     OpenPairByAddress,
     RequestPairPeer {
         name: String,
@@ -380,22 +378,6 @@ impl Connectivity {
 
     fn update_pairing_session_message(&mut self, message: &Message) -> bool {
         match message {
-            Message::StartPairing => {
-                self.pairing_modal = Some(PairingModal::Starting);
-                self.adapter.start_pairing();
-            }
-            Message::PairingStarted(Ok(session)) => {
-                self.pairing_modal = Some(PairingModal::ShowCode {
-                    session_id: session.session_id.clone(),
-                    code: session.code.clone(),
-                    expires_at: session.expires_at,
-                    peer_name: None,
-                    failed: false,
-                });
-            }
-            Message::PairingStarted(Err(error)) => {
-                self.pairing_modal = Some(PairingModal::Failed(error.user_message()));
-            }
             Message::AcceptIncomingPairing => self.accept_incoming_pairing(),
             Message::PairingRequestAccepted { peer_name, result } => {
                 self.handle_pairing_request_accepted(peer_name, result);
@@ -473,6 +455,8 @@ impl Connectivity {
             Err(error) => {
                 if let Some(PairingModal::PairByAddress(form)) = &mut self.pairing_modal {
                     form.busy = false;
+                    form.session_id = None;
+                    form.code.clear();
                     form.error = Some(error.user_message());
                 }
             }

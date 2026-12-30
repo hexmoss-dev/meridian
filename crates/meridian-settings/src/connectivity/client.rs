@@ -240,19 +240,6 @@ pub(crate) async fn refresh_discovery(connection: &Connection) -> zbus::Result<(
     Ok(())
 }
 
-pub(crate) async fn start_pairing(connection: &Connection) -> zbus::Result<PairingSession> {
-    let (session_id, code, expires_at): (String, String, u64) =
-        call_connect(connection, "StartPairing", &())
-            .await?
-            .body()
-            .deserialize()?;
-    Ok(PairingSession {
-        session_id,
-        code,
-        expires_at,
-    })
-}
-
 pub(crate) async fn accept_pairing_request(
     connection: &Connection,
     session_id: &str,
@@ -660,20 +647,6 @@ impl ConnectAdapter for LiveAdapter {
             {
                 tracing::debug!("RefreshDiscovery failed: {error}");
             }
-        });
-    }
-
-    fn start_pairing(&self) {
-        let enabled = self.read_config().enabled;
-        let sender = self.sender.clone();
-        meridian_loop::spawn(async move {
-            let result = match owned_connect_bus(enabled).await {
-                Ok(connection) => start_pairing(&connection)
-                    .await
-                    .map_err(|error| classify_bus_error(&error)),
-                Err(error) => Err(error),
-            };
-            sender.send(Shown::Connectivity(Message::PairingStarted(result)));
         });
     }
 
