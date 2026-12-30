@@ -276,8 +276,7 @@ impl<M: Clone + 'static> Playback<M> {
                 {
                     self.optimistic_play = None;
                     self.optimistic_timer = None;
-                    let actual = self.playing.as_ref().is_some_and(|p| p.playing);
-                    self.timeline.set_optimistic_playing(actual, Instant::now());
+                    self.timeline.set_optimistic_playing(None, Instant::now());
                     self.sync_ticking();
                 }
             }
@@ -328,6 +327,7 @@ impl<M: Clone + 'static> Playback<M> {
         let went_on = playing.as_ref().and_then(|playing| self.went_on(playing));
         self.reconcile_optimistic(playing.as_ref());
 
+        let prev_gen = self.timeline.position_gen();
         let need_poll = self.timeline.on_player_changed(
             playing.as_ref(),
             self.players.jumps(),
@@ -349,12 +349,15 @@ impl<M: Clone + 'static> Playback<M> {
             })
             .unwrap_or_default();
         self.playing = playing;
-        if let Some((_, opt_state, _)) = self.optimistic_play {
-            self.timeline.set_optimistic_playing(opt_state, now);
-        }
+        self.timeline.set_optimistic_playing(
+            self.optimistic_play.as_ref().map(|(_, state, _)| *state),
+            now,
+        );
         self.sync_ticking();
         if need_poll {
             self.ask_position();
+        } else if self.timeline.position_gen() != prev_gen {
+            self.position_task = None;
         }
         let (card_px, small_px) = self.cover_targets();
         let decision = self
@@ -530,7 +533,8 @@ impl<M: Clone + 'static> Playback<M> {
             OPTIMISTIC_PLAY_TTL,
             (self.wrap)(Event::ClearOptimistic(generation)),
         ));
-        self.timeline.set_optimistic_playing(next, now);
+        self.timeline.set_optimistic_playing(Some(next), now);
+        self.position_task = None;
         self.sync_ticking();
         self.players.call("PlayPause");
     }

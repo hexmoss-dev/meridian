@@ -288,8 +288,17 @@ fn tolerates_hung_player_without_blocking_others(running: &mut Loop, bus: &Bus, 
             .is_some_and(|s| s.player == "org.mpris.MediaPlayer2.healthy")
     });
     let shown = players.shown().expect("healthy shown");
-    assert_eq!(shown.rate_millis, 1500);
+    assert_eq!(shown.rate_millis, Some(1500));
     assert!((shown.rate() - 1.5).abs() < 1e-6);
+
+    healthy
+        .properties_of(PATH, PLAYER)
+        .set("Rate", value(0.0f64));
+    wait(running, "buffering rate 0.0 propagated", || {
+        players
+            .shown()
+            .is_some_and(|s| s.rate_millis == Some(0) && s.rate() == 0.0)
+    });
 
     players.seek_to(30_000_000);
     idle(running);

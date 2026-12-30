@@ -67,8 +67,8 @@ pub struct Playing {
     /// In microseconds; 0 when the player does not tell.
     pub length: i64,
     pub can_seek: bool,
-    /// Playback rate in thousandths (1000 = 1.0x; 0 treated as 1.0x).
-    pub rate_millis: u32,
+    /// Playback rate in thousandths (`None` when absent => 1.0x, `Some(0)` => 0.0x stalled/buffering).
+    pub rate_millis: Option<u32>,
     /// Whether it plays in a random order, when it tells.
     pub shuffle: Option<bool>,
     /// "None", "Track" or "Playlist", when it tells.
@@ -77,11 +77,8 @@ pub struct Playing {
 
 impl Playing {
     pub fn rate(&self) -> f64 {
-        if self.rate_millis == 0 {
-            1.0
-        } else {
-            f64::from(self.rate_millis) / 1000.0
-        }
+        self.rate_millis
+            .map_or(1.0, |millis| f64::from(millis) / 1000.0)
     }
 
     /// Bus peer name to pass to [`cover::file`], preferring the immutable
@@ -201,12 +198,8 @@ impl Player {
             .max(0)
     }
 
-    fn rate_millis(&self) -> u32 {
-        bus::get::<f64>(&self.player, "Rate")
-            .filter(|rate| rate.is_finite() && *rate > 0.0)
-            .map_or(1000, |rate| {
-                (rate.clamp(0.05, 16.0) * 1000.0).round() as u32
-            })
+    fn rate_millis(&self) -> Option<u32> {
+        rate_millis_from_properties(&self.player)
     }
 
     fn can_call(&self, method: &str) -> bool {
@@ -225,6 +218,15 @@ impl Player {
             "Previous" => self.flag("CanGoPrevious"),
             _ => false,
         }
+    }
+}
+
+fn rate_millis_from_properties(properties: &Properties) -> Option<u32> {
+    let rate = bus::get::<f64>(properties, "Rate").filter(|rate| rate.is_finite())?;
+    if rate <= 0.0 {
+        Some(0)
+    } else {
+        Some((rate.clamp(0.05, 16.0) * 1000.0).round() as u32)
     }
 }
 
@@ -1012,3 +1014,6 @@ fn cut(mut text: String) -> String {
     text.truncate(text.floor_char_boundary(MAX_TEXT_BYTES));
     text
 }
+
+#[cfg(test)]
+mod tests;
