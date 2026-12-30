@@ -554,3 +554,89 @@ fn magnetic_fan_workspace_switch_never_overshoots_and_stack_lift_settles_with_sl
         "StackLift wsLift must settle by workspace slide end"
     );
 }
+
+#[test]
+fn canceling_workspace_gesture_keeps_incoming_continuous_through_return_settle() {
+    let mut workspaces = Workspaces::default();
+    let (first, second, _) = three(&mut workspaces);
+    let now = Instant::now();
+    let travel =
+        |ws: &Workspaces, id: WorkspaceId, at: Instant| row(ws).travel_state(id, at, 1280.0);
+
+    for (start_idx, hold_pos, stayed, neighbor) in
+        [(0, 0.35, first, second), (1, 0.65, second, first)]
+    {
+        activate(&mut workspaces, start_idx, None);
+        workspaces.rows[0].hold(hold_pos, false);
+        let held_stayed = travel(&workspaces, stayed, now).expect("stayed held");
+        let held_neighbor = travel(&workspaces, neighbor, now).expect("neighbor held");
+        assert!(!held_stayed.incoming && held_neighbor.incoming);
+
+        workspaces.rows[0].let_go(start_idx, 0.0, Spring::SMOOTH, now);
+        for msec in [0, 40, 120] {
+            let t = after(now, msec);
+            let back = travel(&workspaces, stayed, t).expect("stayed returning");
+            assert_eq!(back.incoming, held_stayed.incoming);
+            if msec == 0 {
+                assert!((back.apart - held_stayed.apart).abs() < 1e-9);
+            }
+            if let Some(other) = travel(&workspaces, neighbor, t) {
+                assert_eq!(other.incoming, held_neighbor.incoming);
+            }
+        }
+        let settled = after(now, 3000);
+        assert!(workspaces.finish_slides(settled));
+        assert_eq!(travel(&workspaces, neighbor, settled), None);
+        assert!(travel(&workspaces, stayed, settled).expect("rest").incoming);
+    }
+
+    // Committed gesture switch to WS1 keeps WS1 incoming and WS0 outgoing.
+    activate(&mut workspaces, 0, None);
+    workspaces.rows[0].hold(0.65, false);
+    workspaces.rows[0].let_go(1, 0.0, Spring::SMOOTH, now);
+    assert_eq!(row(&workspaces).active(), second);
+    assert!(!travel(&workspaces, first, now).expect("leaving").incoming);
+    assert!(travel(&workspaces, second, now).expect("landing").incoming);
+}
+
+#[test]
+fn canceling_stream_boundary_gesture_keeps_sticky_incoming_continuous() {
+    let mut workspaces = Workspaces::default();
+    workspaces.grow_to("", 2);
+    let stream = workspaces.add_stream("").expect("stream");
+    let now = Instant::now();
+
+    // Drag from last ordinary workspace toward stream, then cancel back to ordinary.
+    activate(&mut workspaces, 1, None);
+    workspaces.rows[0].hold(1.35, false);
+    let sticky_hold = row(&workspaces)
+        .sticky_travel_state(now, 1280.0)
+        .expect("sticky held");
+    assert!(!sticky_hold.incoming);
+    workspaces.rows[0].let_go(1, 0.0, Spring::SMOOTH, now);
+    for msec in [0, 60] {
+        let t = after(now, msec);
+        let sticky_back = row(&workspaces)
+            .sticky_travel_state(t, 1280.0)
+            .expect("sticky returning");
+        assert_eq!(sticky_back.incoming, sticky_hold.incoming, "+{msec}ms");
+    }
+
+    // Drag from stream toward ordinary, then cancel back to stream.
+    workspaces.activate(stream, None);
+    workspaces.rows[0].hold(1.65, false);
+    let sticky_from_stream = row(&workspaces)
+        .sticky_travel_state(now, 1280.0)
+        .expect("sticky from stream");
+    assert!(sticky_from_stream.incoming);
+    workspaces.rows[0].let_go(2, 0.0, Spring::SMOOTH, now);
+    for msec in [0, 60] {
+        let t = after(now, msec);
+        if let Some(sticky_back) = row(&workspaces).sticky_travel_state(t, 1280.0) {
+            assert_eq!(
+                sticky_back.incoming, sticky_from_stream.incoming,
+                "stream +{msec}ms"
+            );
+        }
+    }
+}

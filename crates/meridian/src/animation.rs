@@ -734,6 +734,21 @@ pub(crate) fn underdamped_zero_crossing(x0: f64, v0: f64, spring: Spring) -> Opt
     Duration::try_from_secs_f64(theta / omega_d).ok()
 }
 
+pub(crate) fn scale_rect_around(
+    rect: Rectangle<f64, Logical>,
+    pivot: Point<f64, Logical>,
+    scale: f64,
+) -> Rectangle<f64, Logical> {
+    let x = pivot.x + (rect.loc.x - pivot.x) * scale;
+    let y = pivot.y + (rect.loc.y - pivot.y) * scale;
+    let end_x = pivot.x + (rect.loc.x + rect.size.w - pivot.x) * scale;
+    let end_y = pivot.y + (rect.loc.y + rect.size.h - pivot.y) * scale;
+    Rectangle::new(
+        (x, y).into(),
+        ((end_x - x).max(1.0), (end_y - y).max(1.0)).into(),
+    )
+}
+
 pub(crate) fn scale_rect_around_center(
     rect: Rectangle<f64, Logical>,
     scale: f64,

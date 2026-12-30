@@ -29,6 +29,10 @@ pub(super) struct Travel {
     pub(super) lift: Option<Animated>,
     pub(super) direction: f64,
     pub(super) speed: f64,
+    // True when `self.active` is the incoming destination; stays false during
+    // holds and canceled-swipe returns so the starting workspace does not pop
+    // in front of its neighbor on release.
+    pub(super) active_incoming: bool,
     pub(super) reduced: bool,
 }
 
@@ -54,7 +58,7 @@ struct TravelKinematics {
     lift: f64,
     direction: f64,
     speed: f64,
-    settling: bool,
+    active_incoming: bool,
     reduced: bool,
 }
 
@@ -168,7 +172,7 @@ impl Row {
             lift,
             direction: travel.direction,
             speed: travel.speed,
-            settling: travel.settle.is_some(),
+            active_incoming: travel.active_incoming,
             reduced: travel.reduced,
         })
     }
@@ -182,7 +186,7 @@ impl Row {
         if let Some(kin) = self.travel_kinematics(now) {
             let index = self.index_of(id)? as f64;
             let apart = index - self.active_index() as f64 - kin.away;
-            let incoming = if kin.settling {
+            let incoming = if kin.active_incoming {
                 id == self.active
             } else {
                 id != self.active
@@ -223,7 +227,7 @@ impl Row {
                 });
             }
             let apart = last_ordinary - position;
-            let incoming = if kin.settling {
+            let incoming = if kin.active_incoming {
                 !self.is_stream(self.active)
             } else {
                 self.is_stream(self.active)
@@ -347,6 +351,7 @@ impl Row {
             lift: None,
             direction,
             speed: 1.0,
+            active_incoming: false,
             reduced,
         });
     }
@@ -378,7 +383,9 @@ impl Row {
         } else {
             1.0
         };
+        let before = self.active;
         self.activate(index, None);
+        let active_incoming = self.active != before || travel.active_incoming;
         self.travel = Some(Travel {
             settle: Some(Animated::landing(
                 position - self.active_index() as f64,
@@ -389,6 +396,7 @@ impl Row {
             )),
             direction,
             speed,
+            active_incoming,
             ..travel
         });
     }
@@ -459,6 +467,7 @@ impl Row {
                     lift: impulse,
                     direction,
                     speed,
+                    active_incoming: true,
                     reduced: false,
                 });
             }
