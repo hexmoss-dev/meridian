@@ -6,7 +6,9 @@ use meridian_canvas::NodeId;
 
 use super::{
     DOUBLE_CLICK, Fingers, Frame, POINTER_NEAR,
-    hit::{deepest, find, occludes_pointer, unoccluded_deepest},
+    hit::{
+        ancestor_matching, deepest_for, find, occludes_pointer, occludes_touch, unoccluded_deepest,
+    },
 };
 use crate::{
     tree::{Node, Shown},
@@ -21,6 +23,14 @@ fn takes_scroll<M>(node: &Node<M>) -> bool {
                 || h.zoom.is_some()
                 || h.direct.as_deref().is_some_and(|d| d.scroll.is_some())
         })
+}
+
+fn has_touch_activity<M>(node: &Node<M>) -> bool {
+    node.handlers
+        .get()
+        .and_then(|h| h.run.as_deref())
+        .and_then(|r| r.touch_activity.as_ref())
+        .is_some()
 }
 
 impl Fingers {
@@ -198,13 +208,16 @@ impl Fingers {
         if !root.holds.direct_pointer {
             return;
         }
-        let Some(target) = deepest(root, Frame::SURFACE, at, &|node| {
-            node.handlers
-                .get()
-                .and_then(|h| h.run.as_deref())
-                .and_then(|r| r.touch_activity.as_ref())
-                .is_some()
-        }) else {
+        let Some(topmost) = deepest_for(
+            root,
+            Frame::SURFACE,
+            at,
+            &|node| has_touch_activity(node) || occludes_touch(node),
+            true,
+        ) else {
+            return;
+        };
+        let Some(target) = ancestor_matching(root, topmost, &has_touch_activity) else {
             return;
         };
         if let Some((node, _)) = find(root, target, Frame::SURFACE)

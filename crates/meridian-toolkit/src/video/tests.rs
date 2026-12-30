@@ -885,3 +885,468 @@ fn open_transport_popover_holds_controls_visible_without_pointer_hover() {
     });
     assert!(!player.controls_visible());
 }
+
+fn slider_bounds_named<M>(
+    root: &crate::tree::Node<M>,
+    label: &str,
+) -> Option<(f32, f32, f32, f32)> {
+    fn find_slider<'a, M>(
+        node: &'a crate::tree::Node<M>,
+        label: &str,
+    ) -> Option<&'a crate::tree::Node<M>> {
+        let is_match = node
+            .handlers
+            .get()
+            .and_then(|h| h.access.as_deref())
+            .is_some_and(|a| {
+                a.role == Some(crate::access::Role::Slider) && a.name.as_deref() == Some(label)
+            });
+        if is_match {
+            return Some(node);
+        }
+        node.children
+            .iter()
+            .filter(|child| node.shown.shows(child))
+            .find_map(|child| find_slider(child, label))
+    }
+    let id = find_slider(root, label).and_then(crate::input::id_of)?;
+    let (node, frame) = crate::input::find(root, id, crate::input::Frame::SURFACE)?;
+    Some((frame.x, frame.y, node.place.width, node.place.height))
+}
+
+fn center_of((x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32) {
+    (x + w / 2.0, y + h / 2.0)
+}
+
+fn touch_tap_expect_visible<M: Clone + 'static>(
+    fingers: &mut Fingers,
+    root: &mut crate::tree::Node<M>,
+    player: &VideoPlayer,
+    finger: i32,
+    (x, y): (f32, f32),
+    context: &str,
+) -> Vec<M> {
+    let mut told = send_input(
+        fingers,
+        root,
+        &crate::seat::Input::Down {
+            by: Finger::Touch(finger),
+            x,
+            y,
+            keys: Modifiers::default(),
+        },
+    );
+    assert!(
+        player.controls_visible(),
+        "{context}: touch down must keep controls visible"
+    );
+    told.extend(send_input(
+        fingers,
+        root,
+        &crate::seat::Input::Up {
+            by: Finger::Touch(finger),
+        },
+    ));
+    assert!(
+        player.controls_visible(),
+        "{context}: touch up must keep controls visible"
+    );
+    told
+}
+
+fn touch_tap<M: Clone + 'static>(
+    fingers: &mut Fingers,
+    root: &mut crate::tree::Node<M>,
+    finger: i32,
+    (x, y): (f32, f32),
+) -> Vec<M> {
+    let mut told = send_input(
+        fingers,
+        root,
+        &crate::seat::Input::Down {
+            by: Finger::Touch(finger),
+            x,
+            y,
+            keys: Modifiers::default(),
+        },
+    );
+    told.extend(send_input(
+        fingers,
+        root,
+        &crate::seat::Input::Up {
+            by: Finger::Touch(finger),
+        },
+    ));
+    told
+}
+
+fn reveal_touch_controls<M: Clone + 'static>(
+    fingers: &mut Fingers,
+    root: &mut crate::tree::Node<M>,
+    player: &VideoPlayer,
+    finger: i32,
+    at: (f32, f32),
+) {
+    let _ = touch_tap(fingers, root, finger, at);
+    assert!(player.controls_visible());
+    assert!(player.0.controls.borrow().touch_overlay);
+}
+
+fn assert_bar_sliders_keep_controls_visible(
+    fingers: &mut Fingers,
+    root: &mut crate::tree::Node<VideoEvent>,
+    player: &VideoPlayer,
+    bar_y: f32,
+    bar_h: f32,
+) {
+    let seek = slider_bounds_named(root, "Seek").expect("seek slider");
+    let volume = slider_bounds_named(root, "Volume").expect("volume slider");
+    for (label, pt) in [
+        ("seek center", center_of(seek)),
+        ("seek top slop", (seek.0 + seek.2 / 2.0, bar_y - 1.5)),
+        (
+            "seek bottom slop",
+            (seek.0 + seek.2 / 2.0, bar_y + bar_h + 1.5),
+        ),
+    ] {
+        let told = touch_tap_expect_visible(fingers, root, player, 5, pt, label);
+        assert!(
+            told.iter().any(|ev| matches!(ev, VideoEvent::Scrub(_)))
+                && told.iter().any(|ev| matches!(ev, VideoEvent::Seek(_))),
+            "{label}: expected Scrub + Seek, got {told:?}"
+        );
+        assert!(
+            player.0.controls.borrow().touch_overlay,
+            "{label}: touch_overlay must stay enabled"
+        );
+    }
+    for (label, pt) in [
+        ("volume center", center_of(volume)),
+        ("volume top slop", (volume.0 + volume.2 / 2.0, bar_y - 1.5)),
+    ] {
+        let told = touch_tap_expect_visible(fingers, root, player, 6, pt, label);
+        assert!(
+            told.iter().any(|ev| matches!(ev, VideoEvent::SetVolume(_))),
+            "{label}: expected SetVolume, got {told:?}"
+        );
+    }
+}
+
+fn assert_bar_buttons_keep_controls_visible(
+    fingers: &mut Fingers,
+    root: &mut crate::tree::Node<VideoEvent>,
+    player: &VideoPlayer,
+) {
+    let play = keyed_bounds(root, "play").expect("play");
+    let mute = keyed_bounds(root, "mute").expect("mute");
+    let speed = keyed_bounds(root, "speed").expect("speed");
+    assert_eq!(
+        touch_tap_expect_visible(fingers, root, player, 2, center_of(play), "play"),
+        vec![VideoEvent::TogglePlay]
+    );
+    assert_eq!(
+        touch_tap_expect_visible(fingers, root, player, 3, center_of(mute), "mute"),
+        vec![VideoEvent::ToggleMute]
+    );
+    fingers.pressed.opened.clear();
+    let speed_told = touch_tap_expect_visible(fingers, root, player, 4, center_of(speed), "speed");
+    assert_eq!(speed_told, []);
+    let speed_id = fingers
+        .pressed
+        .opened
+        .pop()
+        .expect("tapping speed must open speed popover");
+    assert!(root.open_popover_for_touch(speed_id));
+    assert_eq!(player.0.controls.borrow().open_popovers, 1);
+    assert!(root.close_popover_at(speed_id, &mut Vec::new()));
+    assert_eq!(player.0.controls.borrow().open_popovers, 0);
+}
+
+#[test]
+fn touch_taps_on_bottom_controls_and_slop_edges_keep_controls_visible() {
+    let mut event_loop = meridian_loop::Loop::new().expect("loop");
+    let style = Style::new(Choices::default());
+    let player = test_player();
+    set_playback(&player, true, false, false, None);
+
+    let build = |player: &VideoPlayer| {
+        let view: View<VideoEvent> = video_player(player, |event| event).expand();
+        crate::draw::drawn(view.styled_in(&style), 640.0, 360.0)
+    };
+
+    let _initial = build(&player);
+    spin_loop(&mut event_loop, SHORT_HIDE_DELAY * 3);
+    assert!(!player.controls_visible());
+
+    let mut fingers = Fingers::default();
+    let mut root = build(&player);
+    reveal_touch_controls(&mut fingers, &mut root, &player, 1, (80.0, 80.0));
+    root = build(&player);
+
+    let (_, bar_y, _, bar_h) = keyed_bounds(&root, "video-controls").expect("video-controls");
+    let center_play = keyed_bounds(&root, "video-center-play").expect("video-center-play");
+    assert_bar_buttons_keep_controls_visible(&mut fingers, &mut root, &player);
+    assert_bar_sliders_keep_controls_visible(&mut fingers, &mut root, &player, bar_y, bar_h);
+    assert_eq!(
+        touch_tap_expect_visible(
+            &mut fingers,
+            &mut root,
+            &player,
+            7,
+            center_of(center_play),
+            "video-center-play",
+        ),
+        vec![VideoEvent::TogglePlay]
+    );
+
+    let _ = touch_tap(&mut fingers, &mut root, 8, (80.0, 80.0));
+    assert!(!player.controls_visible());
+}
+
+#[test]
+fn compact_density_touch_expansion_on_bar_buttons_keeps_controls_visible() {
+    use meridian_style::Density;
+
+    let _event_loop = meridian_loop::Loop::new().expect("loop");
+    let style = Style::new(Choices {
+        density: Density::Compact,
+        ..Choices::default()
+    });
+    let player = test_player();
+    set_playback(&player, true, false, false, None);
+    player.0.controls.borrow_mut().touch_overlay = true;
+
+    let mut root = crate::density::with_density(Density::Compact, || {
+        let view: View<VideoEvent> = video_player(&player, |event| event).expand();
+        crate::draw::drawn(view.styled_in(&style), 640.0, 360.0)
+    });
+    let (_, bar_y, _, bar_h) = keyed_bounds(&root, "video-controls").expect("video-controls");
+    assert!(
+        bar_h < 44.0,
+        "compact video-controls pill should be shorter than 44 px, got {bar_h}"
+    );
+    let mut fingers = Fingers::default();
+    for (key, expected, finger) in [
+        ("play", Some(VideoEvent::TogglePlay), 1),
+        ("mute", Some(VideoEvent::ToggleMute), 2),
+        ("speed", None, 3),
+    ] {
+        fingers.pressed.opened.clear();
+        let b = keyed_bounds(&root, key).expect(key);
+        let pt = (b.0 + b.2 / 2.0, bar_y - 1.5);
+        let told = touch_tap_expect_visible(&mut fingers, &mut root, &player, finger, pt, key);
+        match expected {
+            Some(ev) => assert_eq!(told, vec![ev]),
+            None => assert!(!fingers.pressed.opened.is_empty(), "{key} popover"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum StageWindowMsg {
+    Video(VideoEvent),
+    Back,
+    Subtitles,
+    Fullscreen,
+}
+
+fn under_toolbar_video_page(player: &VideoPlayer, style: &Style) -> Page<StageWindowMsg> {
+    use crate::{
+        Widget, WidgetAccess, WidgetLayout,
+        button::icon_button,
+        view::{Align, PointerEvent},
+    };
+
+    let stage: View<StageWindowMsg> =
+        crate::overlay![video_player(player, StageWindowMsg::Video).expand()]
+            .expand()
+            .on_double_click(StageWindowMsg::Fullscreen)
+            .on_double_tap(StageWindowMsg::Fullscreen)
+            .into();
+    let wrapped = crate::overlay![stage].expand().on_drop(|_| None);
+    let hover_sensor = crate::empty()
+        .min_size(0.0, crate::toolbar_height(style.corner_scale))
+        .align(Align::Fill, Align::Start)
+        .hidden_from_access()
+        .on_pointer_direct(|event| {
+            let _ = matches!(event, PointerEvent::Leave);
+            false
+        })
+        .key("stage-toolbar-hover");
+    Page::new(wrapped)
+        .key("stage")
+        .under_toolbar()
+        .toolbar_hidden(!player.controls_visible())
+        .title("Sample Clip")
+        .leading(
+            icon_button("go-previous-symbolic", "Back")
+                .on_press(StageWindowMsg::Back)
+                .key("stage-back"),
+        )
+        .action(
+            icon_button("media-view-subtitles-symbolic", "Subtitles")
+                .on_press(StageWindowMsg::Subtitles)
+                .key("stage-subtitles"),
+        )
+        .action(
+            icon_button("view-fullscreen-symbolic", "Fullscreen")
+                .on_press(StageWindowMsg::Fullscreen)
+                .key("stage-fullscreen"),
+        )
+        .over([hover_sensor])
+}
+
+fn build_under_toolbar_video_window(
+    win: &crate::app_window::AppWindow,
+    player: &VideoPlayer,
+    style: &Style,
+    closed: &Rc<std::cell::Cell<bool>>,
+) -> crate::tree::Node<StageWindowMsg> {
+    use crate::{app_window::AppWindowMessage, surface::WindowOptions};
+
+    let noop: Rc<dyn Fn(AppWindowMessage)> = Rc::new(|_| {});
+    let on_close = Rc::clone(closed);
+    let surface = win.managed_window(
+        Key::of("main"),
+        WindowOptions::default(),
+        Body::page(under_toolbar_video_page(player, style)),
+        noop,
+        Rc::new(move || on_close.set(true)),
+        style.corner_scale,
+    );
+    crate::draw::drawn(surface.into_root().styled_in(style), 960.0, 600.0)
+}
+
+#[test]
+fn touch_taps_on_under_toolbar_buttons_keep_video_controls_visible() {
+    use crate::{
+        About,
+        app_window::{AppWindow, AppWindowMessage},
+        preferences::ButtonLayout,
+    };
+
+    let mut event_loop = meridian_loop::Loop::new().expect("loop");
+    let style = Style::new(Choices::default());
+    let noop: Rc<dyn Fn(AppWindowMessage)> = Rc::new(|_| {});
+    let mut win = AppWindow::on_run(None, About::default(), &noop);
+    win.update(AppWindowMessage::Sized(960.0, 600.0));
+    win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+        "appmenu:minimize,maximize,close",
+    )));
+    let player = test_player();
+    set_playback(&player, true, false, false, None);
+    let closed = Rc::new(std::cell::Cell::new(false));
+
+    let _initial = build_under_toolbar_video_window(&win, &player, &style, &closed);
+    spin_loop(&mut event_loop, SHORT_HIDE_DELAY * 3);
+    assert!(!player.controls_visible());
+
+    // While hidden, toolbar is unmounted; tapping the top stage reveals controls.
+    let mut fingers = Fingers::default();
+    let mut root = build_under_toolbar_video_window(&win, &player, &style, &closed);
+    assert!(keyed_bounds(&root, "toolbar").is_none());
+    reveal_touch_controls(&mut fingers, &mut root, &player, 1, (200.0, 18.0));
+
+    root = build_under_toolbar_video_window(&win, &player, &style, &closed);
+    assert_toolbar_touch_controls(&mut fingers, &mut root, &player, &closed);
+    assert_bottom_touch_controls_in_window(&mut fingers, &mut root, &player);
+
+    let _ = touch_tap(&mut fingers, &mut root, 20, (160.0, 220.0));
+    assert!(
+        !player.controls_visible(),
+        "tapping empty stage area must still hide controls"
+    );
+
+    root = build_under_toolbar_video_window(&win, &player, &style, &closed);
+    reveal_touch_controls(&mut fingers, &mut root, &player, 21, (160.0, 220.0));
+}
+
+fn assert_toolbar_touch_controls(
+    fingers: &mut Fingers,
+    root: &mut crate::tree::Node<StageWindowMsg>,
+    player: &VideoPlayer,
+    closed: &Rc<std::cell::Cell<bool>>,
+) {
+    use crate::{input::WindowAsk, view::WindowControl};
+
+    for (key, expected, finger) in [
+        ("stage-back", StageWindowMsg::Back, 2),
+        ("stage-subtitles", StageWindowMsg::Subtitles, 3),
+        ("stage-fullscreen", StageWindowMsg::Fullscreen, 4),
+    ] {
+        let bounds = keyed_bounds(root, key).expect(key);
+        assert_eq!(
+            touch_tap_expect_visible(fingers, root, player, finger, center_of(bounds), key),
+            vec![expected]
+        );
+    }
+
+    fingers.pressed.opened.clear();
+    let menu = keyed_bounds(root, "menu").expect("window menu button");
+    let _ = touch_tap_expect_visible(fingers, root, player, 5, center_of(menu), "window menu");
+    let menu_id = fingers
+        .pressed
+        .opened
+        .pop()
+        .expect("tapping window menu button must open menu popover");
+    assert!(root.open_popover_for_touch(menu_id));
+    assert!(root.close_popover_at(menu_id, &mut Vec::new()));
+
+    for (key, expected, finger) in [
+        ("window-minimize-symbolic", WindowControl::Minimize, 6),
+        ("window-maximize-symbolic", WindowControl::Maximize, 7),
+    ] {
+        fingers.asks.clear();
+        let bounds = keyed_bounds(root, key).expect(key);
+        let _ = touch_tap_expect_visible(fingers, root, player, finger, center_of(bounds), key);
+        assert_eq!(fingers.asks, vec![WindowAsk::Control(expected)]);
+    }
+
+    closed.set(false);
+    let close = keyed_bounds(root, "window-close-symbolic").expect("window close");
+    let _ = touch_tap_expect_visible(fingers, root, player, 8, center_of(close), "window close");
+    assert!(
+        closed.get(),
+        "tapping window close button must invoke close"
+    );
+}
+
+fn assert_bottom_touch_controls_in_window(
+    fingers: &mut Fingers,
+    root: &mut crate::tree::Node<StageWindowMsg>,
+    player: &VideoPlayer,
+) {
+    let (_, bar_y, _, _) = keyed_bounds(root, "video-controls").expect("video-controls");
+    let play = keyed_bounds(root, "play").expect("play");
+    let seek = slider_bounds_named(root, "Seek").expect("seek slider");
+    let center_play = keyed_bounds(root, "video-center-play").expect("video-center-play");
+
+    assert_eq!(
+        touch_tap_expect_visible(fingers, root, player, 10, center_of(play), "window play"),
+        vec![StageWindowMsg::Video(VideoEvent::TogglePlay)]
+    );
+    let seek_slop = touch_tap_expect_visible(
+        fingers,
+        root,
+        player,
+        11,
+        (seek.0 + seek.2 / 2.0, bar_y - 1.5),
+        "window seek top slop",
+    );
+    assert!(
+        seek_slop
+            .iter()
+            .any(|ev| matches!(ev, StageWindowMsg::Video(VideoEvent::Seek(_))))
+    );
+    assert_eq!(
+        touch_tap_expect_visible(
+            fingers,
+            root,
+            player,
+            12,
+            center_of(center_play),
+            "window center play",
+        ),
+        vec![StageWindowMsg::Video(VideoEvent::TogglePlay)]
+    );
+}

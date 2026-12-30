@@ -455,3 +455,89 @@ fn upper_touch_control_and_ancestor_cursor_inheritance_respect_occlusion() {
         Some(Cursor::Pointer)
     );
 }
+
+fn touch_activity_overlay_surface() -> (Surface, Rc<Cell<usize>>, Rc<Cell<usize>>) {
+    let (stage_hits, bar_hits) = (Rc::new(Cell::new(0_usize)), Rc::new(Cell::new(0_usize)));
+    let (count_stage, count_bar) = (Rc::clone(&stage_hits), Rc::clone(&bar_hits));
+
+    let slider = empty()
+        .min_size(120.0, 24.0)
+        .align(Align::Center, Align::Center)
+        .touch_hit_slop(crate::view::Insets::y(10.0))
+        .on_touch(|touch| Some(Told::Touched(touch)))
+        .key("slop-slider");
+    let mut controls: View<Told> = crate::overlay![slider]
+        .min_size(160.0, 32.0)
+        .align(Align::Center, Align::End)
+        .input_region()
+        .key("controls-bar")
+        .into();
+    controls.run_mut().touch_activity = Some(Rc::new(move || count_bar.set(count_bar.get() + 1)));
+
+    let mut stage: View<Told> = crate::overlay![empty().expand(), controls].expand().into();
+    stage.run_mut().touch_activity = Some(Rc::new(move || count_stage.set(count_stage.get() + 1)));
+
+    let toolbar = crate::row![
+        empty()
+            .min_size(40.0, 32.0)
+            .on_press(Told::Pressed(1))
+            .key("tb-btn"),
+        empty().expand_width().min_size(0.0, 32.0),
+    ]
+    .align(Align::Fill, Align::Start)
+    .window_handle();
+    let sensor = empty()
+        .min_size(0.0, 32.0)
+        .align(Align::Fill, Align::Start)
+        .on_pointer_direct(|_| false);
+
+    let root = crate::overlay![stage, toolbar, sensor].expand().into();
+    (surface_of(root, 240.0, 160.0), stage_hits, bar_hits)
+}
+
+#[test]
+fn touch_activity_respects_overlay_occlusion_and_child_touch_slop() {
+    let (mut surface, stage_hits, bar_hits) = touch_activity_overlay_surface();
+
+    let btn = keyed_center(&surface.root, Frame::SURFACE, Key::of("tb-btn")).expect("tb-btn");
+    surface.take(&Input::Down {
+        by: Finger::Touch(1),
+        x: btn.0,
+        y: btn.1,
+        keys: Modifiers::default(),
+    });
+    assert_eq!(
+        surface.take(&Input::Up {
+            by: Finger::Touch(1),
+        }),
+        [Told::Pressed(1)]
+    );
+    assert_eq!(stage_hits.get(), 0);
+
+    let slider =
+        keyed_center(&surface.root, Frame::SURFACE, Key::of("slop-slider")).expect("slop-slider");
+    let slop_y = 160.0 - 32.0 - 2.0;
+    let down_told = surface.take(&Input::Down {
+        by: Finger::Touch(2),
+        x: slider.0,
+        y: slop_y,
+        keys: Modifiers::default(),
+    });
+    assert!(matches!(down_told.as_slice(), [Told::Touched(_)]));
+    surface.take(&Input::Up {
+        by: Finger::Touch(2),
+    });
+    assert_eq!(bar_hits.get(), 1);
+    assert_eq!(stage_hits.get(), 0);
+
+    surface.take(&Input::Down {
+        by: Finger::Touch(3),
+        x: 120.0,
+        y: 80.0,
+        keys: Modifiers::default(),
+    });
+    surface.take(&Input::Up {
+        by: Finger::Touch(3),
+    });
+    assert_eq!(stage_hits.get(), 1);
+}
