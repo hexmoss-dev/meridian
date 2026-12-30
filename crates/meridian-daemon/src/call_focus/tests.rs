@@ -224,7 +224,7 @@ fn bluetooth_hfp_waits_for_a2dp_and_holds_avrcp_guard() {
     assert!(fx.suppress_avrcp_play);
     assert_eq!(fx.next_deadline, Some(at(9_100) + POST_A2DP_SETTLE));
 
-    // After POST_A2DP_SETTLE, player resumes while AVRCP guard stays active until t=9000+2500.
+    // After POST_A2DP_SETTLE, player resumes while AVRCP guard stays active until t=9000+AVRCP_GUARD.
     let fx = focus.on_timer(
         &bt_snapshot(false, BtMode::A2dp, true),
         &paused,
@@ -597,13 +597,19 @@ fn hfp_restore_timeout_while_hfp_still_active_stays_paused() {
     let fx = focus.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &paused, at(5_000));
     assert_eq!(fx.next_deadline, Some(at(5_000) + HFP_RESTORE_TIMEOUT));
 
-    // Timeout elapses while the headset is still in HFP: do not resume into mono HFP.
+    // Timeout elapses while the headset is still in HFP: do not resume into mono HFP,
+    // and keep AVRCP play suppressed for AVRCP_GUARD while the headset remains connected.
+    let timeout_at = at(5_000) + HFP_RESTORE_TIMEOUT;
+    let fx = focus.on_timer(&bt_snapshot(false, BtMode::Hfp, true), &paused, timeout_at);
+    assert_eq!(fx.play, Vec::<String>::new());
+    assert!(fx.suppress_avrcp_play);
+    assert_eq!(fx.next_deadline, Some(timeout_at + AVRCP_GUARD));
+
     let fx = focus.on_timer(
         &bt_snapshot(false, BtMode::Hfp, true),
         &paused,
-        at(5_000) + HFP_RESTORE_TIMEOUT,
+        timeout_at + AVRCP_GUARD,
     );
-    assert_eq!(fx.play, Vec::<String>::new());
     assert!(!fx.suppress_avrcp_play);
     assert_eq!(fx.next_deadline, None);
 
@@ -612,11 +618,174 @@ fn hfp_restore_timeout_while_hfp_still_active_stays_paused() {
     focus_pw.on_pipewire(&bt_snapshot(true, BtMode::Hfp, true), &playing, at(1_000));
     focus_pw.on_players(&paused, at(1_100));
     focus_pw.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &paused, at(5_000));
-    let fx = focus_pw.on_pipewire(
-        &bt_snapshot(false, BtMode::Hfp, true),
-        &paused,
-        at(5_000) + HFP_RESTORE_TIMEOUT,
-    );
+    let fx = focus_pw.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &paused, timeout_at);
     assert_eq!(fx.play, Vec::<String>::new());
+    assert!(fx.suppress_avrcp_play);
+    assert_eq!(fx.next_deadline, Some(timeout_at + AVRCP_GUARD));
+}
+
+#[test]
+fn manual_pause_before_hfp_entry_is_not_resumed_after_call() {
+    let mut focus = CallFocus::default();
+    let playing = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Playing,
+    )];
+    let paused = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Paused,
+    )];
+
+    focus.on_players(&playing, at(1_000));
+    // User manually pauses 300 ms before accepting the call and entering HFP.
+    focus.on_players(&paused, at(2_000));
+    let fx = focus.on_pipewire(&bt_snapshot(true, BtMode::Hfp, true), &paused, at(2_300));
+    assert_eq!(fx.pause, Vec::<String>::new());
+
+    focus.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &paused, at(5_000));
+    focus.on_pipewire(&bt_snapshot(false, BtMode::A2dp, true), &paused, at(9_000));
+    let fx = focus.on_timer(
+        &bt_snapshot(false, BtMode::A2dp, true),
+        &paused,
+        at(9_000) + POST_A2DP_SETTLE,
+    );
+    assert_eq!(
+        fx.play,
+        Vec::<String>::new(),
+        "a player manually paused before HFP entry must stay paused after the call"
+    );
+}
+
+#[test]
+fn hfp_teardown_pause_after_hfp_entry_before_call_still_recovers() {
+    let mut focus = CallFocus::default();
+    let playing = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Playing,
+    )];
+    let paused = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Paused,
+    )];
+
+    focus.on_players(&playing, at(1_000));
+    // PipeWire reports HFP entry first, WirePlumber pauses MPRIS 120 ms later,
+    // and the call stream finishes linking 180 ms after that.
+    focus.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &playing, at(2_000));
+    focus.on_players(&paused, at(2_120));
+    let fx = focus.on_pipewire(&bt_snapshot(true, BtMode::Hfp, true), &paused, at(2_300));
+    assert_eq!(fx.pause, Vec::<String>::new());
+
+    focus.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &paused, at(5_000));
+    focus.on_pipewire(&bt_snapshot(false, BtMode::A2dp, true), &paused, at(9_000));
+    let fx = focus.on_timer(
+        &bt_snapshot(false, BtMode::A2dp, true),
+        &paused,
+        at(9_000) + POST_A2DP_SETTLE,
+    );
+    assert_eq!(fx.play, vec!["org.mpris.MediaPlayer2.music"]);
+}
+
+#[test]
+fn manual_pause_after_mid_call_resume_is_not_readopted_on_settling_reentry() {
+    let mut focus = CallFocus::default();
+    let playing = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Playing,
+    )];
+    let paused = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Paused,
+    )];
+
+    focus.on_pipewire(&bt_snapshot(true, BtMode::Hfp, true), &playing, at(1_000));
+    focus.on_players(&paused, at(1_050));
+    // User manually resumes mid-call, then manually pauses again.
+    focus.on_players(&playing, at(1_100));
+    focus.on_players(&paused, at(1_200));
+    // Brief call drop into Settling and re-entry while still within the same HFP session.
+    focus.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &paused, at(1_300));
+    focus.on_pipewire(&bt_snapshot(true, BtMode::Hfp, true), &paused, at(1_400));
+
+    focus.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &paused, at(5_000));
+    focus.on_pipewire(&bt_snapshot(false, BtMode::A2dp, true), &paused, at(9_000));
+    let fx = focus.on_timer(
+        &bt_snapshot(false, BtMode::A2dp, true),
+        &paused,
+        at(9_000) + POST_A2DP_SETTLE,
+    );
+    assert_eq!(
+        fx.play,
+        Vec::<String>::new(),
+        "settling re-entry in the same HFP session must not re-adopt a manually paused player"
+    );
+}
+
+#[test]
+fn non_hfp_bluetooth_call_end_arms_avrcp_guard() {
+    let mut focus = CallFocus::default();
+    let paused = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Paused,
+    )];
+
+    focus.on_players(&paused, at(1_000));
+    let fx = focus.on_pipewire(&bt_snapshot(true, BtMode::A2dp, true), &paused, at(2_000));
+    assert_eq!(fx.pause, Vec::<String>::new());
+    assert!(fx.suppress_avrcp_play);
+
+    let fx = focus.on_pipewire(&bt_snapshot(false, BtMode::A2dp, true), &paused, at(4_000));
+    assert_eq!(fx.next_deadline, Some(at(4_000) + CALL_END_DEBOUNCE));
+
+    let settled_at = at(4_000) + CALL_END_DEBOUNCE;
+    let fx = focus.on_timer(&bt_snapshot(false, BtMode::A2dp, true), &paused, settled_at);
+    assert_eq!(fx.play, Vec::<String>::new());
+    assert!(
+        fx.suppress_avrcp_play,
+        "AVRCP guard must stay armed after a Bluetooth call ends on A2DP"
+    );
+    assert_eq!(fx.next_deadline, Some(settled_at + AVRCP_GUARD));
+
+    let fx = focus.on_timer(
+        &bt_snapshot(false, BtMode::A2dp, true),
+        &paused,
+        settled_at + AVRCP_GUARD,
+    );
     assert!(!fx.suppress_avrcp_play);
+    assert_eq!(fx.next_deadline, None);
+}
+
+#[test]
+fn brief_hfp_before_non_hfp_call_does_not_adopt_paused_player() {
+    let mut focus = CallFocus::default();
+    let playing = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Playing,
+    )];
+    let paused = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Paused,
+    )];
+
+    focus.on_players(&playing, at(1_000));
+    // Brief HFP probe enters and exits without a call.
+    focus.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &playing, at(2_000));
+    focus.on_pipewire(&bt_snapshot(false, BtMode::A2dp, true), &playing, at(2_100));
+    // User manually pauses playback 200 ms after the ended HFP probe, then accepts
+    // a non-HFP call within RECENT_PLAY_WINDOW.
+    focus.on_players(&paused, at(2_200));
+    let fx = focus.on_pipewire(&bt_snapshot(true, BtMode::A2dp, true), &paused, at(2_500));
+    assert_eq!(fx.pause, Vec::<String>::new());
+
+    focus.on_pipewire(&bt_snapshot(false, BtMode::A2dp, true), &paused, at(5_000));
+    let fx = focus.on_timer(
+        &bt_snapshot(false, BtMode::A2dp, true),
+        &paused,
+        at(5_000) + CALL_END_DEBOUNCE,
+    );
+    assert_eq!(
+        fx.play,
+        Vec::<String>::new(),
+        "a prior ended HFP transition must not adopt a paused player for a later non-HFP call"
+    );
 }
