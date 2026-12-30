@@ -287,3 +287,39 @@ fn parse_rejects_sign_prefix_and_srgb_to_hsl_guards_out_of_gamut() {
     assert!(srgb_to_hsl([1.2, 1.0, 0.8]).1.is_finite());
     assert!(srgb_to_hsl([-0.2, 0.0, 0.2]).1.is_finite());
 }
+
+#[test]
+fn under_white_matches_linear_scan_across_presets_and_edges() {
+    let reference = |color: u32, contrast: f32| {
+        let reads = |candidate: u32| 1.05 / (luminance(channels(candidate)) + 0.05) >= contrast;
+        if reads(color) {
+            return color;
+        }
+        let lightness = Oklab::of(color).l;
+        (1..=500)
+            .map(|step| at_lightness(color, lightness - step as f32 * 0.002))
+            .find(|&darker| reads(darker))
+            .unwrap_or(0)
+    };
+    let mut samples: Vec<u32> = NAMED.iter().map(|preset| preset.color).collect();
+    samples.extend([
+        0x000000, 0xffffff, 0x808080, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x00ffff, 0xff00ff,
+        0xd73431, 0x26a269, 0xcd9309, 0xd6362f, 0x2ec27e, 0xe5a50a, 0x123456, 0xf5f6f9,
+    ]);
+    for r in (0..=255_u32).step_by(51) {
+        for g in (0..=255_u32).step_by(51) {
+            for b in (0..=255_u32).step_by(51) {
+                samples.push((r << 16) | (g << 8) | b);
+            }
+        }
+    }
+    for color in samples {
+        for contrast in [3.0_f32, 4.5, 6.8, 7.0, 25.0] {
+            assert_eq!(
+                under_white(color, contrast),
+                reference(color, contrast),
+                "color={color:06x} contrast={contrast}"
+            );
+        }
+    }
+}

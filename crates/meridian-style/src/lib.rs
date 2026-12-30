@@ -468,10 +468,20 @@ pub struct Style {
     accent_rgb: u32,
     glass_apps: bool,
     glass_dark_ink: Option<bool>,
+    glass_accent: Signal,
     glass_clarity: f32,
     glass_apps_clarity: f32,
     glass_tint: f32,
 }
+
+static STATUS_SIGNALS_DARK: std::sync::OnceLock<(Signal, Signal, Signal)> =
+    std::sync::OnceLock::new();
+static STATUS_SIGNALS_LIGHT: std::sync::OnceLock<(Signal, Signal, Signal)> =
+    std::sync::OnceLock::new();
+static GLASS_STATUS_SIGNALS_DARK: std::sync::OnceLock<(Signal, Signal, Signal)> =
+    std::sync::OnceLock::new();
+static GLASS_STATUS_SIGNALS_LIGHT: std::sync::OnceLock<(Signal, Signal, Signal)> =
+    std::sync::OnceLock::new();
 
 // How light a color standing alone is at most in the light style,
 // and how light in the dark one: the accent's a little darker, to
@@ -481,6 +491,13 @@ const SIGNAL_INK: (f32, f32) = (0.5, 0.78);
 // Oklab lightness bounds for semantic ink over translucent glass so colored
 // text meets >= 4.5:1 across the full protected glass luminance window.
 const GLASS_INK: (f32, f32) = (0.33, 0.92);
+
+pub(crate) const fn status_danger_rgb(scheme: Scheme) -> u32 {
+    match scheme {
+        Scheme::Dark => 0xd73431,
+        Scheme::Light => 0xd6362f,
+    }
+}
 
 pub(crate) fn accent_signal(accent: u32, scheme: Scheme) -> Signal {
     Signal {
@@ -497,20 +514,28 @@ pub(crate) fn glass_accent_signal(accent: u32, scheme: Scheme) -> Signal {
 }
 
 pub(crate) fn status_signals(scheme: Scheme) -> (Signal, Signal, Signal) {
-    status_signals_with(scheme, SIGNAL_INK)
+    let cache = match scheme {
+        Scheme::Dark => &STATUS_SIGNALS_DARK,
+        Scheme::Light => &STATUS_SIGNALS_LIGHT,
+    };
+    *cache.get_or_init(|| status_signals_with(scheme, SIGNAL_INK))
 }
 
 pub(crate) fn glass_status_signals(scheme: Scheme) -> (Signal, Signal, Signal) {
-    status_signals_with(scheme, GLASS_INK)
+    let cache = match scheme {
+        Scheme::Dark => &GLASS_STATUS_SIGNALS_DARK,
+        Scheme::Light => &GLASS_STATUS_SIGNALS_LIGHT,
+    };
+    *cache.get_or_init(|| status_signals_with(scheme, GLASS_INK))
 }
 
 fn status_signals_with(scheme: Scheme, ink: (f32, f32)) -> (Signal, Signal, Signal) {
-    let (danger, green, yellow) = match scheme {
-        Scheme::Dark => (0xd73431, 0x26a269, 0xcd9309),
-        Scheme::Light => (0xd6362f, 0x2ec27e, 0xe5a50a),
+    let (green, yellow) = match scheme {
+        Scheme::Dark => (0x26a269, 0xcd9309),
+        Scheme::Light => (0x2ec27e, 0xe5a50a),
     };
     (
-        Signal::new(danger, WHITE, scheme, ink),
+        Signal::new(status_danger_rgb(scheme), WHITE, scheme, ink),
         Signal::new(green, WHITE, scheme, ink),
         Signal::new(yellow, black(0.8), scheme, ink),
     )
@@ -602,6 +627,7 @@ impl Style {
             accent_rgb: accent,
             glass_apps: app_glass,
             glass_dark_ink: None,
+            glass_accent: glass_accent_signal(accent, scheme),
             floating: surface(overlay),
             card: surface(raised),
             dialog: surface(ground),
@@ -718,8 +744,8 @@ impl Style {
 
     /// Accent signal tuned for WCAG AA contrast over the resolved glass polarity.
     #[must_use]
-    pub fn glass_accent(&self) -> Signal {
-        glass_accent_signal(self.accent_rgb, self.glass_polarity_scheme())
+    pub const fn glass_accent(&self) -> Signal {
+        self.glass_accent
     }
 
     /// Destructive and error signal tuned for WCAG AA contrast over the resolved glass polarity.

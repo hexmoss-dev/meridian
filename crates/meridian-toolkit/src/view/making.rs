@@ -172,7 +172,15 @@ impl<M: 'static> Making<M> for InStyle<M> {
             under_glass_header,
         } = *self;
         let (mut made, inner) = crate::density::with_style(&style, || making.make());
-        made.in_style_with(&style, glass_scope, under_glass_header, false);
+        let mut scoped_storage = None;
+        let current_style = scoped_style_for(&style, glass_scope, &mut scoped_storage);
+        made.in_style_with(StyleContext {
+            surface_style: &style,
+            style: current_style,
+            scope: glass_scope,
+            under_glass_header,
+            defer_popovers: false,
+        });
         (
             made,
             Box::new(KeptInStyle {
@@ -201,14 +209,12 @@ fn in_style_scroll<M: 'static>(scroll: &mut Scroll<M>, ctx: StyleContext<'_>) {
     scroll.bar_ends.resolve(ctx.style);
     scroll.clip_top = !(scroll.full_bleed_top
         || (scroll.glass_header && crate::view::widget::material::app_glass_active(ctx.style)));
-    scroll.content.in_style_with(
-        ctx.surface_style,
-        ctx.scope,
-        ctx.under_glass_header,
-        ctx.defer_popovers,
-    );
+    scroll.content.in_style_with(ctx);
     if let Some(pinned) = &mut scroll.pinned {
-        pinned.in_style_with(ctx.surface_style, ctx.scope, false, ctx.defer_popovers);
+        pinned.in_style_with(StyleContext {
+            under_glass_header: false,
+            ..ctx
+        });
     }
 }
 
@@ -220,24 +226,34 @@ impl<M: 'static> View<M> {
     }
 
     pub(crate) fn in_style(&mut self, style: &Style) {
-        self.in_style_with(style, root_glass_scope(style), false, false);
+        self.in_style_with(StyleContext {
+            surface_style: style,
+            style,
+            scope: root_glass_scope(style),
+            under_glass_header: false,
+            defer_popovers: false,
+        });
     }
 
     pub(crate) fn in_style_defer_popovers(&mut self, style: &Style) {
-        self.in_style_with(style, root_glass_scope(style), false, true);
+        self.in_style_with(StyleContext {
+            surface_style: style,
+            style,
+            scope: root_glass_scope(style),
+            under_glass_header: false,
+            defer_popovers: true,
+        });
     }
 
-    fn in_style_with(
-        &mut self,
-        surface_style: &Style,
-        inherited: Option<GlassScope>,
-        under_glass_header: bool,
-        defer_popovers: bool,
-    ) {
-        let scope = resolve_glass_scope(self.look.glass_scope, inherited);
+    fn in_style_with(&mut self, ctx: StyleContext<'_>) {
+        let scope = resolve_glass_scope(self.look.glass_scope, ctx.scope);
         let mut scoped_storage = None;
-        let style = scoped_style_for(surface_style, scope, &mut scoped_storage);
-        let under_glass_header = under_glass_header
+        let style = if scope == ctx.scope {
+            ctx.style
+        } else {
+            scoped_style_for(ctx.surface_style, scope, &mut scoped_storage)
+        };
+        let under_glass_header = ctx.under_glass_header
             || (!matches!(self.kind, Kind::Scroll(_))
                 && self.handlers.get().is_some_and(|h| {
                     h.scrolled_past_top.is_some()
@@ -259,24 +275,29 @@ impl<M: 'static> View<M> {
                 lock_crystal_contrast(look, scope);
             }
         });
-        self.apply_alternate_style(surface_style, scope);
-        self.in_style_kind(
-            surface_style,
+        let child_ctx = StyleContext {
+            surface_style: ctx.surface_style,
             style,
             scope,
             under_glass_header,
-            defer_popovers,
-        );
-        self.in_style_handlers(surface_style, defer_popovers);
+            defer_popovers: ctx.defer_popovers,
+        };
+        self.apply_alternate_style(child_ctx);
+        self.in_style_kind(child_ctx);
+        self.in_style_handlers(ctx.surface_style, ctx.defer_popovers);
     }
 
-    fn apply_alternate_style(&mut self, surface_style: &Style, inherited: Option<GlassScope>) {
+    fn apply_alternate_style(&mut self, ctx: StyleContext<'_>) {
         let Some(alternate) = &mut self.alternate else {
             return;
         };
-        let alt_scope = resolve_glass_scope(alternate.look.glass_scope, inherited);
+        let alt_scope = resolve_glass_scope(alternate.look.glass_scope, ctx.scope);
         let mut alt_storage = None;
-        let alt_style = scoped_style_for(surface_style, alt_scope, &mut alt_storage);
+        let alt_style = if alt_scope == ctx.scope {
+            ctx.style
+        } else {
+            scoped_style_for(ctx.surface_style, alt_scope, &mut alt_storage)
+        };
         with_glass_scope(alt_scope, || {
             for styling in std::mem::take(&mut alternate.styling) {
                 styling(&mut alternate.layout, &mut alternate.look, alt_style);
@@ -286,29 +307,10 @@ impl<M: 'static> View<M> {
         });
     }
 
-    fn in_style_kind(
-        &mut self,
-        surface_style: &Style,
-        style: &Style,
-        scope: Option<GlassScope>,
-        under_glass_header: bool,
-        defer_popovers: bool,
-    ) {
-        let ctx = StyleContext {
-            surface_style,
-            style,
-            scope,
-            under_glass_header,
-            defer_popovers,
-        };
+    fn in_style_kind(&mut self, ctx: StyleContext<'_>) {
         if let Some(children) = self.kind.children_mut() {
             for child in children {
-                child.in_style_with(
-                    ctx.surface_style,
-                    ctx.scope,
-                    ctx.under_glass_header,
-                    ctx.defer_popovers,
-                );
+                child.in_style_with(ctx);
             }
             return;
         }
@@ -322,12 +324,7 @@ impl<M: 'static> View<M> {
         match &mut self.kind {
             Kind::Scroll(scroll) => in_style_scroll(scroll, ctx),
             Kind::Marquee(content, _) => {
-                content.in_style_with(
-                    ctx.surface_style,
-                    ctx.scope,
-                    ctx.under_glass_header,
-                    ctx.defer_popovers,
-                );
+                content.in_style_with(ctx);
             }
             Kind::LazyGrid(grid) => {
                 let build = Rc::clone(&grid.build);
@@ -336,7 +333,13 @@ impl<M: 'static> View<M> {
                 let scope = ctx.scope;
                 grid.build = Rc::new(move |at| {
                     let mut cell = crate::density::with_style(&style, || build(at));
-                    cell.in_style_with(&surface_style, scope, false, false);
+                    cell.in_style_with(StyleContext {
+                        surface_style: &surface_style,
+                        style: &style,
+                        scope,
+                        under_glass_header: false,
+                        defer_popovers: false,
+                    });
                     cell
                 });
             }
@@ -347,7 +350,13 @@ impl<M: 'static> View<M> {
                 let scope = ctx.scope;
                 list.build = Rc::new(move |at| {
                     let mut row = crate::density::with_style(&style, || build(at));
-                    row.in_style_with(&surface_style, scope, false, false);
+                    row.in_style_with(StyleContext {
+                        surface_style: &surface_style,
+                        style: &style,
+                        scope,
+                        under_glass_header: false,
+                        defer_popovers: false,
+                    });
                     row
                 });
             }
