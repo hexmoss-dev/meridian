@@ -813,3 +813,30 @@ fn overview_strip_cache_retains_thumbnails_across_close_and_clears_on_gpu_drop()
     shell.drop_gpu_caches();
     assert!(shell.overview_strip_cache.is_empty());
 }
+
+#[test]
+fn scrub_release_clamps_excess_velocity_across_presets() {
+    let now = Instant::now();
+    for effect in [
+        MotionStyle::DepthPeel,
+        MotionStyle::StackLift,
+        MotionStyle::MagneticFan,
+    ] {
+        let (mut overview, _) = staged_overview(effect, now);
+        overview.held = Some(0.25);
+        let scrubbed = overview.held.take();
+        overview.launch_release_open_channels(scrubbed, 8.0, 1.0, now);
+        let veil_vel = overview.veil.velocity(now);
+        assert!(
+            veil_vel <= effect::MAX_SCRUB_RELEASE_VELOCITY + 1e-6,
+            "{effect:?} release veil velocity must stay clamped <= 3.5/s, got {veil_vel:.3}"
+        );
+        for (i, place) in overview.places.iter().enumerate() {
+            let v = place.enter.velocity(now);
+            assert!(
+                v <= effect::MAX_SCRUB_RELEASE_VELOCITY + 1e-6,
+                "{effect:?} place {i} release velocity must stay clamped <= 3.5/s, got {v:.3}"
+            );
+        }
+    }
+}

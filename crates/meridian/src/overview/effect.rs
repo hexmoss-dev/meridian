@@ -20,6 +20,13 @@ const ROTATION_SNAP_RAD: f64 = 1e-4;
 // card's farthest corner) back to the axis-aligned draw path.
 const SUBPIXEL_ROTATION_PX: f64 = 0.25;
 const WALLPAPER_BREATH_SCALE: f64 = 0.03;
+/// Caps normalized scrub-release velocity (`progress / s`) handed off to
+/// landing springs so fast touch swipes finish smoothly instead of slamming.
+pub(super) const MAX_SCRUB_RELEASE_VELOCITY: f64 = 3.5;
+
+pub(super) fn clamp_release_velocity(velocity: f64) -> f64 {
+    velocity.clamp(-MAX_SCRUB_RELEASE_VELOCITY, MAX_SCRUB_RELEASE_VELOCITY)
+}
 
 /// Whether the active overview transition is opening or closing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,7 +320,9 @@ pub(super) fn strip_timing(
     }
 }
 
-/// Evaluates a channel's exact analytic progress at normalized scrub value `u` in `[0, 1]`.
+/// Evaluates a channel's proportional 1:1 progress at normalized scrub value
+/// `u` in `[0, 1]`, preserving per-channel stagger leads without spring
+/// front-loading.
 pub(super) fn scrub_channel(
     effect: MotionStyle,
     direction: Direction,
@@ -327,20 +336,11 @@ pub(super) fn scrub_channel(
     if u >= 1.0 {
         return 1.0;
     }
-    let dur = scrub_duration(effect);
-    let tau = match direction {
-        Direction::Enter => u * dur,
-        Direction::Exit => (1.0 - u) * dur,
-    };
-    let raw = timing.spring.eval_from_rest((tau - timing.delay).max(0.0));
-    let max_at_dur = timing
-        .spring
-        .eval_from_rest((dur - timing.delay).max(0.001))
-        .max(0.001);
-    let norm = raw / max_at_dur;
+    let lead = (timing.delay / scrub_duration(effect)).clamp(0.0, 0.35);
+    let span = 1.0 - lead;
     match direction {
-        Direction::Enter => norm,
-        Direction::Exit => 1.0 - norm,
+        Direction::Enter => ((u - lead) / span).clamp(0.0, 1.0),
+        Direction::Exit => 1.0 - (((1.0 - u) - lead) / span).clamp(0.0, 1.0),
     }
 }
 
@@ -368,10 +368,9 @@ pub(super) fn scrub_lift(effect: MotionStyle, direction: Direction, u: f64, p_wi
     if effect != MotionStyle::StackLift || direction != Direction::Enter || u <= 0.0 || u >= 1.0 {
         return 0.0;
     }
-    let tau = u * scrub_duration(effect);
-    let pop_up = Spring::damped(0.20, 0.86).eval_from_rest(tau);
+    let pop_up = smoothstep(0.0, 0.25, u);
     let glide_ease = smoothstep(0.16, 0.85, p_win.clamp(0.0, 1.0));
-    (pop_up * (1.0 - glide_ease)).clamp(0.0, 1.12)
+    (pop_up * (1.0 - glide_ease)).clamp(0.0, 1.0)
 }
 
 /// Anchored full-bleed wallpaper and blur/dim veil state for an overview frame.
