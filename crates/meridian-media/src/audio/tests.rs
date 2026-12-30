@@ -191,6 +191,58 @@ fn clock_active_requires_streaming_unpaused_and_recent_tick() {
 }
 
 #[test]
+fn clock_holding_bridges_external_suspend_and_unpause_without_blocking_zero_sinks() {
+    let shared = SharedAudio::new(48_000, 2, false);
+    shared.alive.store(true, Ordering::Release);
+    let t0 = Instant::now();
+
+    // Zero sinks at startup: never ticked, so holding stays false for immediate wall-clock fallback.
+    assert!(!shared.is_clock_holding_at(t0));
+
+    // Establish an active stream with one process tick.
+    shared.streaming.store(true, Ordering::Release);
+    let mut buf = [0.0f32; 8];
+    shared.pull(&mut buf);
+    let t1 = Instant::now();
+    assert!(shared.is_clock_active_at(t1));
+    assert!(!shared.is_clock_holding_at(t1));
+
+    // External PipeWire suspend/cork (for example voice call) holds within CLOCK_STALL_TIMEOUT.
+    shared.streaming.store(false, Ordering::Release);
+    assert!(shared.is_clock_holding_at(t1 + Duration::from_millis(100)));
+    assert!(
+        !shared.is_clock_holding_at(t1 + CLOCK_STALL_TIMEOUT + Duration::from_millis(10)),
+        "prolonged sink loss must release hold so playback falls back to wall clock"
+    );
+
+    // Pause for a long call, then unpause: holds within CLOCK_RESUME_GRACE until PipeWire ticks.
+    let pause_at = t1 + Duration::from_secs(10);
+    shared.set_paused_at(true, pause_at);
+    assert!(!shared.is_clock_holding_at(pause_at));
+
+    let resume_at = pause_at + Duration::from_secs(60);
+    shared.set_paused_at(false, resume_at);
+    assert!(shared.is_clock_holding_at(resume_at + Duration::from_millis(400)));
+    assert!(
+        !shared.is_clock_holding_at(
+            resume_at + output::CLOCK_RESUME_GRACE + Duration::from_millis(10)
+        ),
+        "resume grace must expire if no sink ever resumes ticking"
+    );
+
+    // Once PipeWire ticks again, active clock resumes and hold clears.
+    shared.streaming.store(true, Ordering::Release);
+    shared.pull(&mut buf);
+    let resumed_tick = Instant::now();
+    assert!(shared.is_clock_active_at(resumed_tick));
+    assert!(!shared.is_clock_holding_at(resumed_tick));
+
+    // Dead PipeWire output never holds the clock.
+    shared.alive.store(false, Ordering::Release);
+    assert!(!shared.is_clock_holding_at(resumed_tick));
+}
+
+#[test]
 fn rejects_unsupported_opus_channel_count() {
     for channels in [0u8, 9] {
         let track = AudioTrack {

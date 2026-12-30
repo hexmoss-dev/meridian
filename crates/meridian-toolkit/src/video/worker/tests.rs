@@ -904,3 +904,453 @@ fn dmabuf_slot_retires_stale_registrations_on_reallocation_and_teardown() {
         "worker teardown must invalidate registered dmabuf slots"
     );
 }
+
+struct TimedStream {
+    data: std::io::Cursor<Vec<u8>>,
+    buffering: Arc<AtomicBool>,
+    read_delay: Arc<Mutex<Duration>>,
+}
+
+impl std::io::Read for TimedStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let delay = *self.read_delay.lock().expect("delay");
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        self.data.read(buf)
+    }
+}
+
+impl std::io::Seek for TimedStream {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.data.seek(pos)
+    }
+}
+
+impl MediaStream for TimedStream {
+    fn buffering_snapshot(&self, duration: Duration) -> Option<(bool, Duration)> {
+        Some((self.buffering.load(Ordering::Acquire), duration))
+    }
+}
+
+struct QueueDecoder {
+    buffers: Vec<meridian_media::decode::ShmBuffer>,
+    pending: VecDeque<(usize, u64)>,
+    returned: Arc<Mutex<Vec<usize>>>,
+}
+
+impl QueueDecoder {
+    fn new(returned: Arc<Mutex<Vec<usize>>>) -> Self {
+        use std::io::Write;
+
+        let fd =
+            rustix::fs::memfd_create("queue-dec", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let mut file = File::from(fd);
+        file.write_all(&[0xffu8; 16]).expect("write pixels");
+        let shm = meridian_media::decode::ShmBuffer {
+            fd: file.into(),
+            width: 2,
+            height: 2,
+            stride: 8,
+        };
+        Self {
+            buffers: vec![shm],
+            pending: VecDeque::new(),
+            returned,
+        }
+    }
+}
+
+impl Decoder for QueueDecoder {
+    fn ready_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+    fn ready_for(&self) -> PollFlags {
+        PollFlags::empty()
+    }
+    fn feed(&mut self, pts_us: u64, _: &[u8]) -> Result<Fed, DecodeError> {
+        self.pending.push_back((0, pts_us));
+        Ok(Fed::Accepted)
+    }
+    fn buffers(&self) -> DecodeBuffers<'_> {
+        DecodeBuffers::Shm(&self.buffers)
+    }
+    fn take(&mut self) -> Result<Option<(usize, u64)>, DecodeError> {
+        Ok(self.pending.pop_front())
+    }
+    fn give_back(&mut self, slot: usize) -> Result<(), DecodeError> {
+        self.returned.lock().expect("returned").push(slot);
+        Ok(())
+    }
+}
+
+fn make_stream_worker(
+    samples: Vec<meridian_media::mp4::VideoSample>,
+    buffering: Arc<AtomicBool>,
+    read_delay: Arc<Mutex<Duration>>,
+    returned: Arc<Mutex<Vec<usize>>>,
+) -> (
+    meridian_loop::Loop,
+    crate::image::FrameSink,
+    Sender<Command>,
+    PlaybackRunner<ContainerBackend<TimedStream>>,
+) {
+    let event_loop = meridian_loop::Loop::new().expect("event loop");
+    let sink = crate::image::FrameSink::headless();
+    let index = MediaIndex::from_tracks(
+        meridian_media::container::MediaVideoTrack {
+            codec: meridian_media::container::VideoCodec::H264,
+            width: 2,
+            height: 2,
+            orientation: meridian_media::mp4::Orientation::Normal,
+            nal_length_size: 0,
+            parameter_sets: meridian_media::nal::ParameterSets::default(),
+            parameter_sets_annex_b: Vec::new(),
+            duration: Duration::from_secs(5),
+            samples,
+        },
+        Vec::new(),
+    );
+    let shared = Arc::new(SharedState::new(
+        (2, 2),
+        Duration::from_secs(5),
+        Vec::new(),
+        Vec::new(),
+        None,
+    ));
+    shared.playing.store(true, Ordering::Release);
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let mut core = PlaybackCore::new(
+        "stream-test".to_owned(),
+        sink.pusher(),
+        Arc::clone(&shared),
+        cmd_rx,
+        shared.active_worker_gen(),
+        Duration::ZERO,
+    );
+    core.playing = true;
+    core.clock.play(Instant::now());
+    let backend = ContainerBackend {
+        index,
+        stream: TimedStream {
+            data: std::io::Cursor::new(vec![0u8; 64]),
+            buffering,
+            read_delay,
+        },
+        decoder: ActiveDecoder::Hardware(Box::new(QueueDecoder::new(returned))),
+        hw_disabled: true,
+        audio_track: None,
+        video_cursor: 0,
+        last_keyframe_cursor: 0,
+        audio_cursor: 0,
+        #[cfg(feature = "streaming")]
+        companion_audio: None,
+        packet_buf: Vec::new(),
+        audio_buf: Vec::new(),
+    };
+    (event_loop, sink, cmd_tx, PlaybackRunner::new(core, backend))
+}
+
+#[test]
+fn pause_syncs_position_and_is_idempotent_on_repeat() {
+    let mut harness = make_test_worker(
+        Vec::new(),
+        Box::new(ShmStubDecoder {
+            buffers: Vec::new(),
+            returned: Vec::new(),
+        }),
+    );
+    let now = Instant::now();
+    harness
+        .worker
+        .core
+        .clock
+        .seek(Duration::from_millis(1250), now);
+    harness
+        .worker
+        .core
+        .set_position(Duration::from_millis(1000));
+
+    assert!(harness.worker.handle_command(Command::Pause));
+    assert!(!harness.worker.core.playing);
+    let paused_ms = harness
+        .worker
+        .core
+        .shared
+        .position_ms
+        .load(Ordering::Acquire);
+    assert!(
+        paused_ms >= 1250,
+        "pause must sync shared position_ms to paused clock, got {paused_ms} ms"
+    );
+
+    let paused_clock = harness.worker.core.clock.position(Instant::now());
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(harness.worker.handle_command(Command::Pause));
+    assert_eq!(
+        harness.worker.core.clock.position(Instant::now()),
+        paused_clock,
+        "repeated pause must leave paused clock unchanged"
+    );
+    assert_eq!(
+        harness
+            .worker
+            .core
+            .shared
+            .position_ms
+            .load(Ordering::Acquire),
+        paused_ms,
+        "repeated pause must leave shared position_ms unchanged"
+    );
+}
+
+#[test]
+fn buffering_freezes_playback_clock_and_resumes_without_dropping_frames() {
+    let buffering = Arc::new(AtomicBool::new(false));
+    let read_delay = Arc::new(Mutex::new(Duration::ZERO));
+    let returned = Arc::new(Mutex::new(Vec::new()));
+    let samples = vec![
+        meridian_media::mp4::VideoSample {
+            offset: 0,
+            size: 4,
+            dts: Duration::from_millis(40),
+            pts: Duration::from_millis(40),
+            duration: Duration::from_millis(40),
+            keyframe: true,
+        },
+        meridian_media::mp4::VideoSample {
+            offset: 4,
+            size: 4,
+            dts: Duration::from_millis(80),
+            pts: Duration::from_millis(80),
+            duration: Duration::from_millis(40),
+            keyframe: false,
+        },
+    ];
+    let (_loop, _sink, _tx, mut runner) = make_stream_worker(
+        samples,
+        Arc::clone(&buffering),
+        Arc::clone(&read_delay),
+        Arc::clone(&returned),
+    );
+
+    buffering.store(true, Ordering::Release);
+    runner.backend.update_buffering(&mut runner.core);
+    let frozen_at = runner.core.clock.position(Instant::now());
+    std::thread::sleep(Duration::from_millis(140));
+    assert!(
+        runner
+            .core
+            .clock
+            .position(Instant::now())
+            .abs_diff(frozen_at)
+            < Duration::from_millis(5),
+        "buffering must freeze playback clock instead of advancing in wall time"
+    );
+
+    // Clear buffering and verify the next frame at 40 ms is presented rather than dropped as late.
+    buffering.store(false, Ordering::Release);
+    runner.backend.update_buffering(&mut runner.core);
+    let deadline = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < deadline && runner.core.shared.position_ms.load(Ordering::Acquire) == 0 {
+        assert!(runner.step_playing());
+    }
+    assert_eq!(
+        runner.core.shared.position_ms.load(Ordering::Acquire),
+        40,
+        "resuming after buffering stall must present the exact next frame instead of dropping it"
+    );
+}
+
+#[test]
+fn slow_stream_io_during_decode_reanchors_clock_without_dropping_frame() {
+    let buffering = Arc::new(AtomicBool::new(false));
+    let read_delay = Arc::new(Mutex::new(Duration::from_millis(140)));
+    let returned = Arc::new(Mutex::new(Vec::new()));
+    let samples = vec![
+        meridian_media::mp4::VideoSample {
+            offset: 0,
+            size: 4,
+            dts: Duration::from_millis(40),
+            pts: Duration::from_millis(40),
+            duration: Duration::from_millis(40),
+            keyframe: true,
+        },
+        meridian_media::mp4::VideoSample {
+            offset: 4,
+            size: 4,
+            dts: Duration::from_millis(80),
+            pts: Duration::from_millis(80),
+            duration: Duration::from_millis(40),
+            keyframe: false,
+        },
+    ];
+    let (_loop, _sink, _tx, mut runner) = make_stream_worker(
+        samples,
+        Arc::clone(&buffering),
+        Arc::clone(&read_delay),
+        Arc::clone(&returned),
+    );
+
+    // First step blocks 140 ms inside stream read (> LATE_DROP_THRESHOLD = 80 ms).
+    assert!(runner.step_playing());
+    *read_delay.lock().expect("delay") = Duration::ZERO;
+    let deadline = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < deadline && runner.core.shared.position_ms.load(Ordering::Acquire) == 0 {
+        assert!(runner.step_playing());
+    }
+    assert_eq!(
+        runner.core.shared.position_ms.load(Ordering::Acquire),
+        40,
+        "slow network read must re-anchor playback clock instead of dropping the 40 ms frame"
+    );
+}
+
+#[test]
+fn slow_seek_decode_reanchors_clock_to_landed_frame() {
+    let buffering = Arc::new(AtomicBool::new(false));
+    let read_delay = Arc::new(Mutex::new(Duration::from_millis(140)));
+    let returned = Arc::new(Mutex::new(Vec::new()));
+    let samples = vec![
+        meridian_media::mp4::VideoSample {
+            offset: 0,
+            size: 4,
+            dts: Duration::from_millis(1000),
+            pts: Duration::from_millis(1000),
+            duration: Duration::from_millis(40),
+            keyframe: true,
+        },
+        meridian_media::mp4::VideoSample {
+            offset: 4,
+            size: 4,
+            dts: Duration::from_millis(1040),
+            pts: Duration::from_millis(1040),
+            duration: Duration::from_millis(40),
+            keyframe: false,
+        },
+    ];
+    let (_loop, _sink, _tx, mut runner) = make_stream_worker(
+        samples,
+        Arc::clone(&buffering),
+        Arc::clone(&read_delay),
+        Arc::clone(&returned),
+    );
+
+    runner.seek_to(Duration::from_millis(1000), None);
+    let after_seek = runner.core.clock.position(Instant::now());
+    assert!(
+        after_seek < Duration::from_millis(1060),
+        "seek decode latency must not push clock past landed frame (got {after_seek:?})"
+    );
+}
+
+#[test]
+fn reconcile_audio_clock_prevents_jumps_on_underrun_and_call_pause_resume() {
+    use super::runner::{AudioClockSample, ClockStep, reconcile_audio_clock};
+
+    let t0 = Instant::now();
+    let mut clock = PlaybackClock::new(Duration::from_secs(10));
+    clock.play(t0);
+    let mut synced = false;
+
+    // Initial active audio attaches cleanly without resyncing.
+    let step = reconcile_audio_clock(
+        &mut synced,
+        &mut clock,
+        AudioClockSample::Active(Duration::from_secs(10)),
+        t0,
+    );
+    assert!(synced);
+    assert_eq!(
+        step,
+        ClockStep {
+            position: Duration::from_secs(10),
+            resync_audio_to: None,
+        }
+    );
+
+    // Network stall causes audio underrun: audio position stays at 10.2 s while 2 s of wall time pass.
+    let t_stall = t0 + Duration::from_secs(2);
+    let step = reconcile_audio_clock(
+        &mut synced,
+        &mut clock,
+        AudioClockSample::Active(Duration::from_millis(10_200)),
+        t_stall,
+    );
+    assert!(synced);
+    assert_eq!(
+        step,
+        ClockStep {
+            position: Duration::from_millis(10_200),
+            resync_audio_to: None,
+        },
+        "active audio underrun must never trigger a forward wall-clock resync"
+    );
+
+    // Voice call corks PipeWire or post-pause resume waits 600 ms for audio ticks: hold steady.
+    let t_hold = t_stall + Duration::from_millis(600);
+    let step = reconcile_audio_clock(
+        &mut synced,
+        &mut clock,
+        AudioClockSample::Holding(Duration::from_millis(10_200)),
+        t_hold,
+    );
+    assert!(synced);
+    assert_eq!(
+        step,
+        ClockStep {
+            position: Duration::from_millis(10_200),
+            resync_audio_to: None,
+        }
+    );
+
+    // PipeWire ticks again after hold: resumes from 10.2 s with zero resync jump.
+    let t_tick = t_hold + Duration::from_millis(20);
+    let step = reconcile_audio_clock(
+        &mut synced,
+        &mut clock,
+        AudioClockSample::Active(Duration::from_millis(10_220)),
+        t_tick,
+    );
+    assert!(synced);
+    assert_eq!(
+        step,
+        ClockStep {
+            position: Duration::from_millis(10_220),
+            resync_audio_to: None,
+        }
+    );
+
+    // Prolonged sink removal detaches to wall clock; late sink re-attach resyncs audio to wall.
+    let t_detach = t_tick + Duration::from_secs(2);
+    let step = reconcile_audio_clock(
+        &mut synced,
+        &mut clock,
+        AudioClockSample::Inactive,
+        t_detach,
+    );
+    assert!(!synced);
+    assert_eq!(
+        step,
+        ClockStep {
+            position: Duration::from_millis(12_220),
+            resync_audio_to: None,
+        }
+    );
+
+    let t_reattach = t_detach + Duration::from_secs(1);
+    let step = reconcile_audio_clock(
+        &mut synced,
+        &mut clock,
+        AudioClockSample::Active(Duration::from_millis(10_220)),
+        t_reattach,
+    );
+    assert!(synced);
+    assert_eq!(
+        step,
+        ClockStep {
+            position: Duration::from_millis(13_220),
+            resync_audio_to: Some(Duration::from_millis(13_220)),
+        }
+    );
+}

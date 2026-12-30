@@ -31,6 +31,11 @@ const PLAYBACK_QUANTUM: usize = 1024;
 /// and video falls back to the wall clock.
 pub(super) const CLOCK_STALL_TIMEOUT: Duration = Duration::from_millis(300);
 
+/// Grace window after unpausing an established PipeWire stream during which
+/// the playback clock holds steady while the sound server resumes `.process()`
+/// ticks (for example when switching output profiles after a call).
+pub(super) const CLOCK_RESUME_GRACE: Duration = Duration::from_secs(1);
+
 pub(super) struct AudioBuffer {
     pub(super) ring: VecDeque<f32>,
     pub(super) played_frames: u64,
@@ -51,6 +56,9 @@ pub(super) struct SharedAudio {
     /// Monotonic nanoseconds since `epoch` of the latest unpaused `.process()`
     /// tick (`0` before any tick has occurred).
     last_tick_ns: AtomicU64,
+    /// Monotonic nanoseconds since `epoch` when playback was last unpaused
+    /// (`0` if never unpaused after a pause).
+    unpaused_at_ns: AtomicU64,
     /// `f32` bits of the gain in `0.0..=1.0`.
     pub(super) volume: AtomicU32,
     /// `f32` bits of the playback rate in [`crate::clock::PLAYBACK_RATES`].
@@ -74,6 +82,7 @@ impl SharedAudio {
             alive: AtomicBool::new(false),
             streaming: AtomicBool::new(false),
             last_tick_ns: AtomicU64::new(0),
+            unpaused_at_ns: AtomicU64::new(0),
             volume: AtomicU32::new(1.0f32.to_bits()),
             rate: AtomicU32::new(1.0f32.to_bits()),
         }
@@ -99,6 +108,32 @@ impl SharedAudio {
         let current = self.monotonic_ns(now);
         let stall_ns = u64::try_from(CLOCK_STALL_TIMEOUT.as_nanos()).unwrap_or(u64::MAX);
         current.saturating_sub(last) <= stall_ns
+    }
+
+    pub(super) fn is_clock_holding_at(&self, now: Instant) -> bool {
+        if !self.alive.load(Ordering::Acquire) || self.paused.load(Ordering::Acquire) {
+            return false;
+        }
+        let last = self.last_tick_ns.load(Ordering::Acquire);
+        if last == 0 || self.is_clock_active_at(now) {
+            return false;
+        }
+        let current = self.monotonic_ns(now);
+        let unpaused_at = self.unpaused_at_ns.load(Ordering::Acquire);
+        let resume_ns = u64::try_from(CLOCK_RESUME_GRACE.as_nanos()).unwrap_or(u64::MAX);
+        if unpaused_at != 0 && current.saturating_sub(unpaused_at) <= resume_ns {
+            return true;
+        }
+        let stall_ns = u64::try_from(CLOCK_STALL_TIMEOUT.as_nanos()).unwrap_or(u64::MAX);
+        !self.streaming.load(Ordering::Acquire) && current.saturating_sub(last) <= stall_ns
+    }
+
+    pub(super) fn set_paused_at(&self, paused: bool, now: Instant) {
+        let was_paused = self.paused.swap(paused, Ordering::AcqRel);
+        if was_paused && !paused {
+            self.unpaused_at_ns
+                .store(self.monotonic_ns(now), Ordering::Release);
+        }
     }
 
     pub(super) fn max_samples(&self) -> usize {
@@ -253,6 +288,12 @@ impl AudioOutput {
         self.shared.is_clock_active_at(Instant::now())
     }
 
+    /// Whether an established PipeWire stream is briefly holding its clock
+    /// while resuming from unpause or transiently suspended by the sound server.
+    pub fn is_clock_holding(&self) -> bool {
+        self.shared.is_clock_holding_at(Instant::now())
+    }
+
     /// Pushes interleaved `f32` samples into the playback buffer, keeping whole
     /// multi-channel frames intact.
     pub fn push(&self, samples: &[f32]) {
@@ -299,7 +340,7 @@ impl AudioOutput {
     }
 
     pub fn set_paused(&self, paused: bool) {
-        self.shared.paused.store(paused, Ordering::Release);
+        self.shared.set_paused_at(paused, Instant::now());
         let _ = self.control.send(Control::SetActive(!paused));
     }
 

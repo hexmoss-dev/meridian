@@ -380,7 +380,18 @@ impl<R: MediaStream> PlaybackBackend for AvformatBackend<R> {
         }
     }
 
-    fn update_buffering(&mut self, core: &PlaybackCore) {
+    fn is_buffered_stream(&self) -> bool {
+        #[cfg(feature = "streaming")]
+        if self.companion_audio.is_some() {
+            return true;
+        }
+        self.demuxer
+            .reader()
+            .buffering_snapshot(Duration::ZERO)
+            .is_some()
+    }
+
+    fn update_buffering(&mut self, core: &mut PlaybackCore) {
         let dur = self.demuxer.duration();
         let primary = self.demuxer.reader().buffering_snapshot(dur);
         #[cfg(feature = "streaming")]
