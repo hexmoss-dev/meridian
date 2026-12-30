@@ -385,3 +385,50 @@ fn dropping_worker_allows_graceful_cleanup_before_sigkill() {
         "Worker::drop killed child with SIGKILL without giving it a chance to clean up"
     );
 }
+
+#[test]
+fn worker_sigterm_stops_session_child_and_closes_pam_cleanly() {
+    use std::time::{Duration, Instant};
+
+    let Some(setup) = Setup::new() else {
+        return;
+    };
+    let ready = setup.directory.path().join("session.ready");
+    let closed = setup.directory.path().join("session.closed");
+    let script = format!(
+        "sh -c 'trap \"printf term > \\\"{closed}\\\"; exit 0\" TERM; \
+         printf ready > \"{ready}\"; \
+         sleep 30 & wait $!'",
+        closed = closed.display(),
+        ready = ready.display(),
+    );
+
+    let mut login = setup.login();
+    login
+        .authenticate("ada", &mut Typist::typing(Some(PASSWORD)))
+        .expect("authenticate");
+    let mut session = login.start(&meridian(&script)).expect("start");
+    session.go().expect("go");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ready.exists(), "session child never became ready");
+
+    // Terminate the worker with SIGTERM and verify it forwards SIGTERM to the
+    // session child and exits cleanly through Drop / pam_close_session instead
+    // of dying immediately from uncaught SIGTERM.
+    let status = session
+        .wait_timeout(Duration::from_millis(10))
+        .expect("wait_timeout reaps worker");
+    assert!(
+        status.success(),
+        "worker must exit cleanly after SIGTERM so pam_close_session runs, got {status}"
+    );
+    assert_eq!(
+        fs::read_to_string(&closed).ok().as_deref(),
+        Some("term"),
+        "worker SIGTERM must forward SIGTERM to session child before closing PAM"
+    );
+}
