@@ -164,7 +164,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -175,7 +175,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -279,7 +279,7 @@ dependencies = [
  "futures-lite",
  "parking",
  "polling",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "slab",
  "windows-sys 0.101.0",
 ]
@@ -310,7 +310,7 @@ dependencies = [
  "cfg-if",
  "event-listener",
  "futures-lite",
- "rustix 1.1.6",
+ "rustix 1.1.7",
 ]
 
 [[package]]
@@ -336,7 +336,7 @@ dependencies = [
  "cfg-if",
  "futures-core",
  "futures-io",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "signal-hook-registry",
  "slab",
  "windows-sys 0.101.0",
@@ -599,7 +599,7 @@ dependencies = [
  "bitflags",
  "nix 0.31.4",
  "polling",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "slab",
  "tracing",
 ]
@@ -1095,7 +1095,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51a91c9b32ac4e8105dec255e849e0d66e27d7c34d184364fb93e469db08f690"
 dependencies = [
  "drm-sys",
- "rustix 1.1.6",
+ "rustix 1.1.7",
 ]
 
 [[package]]
@@ -1215,7 +1215,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1561,7 +1561,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
 dependencies = [
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "windows-link 0.2.1",
 ]
 
@@ -1609,9 +1609,9 @@ dependencies = [
 
 [[package]]
 name = "glam"
-version = "0.34.3"
+version = "0.34.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
 
 [[package]]
 name = "glob"
@@ -2157,7 +2157,7 @@ version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "82cb6a9f675da968c63b6208c641b9dca58fc0133ae53375736b1767b0cab8bd"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2511,9 +2511,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libdisplay-info"
@@ -2626,7 +2626,7 @@ dependencies = [
  "libc",
  "libspa-sys",
  "nom 8.0.0",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "system-deps",
 ]
 
@@ -2789,7 +2789,7 @@ dependencies = [
  "regex",
  "reis",
  "resvg",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "skrifa",
@@ -2849,7 +2849,7 @@ dependencies = [
  "meridian-dirs",
  "meridian-icons",
  "meridian-loop",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "tracing",
 ]
 
@@ -2869,7 +2869,7 @@ dependencies = [
  "meridian-config-derive",
  "meridian-dirs",
  "meridian-files",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "thiserror",
@@ -2908,7 +2908,7 @@ dependencies = [
  "meridian-paired",
  "meridian-tailscale",
  "meridian-watchdog",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2967,7 +2967,7 @@ dependencies = [
  "meridian-testing",
  "meridian-watchdog",
  "pipewire",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "tempfile",
@@ -2982,7 +2982,7 @@ dependencies = [
  "libc",
  "meridian-dirs",
  "meridian-files",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "thiserror",
@@ -3026,7 +3026,7 @@ dependencies = [
  "meridian-log",
  "meridian-malloc",
  "meridian-motion",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "tempfile",
@@ -3040,7 +3040,7 @@ name = "meridian-dmem"
 version = "0.10.1"
 dependencies = [
  "meridian-log",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "tempfile",
  "tracing",
  "zbus 6.11.0",
@@ -3051,7 +3051,7 @@ name = "meridian-drives"
 version = "0.10.1"
 dependencies = [
  "meridian-loop",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "tempfile",
  "thiserror",
  "tracing",
@@ -3063,7 +3063,7 @@ name = "meridian-eis"
 version = "0.10.1"
 dependencies = [
  "reis",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "thiserror",
 ]
 
@@ -3103,7 +3103,7 @@ dependencies = [
  "jiff",
  "md-5",
  "meridian-dirs",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "tempfile",
  "thiserror",
  "tracing",
@@ -3150,7 +3150,7 @@ version = "0.10.1"
 dependencies = [
  "fluent-bundle",
  "meridian-dirs",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "tempfile",
  "tracing",
  "unic-langid",
@@ -3172,7 +3172,7 @@ version = "0.10.1"
 dependencies = [
  "meridian-dirs",
  "resvg",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "tempfile",
  "tracing",
 ]
@@ -3228,7 +3228,7 @@ dependencies = [
  "meridian-malloc",
  "meridian-testing",
  "meridian-watchdog",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "sha2 0.11.3",
  "subtle",
@@ -3246,7 +3246,7 @@ dependencies = [
  "libc",
  "libpam-sys",
  "meridian-keyring",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "tempfile",
  "zeroize",
 ]
@@ -3260,7 +3260,7 @@ dependencies = [
  "gbm",
  "libc",
  "meridian-vulkan",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -3300,7 +3300,7 @@ dependencies = [
  "meridian-toolkit",
  "meridian-watchdog",
  "png",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "thiserror",
  "tracing",
@@ -3330,7 +3330,7 @@ dependencies = [
  "libc",
  "meridian-config",
  "ordered-stream",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "tracing",
@@ -3359,7 +3359,7 @@ dependencies = [
  "openh264",
  "opus",
  "pipewire",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "symphonia",
  "tempfile",
  "thiserror",
@@ -3401,7 +3401,7 @@ dependencies = [
  "meridian-network",
  "meridian-testing",
  "percent-encoding",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "tracing",
@@ -3413,7 +3413,7 @@ name = "meridian-network"
 version = "0.10.1"
 dependencies = [
  "async-io",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "rustls",
  "tracing",
  "ureq",
@@ -3453,7 +3453,7 @@ dependencies = [
  "async-io",
  "async-process",
  "meridian-loop",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "thiserror",
 ]
 
@@ -3470,7 +3470,7 @@ dependencies = [
  "meridian-picture",
  "moxcms",
  "resvg",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "seccompiler",
  "tempfile",
  "thiserror",
@@ -3482,7 +3482,7 @@ version = "0.10.1"
 dependencies = [
  "drm-fourcc",
  "pipewire",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde_json",
  "thiserror",
  "tracing",
@@ -3504,7 +3504,7 @@ dependencies = [
  "meridian-testing",
  "meridian-toolkit",
  "meridian-watchdog",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "thiserror",
@@ -3544,7 +3544,7 @@ dependencies = [
  "pipewire",
  "png",
  "reis",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "thiserror",
@@ -3574,7 +3574,7 @@ name = "meridian-realtime"
 version = "0.10.1"
 dependencies = [
  "libc",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "tracing",
  "zbus 6.11.0",
 ]
@@ -3595,7 +3595,7 @@ dependencies = [
  "openh264",
  "opus",
  "pipewire",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -3618,7 +3618,7 @@ dependencies = [
  "meridian-vulkan",
  "png",
  "resvg",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "skrifa",
  "tempfile",
  "thiserror",
@@ -3680,7 +3680,7 @@ dependencies = [
  "png",
  "qrcode",
  "quick-xml",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "tempfile",
@@ -3734,7 +3734,7 @@ dependencies = [
  "meridian-typing",
  "meridian-watchdog",
  "png",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "tempfile",
@@ -3797,7 +3797,7 @@ dependencies = [
  "pipewire",
  "reed-solomon-simd",
  "reis",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "snow",
@@ -3835,7 +3835,7 @@ dependencies = [
  "async-io",
  "futures-util",
  "meridian-desktop",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "tempfile",
@@ -3855,7 +3855,7 @@ dependencies = [
  "meridian-icons",
  "meridian-loop",
  "meridian-text",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "wayland-client",
@@ -3883,7 +3883,7 @@ dependencies = [
  "meridian-dirs",
  "meridian-files",
  "quick-xml",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "thiserror",
@@ -3902,7 +3902,7 @@ dependencies = [
  "icu_time",
  "jiff",
  "meridian-dirs",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "thiserror",
  "tracing",
 ]
@@ -3939,7 +3939,7 @@ dependencies = [
  "meridian-vulkan",
  "opus",
  "png",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "thiserror",
@@ -3974,7 +3974,7 @@ dependencies = [
 name = "meridian-typing"
 version = "0.10.1"
 dependencies = [
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "wayland-client",
  "wayland-protocols-misc",
  "xkbcommon",
@@ -3987,7 +3987,7 @@ dependencies = [
  "ash",
  "gbm",
  "meridian-glsl",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "tempfile",
  "thiserror",
  "tracing",
@@ -4008,7 +4008,7 @@ name = "meridian-words"
 version = "0.10.1"
 dependencies = [
  "meridian-dirs",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "unicode-normalization",
 ]
 
@@ -4108,7 +4108,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4259,9 +4259,9 @@ dependencies = [
 
 [[package]]
 name = "ordered-stream"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
+checksum = "7e27344bab6bd370563c941d3bc338c1af8c6b93245abbe4a9a75f7c03a8c41f"
 dependencies = [
  "futures-core",
  "pin-project-lite",
@@ -4462,7 +4462,7 @@ dependencies = [
  "libspa",
  "libspa-sys",
  "pipewire-sys",
- "rustix 1.1.6",
+ "rustix 1.1.7",
 ]
 
 [[package]]
@@ -4515,7 +4515,7 @@ dependencies = [
  "concurrent-queue",
  "hermit-abi 0.5.3",
  "pin-project-lite",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "windows-sys 0.101.0",
 ]
 
@@ -4790,7 +4790,7 @@ dependencies = [
  "calloop",
  "enumflags2",
  "log",
- "rustix 1.1.6",
+ "rustix 1.1.7",
 ]
 
 [[package]]
@@ -4882,20 +4882,20 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags",
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4952,7 +4952,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5614,8 +5614,8 @@ dependencies = [
  "fastrand",
  "getrandom 0.4.4",
  "once_cell",
- "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "rustix 1.1.7",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6054,9 +6054,9 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "uuid"
-version = "1.29.3"
+version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
@@ -6163,7 +6163,7 @@ checksum = "38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078"
 dependencies = [
  "cc",
  "downcast-rs",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "smallvec",
  "wayland-sys",
 ]
@@ -6175,7 +6175,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3c36a0f861ad76d0901f2800b46321410d9f73f2ea88aac0650d86c32688073"
 dependencies = [
  "bitflags",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "wayland-backend",
  "wayland-scanner",
 ]
@@ -6240,7 +6240,7 @@ checksum = "0dde9c29be0f723a573977de51ee455bf3dfa03652730a74f9dd3b337e374d75"
 dependencies = [
  "bitflags",
  "downcast-rs",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "wayland-backend",
  "wayland-scanner",
 ]
@@ -6409,15 +6409,6 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets 0.52.6",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
 ]
@@ -6616,7 +6607,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a8885a854a8bfdf87a301e53e41b17c5f8f33639903131338b997b1eb614f44"
 dependencies = [
  "gethostname",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "x11rb-protocol",
 ]
 
@@ -6711,7 +6702,7 @@ dependencies = [
  "hex",
  "libc",
  "ordered-stream",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "serde",
  "serde_repr",
  "tracing",
