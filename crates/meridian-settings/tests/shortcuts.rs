@@ -237,7 +237,20 @@ fn naming_a_custom_one_and_removing_another() {
         ],
     );
     settings.session.compositor().settle();
-    settings.click_within(&custom_row("Files"), Role::Button, "Remove");
+    let (x, y) = settings.place_within(&custom_row("Files"), Role::Button, "Remove");
+    settings.click_to_open(x, y);
+    settings.click_within(&[(Role::Alert, "Remove “Files”?")], Role::Button, "Cancel");
+    settings.session.compositor().settle();
+    assert_eq!(
+        kept(&settings).custom,
+        customs(&[
+            ("Files", "nautilus --new-window", "<Super>n"),
+            ("Htop", "foot -e htop", ""),
+        ])
+    );
+    let (x, y) = settings.place_within(&custom_row("Files"), Role::Button, "Remove");
+    settings.click_to_open(x, y);
+    settings.click_within(&[(Role::Alert, "Remove “Files”?")], Role::Button, "Remove");
     wait_custom(&settings, &[("Htop", "foot -e htop", "")]);
 }
 
@@ -268,7 +281,15 @@ fn an_apps_shortcut_is_recorded() {
 #[test]
 fn an_apps_shortcut_removed_is_asked_for_again() {
     let settings = apps();
-    settings.click_within(&[APPS, (Role::Panel, "Mute")], Role::Button, "Remove");
+    let (x, y) = settings.place_within(&[APPS, (Role::Panel, "Mute")], Role::Button, "Remove");
+    settings.click_to_open(x, y);
+    settings.keys(&["Escape"]);
+    settings.session.compositor().settle();
+    assert_eq!(kept(&settings).apps, [mute("<Control><Alt>m")]);
+
+    let (x, y) = settings.place_within(&[APPS, (Role::Panel, "Mute")], Role::Button, "Remove");
+    settings.click_to_open(x, y);
+    settings.click_within(&[(Role::Alert, "Remove “Mute”?")], Role::Button, "Remove");
     wait_until("the app's shortcut gone", || {
         kept(&settings).apps.is_empty()
     });

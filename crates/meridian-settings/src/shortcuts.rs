@@ -1,14 +1,15 @@
 //! The shortcuts meridian takes before the focused window sees the keys.
 
+mod dialogs;
+
 use std::{collections::HashMap, rc::Rc};
 
 use meridian_config::groups::{AppShortcut, CustomShortcut, Shortcuts as Kept};
 use meridian_desktop::DesktopEntry;
 use meridian_locale::{tr, tr_noop};
 use meridian_toolkit::{
-    Align, Font, Insets, Keystroke, Keysym, Modifiers, Sender, View, Weight, Widget, WidgetAccess,
-    WidgetInput, WidgetLayout, WidgetLook, accelerator, card_list, column, dialog, entry,
-    entry_row, form_dialog, icon, label, list_row, row, section, sections,
+    Keystroke, Keysym, Modifiers, Sender, View, Widget, WidgetInput, WidgetLook, accelerator,
+    card_list, label, list_row, section, sections,
 };
 
 use crate::{
@@ -290,10 +291,6 @@ const GROUPS: [(&str, &str); 5] = [
     ("media", tr_noop!("sound-media-and-brightness")),
 ];
 
-const DIALOG_WIDTH: f32 = 420.0;
-const STATUS_ICON: f32 = 96.0;
-const STATUS_TITLE_FONT: Font = Font::BODY.weight(Weight::EXTRA_BOLD).size(13.75);
-
 /// What a shortcut can belong to: an action of [`ACTIONS`], the custom
 /// shortcut at an index of custom-shortcuts, or the app's shortcut at an
 /// index of app-shortcuts.
@@ -305,20 +302,20 @@ pub enum Holder {
 }
 
 #[derive(Clone)]
-struct Taken {
-    accelerator: String,
-    holder: Holder,
+pub(super) struct Taken {
+    pub(super) accelerator: String,
+    pub(super) holder: Holder,
 }
 
-struct Recording {
-    target: Holder,
-    taken: Option<Taken>,
+pub(super) struct Recording {
+    pub(super) target: Holder,
+    pub(super) taken: Option<Taken>,
 }
 
-struct Editing {
-    index: Option<usize>,
-    name: String,
-    command: String,
+pub(super) struct Editing {
+    pub(super) index: Option<usize>,
+    pub(super) name: String,
+    pub(super) command: String,
 }
 
 #[derive(Clone)]
@@ -333,7 +330,9 @@ pub enum Message {
     Save,
     CloseEditing,
     RemoveCustom(usize),
+    RemoveCustomNow(usize, CustomShortcut),
     RemoveApp(usize),
+    RemoveAppNow(usize, String, String),
     AppNames(Rc<HashMap<String, String>>),
 }
 
@@ -420,11 +419,6 @@ impl Shortcuts {
 
     fn app_shortcuts() -> Vec<AppShortcut> {
         config::get::<Kept>().apps
-    }
-
-    fn set_app_shortcuts(shortcuts: &[AppShortcut]) {
-        let shortcuts = shortcuts.to_vec();
-        config::change::<Kept>(move |kept| kept.apps = shortcuts);
     }
 
     fn holder_of(accelerator: &str, except: Holder) -> Option<Holder> {
@@ -590,117 +584,14 @@ impl Shortcuts {
             Holder::Action(index) => config::get::<Kept>().is_set(ACTIONS[index].key),
             Holder::Custom(_) | Holder::App(_) => false,
         };
-        let description = match &recording.taken {
-            None => tr!("press-the-new-shortcut-esc-to"),
-            Some(taken) => tr!(
-                "shortcut-is-used-for-action-replace",
-                shortcut = &accelerator::label(&taken.accelerator),
-                action = &Self::title_of(taken.holder)
-            ),
-        };
-        let reset = meridian_toolkit::button(tr!("reset")).large();
-        let reset = if customized {
-            reset.on_press(Shown::Shortcuts(Message::Reset))
-        } else {
-            reset.enabled(false).role(meridian_toolkit::Role::Button)
-        };
-        let mut buttons = vec![reset.key("reset")];
-        if recording.taken.is_some() {
-            buttons.push(
-                meridian_toolkit::button(tr!("replace"))
-                    .large()
-                    .suggested()
-                    .on_press(Shown::Shortcuts(Message::Replace))
-                    .key("replace"),
-            );
-        }
-        let content = column![
-            icon(
-                "preferences-desktop-keyboard-shortcuts-symbolic",
-                STATUS_ICON,
-            )
-            .opacity(0.5)
-            .align(Align::Center, Align::Center),
-            label(Self::title_of(recording.target))
-                .font(STATUS_TITLE_FONT)
-                .wrap()
-                .centered()
-                .margin(Insets {
-                    top: 12.0,
-                    ..Insets::default()
-                })
-                .key("title"),
-            label(description).wrap().centered().key("description"),
-            row(buttons)
-                .spacing(12.0)
-                .align(Align::Center, Align::Center)
-                .margin(Insets {
-                    top: 14.0,
-                    ..Insets::default()
-                })
-                .key("buttons"),
-        ]
-        .spacing(12.0)
-        .margin(Insets {
-            top: 20.0,
-            right: 18.0,
-            bottom: 24.0,
-            left: 18.0,
-        });
-        // The title is set large in the content, so the header has none.
-        dialog("", Shown::Shortcuts(Message::CloseRecording), content)
-            .width(DIALOG_WIDTH)
-            .accessible_name(Self::title_of(recording.target))
-            .on_key(|keystroke| Some(Shown::Struck(keystroke.clone())))
-            .into()
+        let title = Self::title_of(recording.target);
+        let taken_title = recording
+            .taken
+            .as_ref()
+            .map(|taken| Self::title_of(taken.holder));
+        dialogs::recording_dialog(recording, customized, title, taken_title)
     }
 
-    fn editing_dialog(ui: &Ui, editing: &Editing) -> View<Shown> {
-        let field = |id: &'static str, title: String, text: &str, typed: fn(String) -> Message| {
-            let draft = format!("shortcut:{id}");
-            let field = entry(text)
-                .on_input(move |text| Shown::Shortcuts(typed(text)))
-                .on_submit(Shown::Shortcuts(Message::Save))
-                .on_focus(move |focused| {
-                    if focused {
-                        Shown::Draft(draft.clone(), String::new())
-                    } else {
-                        Shown::Undraft(draft.clone())
-                    }
-                })
-                .align(Align::Fill, Align::Center);
-            let field = if id == "name" {
-                field.focus_on_show()
-            } else {
-                field
-            };
-            entry_row(title, field).key(id)
-        };
-        let (title, confirm) = if editing.index.is_some() {
-            (tr!("edit-shortcut"), tr!("save"))
-        } else {
-            (tr!("add-shortcut"), tr!("add"))
-        };
-        let content = sections([section("").rows([
-            field("name", tr!("name"), &editing.name, Message::Name),
-            field(
-                "command",
-                tr!("command"),
-                &editing.command,
-                Message::Command,
-            ),
-        ])])
-        .scrolled()
-        .max_content_size(ui.dialog_room());
-        form_dialog(title, content)
-            .width(DIALOG_WIDTH)
-            .cancel(tr!("cancel"), Shown::Shortcuts(Message::CloseEditing))
-            .confirm(
-                confirm,
-                (!editing.command.trim().is_empty()).then_some(Shown::Shortcuts(Message::Save)),
-            )
-            .into()
-    }
     fn start_editing(&mut self, index: Option<usize>) {
         let shortcuts = Self::custom_shortcuts();
         let editing = index.and_then(|index| shortcuts.get(index).map(|shown| (index, shown)));
@@ -753,20 +644,43 @@ impl Shortcuts {
         }
     }
 
-    fn remove_custom(index: usize) {
-        let mut kept = Self::custom_shortcuts();
-        if index < kept.len() {
-            kept.remove(index);
-            Self::set_custom_shortcuts(&kept);
-        }
+    fn confirm_remove_custom(&self, index: usize) {
+        self.confirm_remove_custom_in(&config::get::<Kept>(), index);
     }
 
-    fn remove_app(index: usize) {
-        let mut kept = Self::app_shortcuts();
-        if index < kept.len() {
-            kept.remove(index);
-            Self::set_app_shortcuts(&kept);
-        }
+    fn confirm_remove_custom_in(&self, kept: &Kept, index: usize) {
+        let Some(shortcut) = kept.custom.get(index) else {
+            return;
+        };
+        let asked = dialogs::remove_custom_prompt(index, shortcut);
+        self.sender.send(Shown::Ask(Rc::new(asked)));
+    }
+
+    fn confirm_remove_app(&self, index: usize) {
+        self.confirm_remove_app_in(&config::get::<Kept>(), index);
+    }
+
+    fn confirm_remove_app_in(&self, kept: &Kept, index: usize) {
+        let Some(shortcut) = kept.apps.get(index) else {
+            return;
+        };
+        let app_name = self.app_name(&shortcut.app_id);
+        let asked = dialogs::remove_app_prompt(index, shortcut, &app_name);
+        self.sender.send(Shown::Ask(Rc::new(asked)));
+    }
+
+    fn remove_custom_now(index: usize, expected: &CustomShortcut) {
+        let expected = expected.clone();
+        config::change::<Kept>(move |kept| {
+            remove_custom_in(kept, index, &expected);
+        });
+    }
+
+    fn remove_app_now(index: usize, app_id: &str, id: &str) {
+        let (app_id, id) = (app_id.to_owned(), id.to_owned());
+        config::change::<Kept>(move |kept| {
+            remove_app_in(kept, index, &app_id, &id);
+        });
     }
 }
 
@@ -845,8 +759,10 @@ impl Page for Shortcuts {
             }
             Message::Save => self.save_editing(),
             Message::CloseEditing => self.editing = None,
-            &Message::RemoveCustom(index) => Self::remove_custom(index),
-            &Message::RemoveApp(index) => Self::remove_app(index),
+            &Message::RemoveCustom(index) => self.confirm_remove_custom(index),
+            Message::RemoveCustomNow(index, expected) => Self::remove_custom_now(*index, expected),
+            &Message::RemoveApp(index) => self.confirm_remove_app(index),
+            Message::RemoveAppNow(index, app_id, id) => Self::remove_app_now(*index, app_id, id),
             Message::AppNames(names) => self.app_names = Rc::clone(names),
         }
     }
@@ -873,7 +789,7 @@ impl Page for Shortcuts {
             return Some(Self::recording_dialog(recording));
         }
         let editing = self.editing.as_ref()?;
-        Some(Self::editing_dialog(ui, editing))
+        Some(dialogs::editing_dialog(ui, editing))
     }
 
     fn keeps_keys(&self) -> bool {
@@ -925,6 +841,35 @@ fn replace_accelerator(kept: &mut Kept, from: Holder, to: Holder, accelerator: &
         .collect();
     apply_accelerators(kept, from, &remaining);
     apply_accelerators(kept, to, &[accelerator.to_owned()]);
+}
+
+fn remove_custom_in(kept: &mut Kept, index: usize, expected: &CustomShortcut) -> bool {
+    let position = kept
+        .custom
+        .get(index)
+        .filter(|shortcut| *shortcut == expected)
+        .map(|_| index)
+        .or_else(|| kept.custom.iter().position(|shortcut| shortcut == expected));
+    let Some(position) = position else {
+        return false;
+    };
+    kept.custom.remove(position);
+    true
+}
+
+fn remove_app_in(kept: &mut Kept, index: usize, app_id: &str, id: &str) -> bool {
+    let matches = |shortcut: &AppShortcut| shortcut.app_id == app_id && shortcut.id == id;
+    let position = kept
+        .apps
+        .get(index)
+        .filter(|shortcut| matches(shortcut))
+        .map(|_| index)
+        .or_else(|| kept.apps.iter().position(matches));
+    let Some(position) = position else {
+        return false;
+    };
+    kept.apps.remove(position);
+    true
 }
 
 const fn shortcut_modifiers(held: Modifiers) -> Modifiers {
