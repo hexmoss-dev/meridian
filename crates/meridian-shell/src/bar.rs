@@ -465,9 +465,9 @@ impl Bars {
         self.card_surface = None;
         self.card_frame = None;
         self.card_placed = None;
-        self.shell.open_card.set_center_open(None);
-        self.shell.open_card.set(None);
-        self.shell.open_card.set_bar_menu_open(false);
+        self.shell
+            .open_card
+            .close_bar_card(self.shell.wayland.popup());
         self.shell.notifications.hide_banners(false);
         self.center_closed();
         self.notices_closed();

@@ -239,3 +239,60 @@ fn popup_covers_dock_dodges_panel_popups_while_deferring_control_center_to_open_
     open_card.set_center_open(None);
     assert!(!open_card.owned_by_center_on("DP-1"));
 }
+
+#[test]
+fn closing_control_center_keeps_retiring_popup_deferred_until_compositor_clears_or_replaces_it() {
+    let resting = rect(700, 830, 440, 70);
+    let center_frame_popup = Some(rect(1040, 36, 380, 848));
+    let other_panel_popup = Some(rect(600, 36, 280, 840));
+    let open_card = crate::control_center::open_card::OpenCard::default();
+    let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let count = std::rc::Rc::clone(&notifications);
+    open_card.follow(move || count.set(count.get() + 1));
+
+    open_card.set_bar_menu_open(true);
+    open_card.set_center_open(Some("DP-1".to_owned()));
+    open_card.set(Some(("DP-1".to_owned(), rect(1040, 36, 380, 420))));
+    notifications.set(0);
+
+    // Closing Control Center (or launching Settings from it) before the
+    // compositor unmaps the full-height dismiss popup must notify once and
+    // must not trigger dock popup-dodge for the retiring frame.
+    open_card.close_bar_card(center_frame_popup);
+    assert_eq!(notifications.get(), 1);
+    assert!(!open_card.owned_by_center_on("DP-1"));
+    assert!(!open_card.bar_menu_open());
+    assert!(
+        !popup_covers_dock(
+            open_card.defers_popup_on("DP-1", center_frame_popup),
+            center_frame_popup,
+            resting,
+        ),
+        "dock must not jump while Control Center's closing popup is still unmapping"
+    );
+    // Another display is not affected by DP-1's retiring popup.
+    assert!(popup_covers_dock(
+        open_card.defers_popup_on("HDMI-A-1", center_frame_popup),
+        center_frame_popup,
+        resting,
+    ));
+
+    // Once the compositor reports the popup cleared, a later non-center popup
+    // at the same coordinates is dodged normally.
+    assert!(!open_card.defers_popup_on("DP-1", None));
+    assert!(popup_covers_dock(
+        open_card.defers_popup_on("DP-1", center_frame_popup),
+        center_frame_popup,
+        resting,
+    ));
+
+    // Replacing a closing Control Center immediately with a different panel
+    // popup clears deferral and dodges the new popup.
+    open_card.set_center_open(Some("DP-1".to_owned()));
+    open_card.close_bar_card(center_frame_popup);
+    assert!(popup_covers_dock(
+        open_card.defers_popup_on("DP-1", other_panel_popup),
+        other_panel_popup,
+        resting,
+    ));
+}
