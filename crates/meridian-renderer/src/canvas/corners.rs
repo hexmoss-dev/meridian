@@ -98,7 +98,6 @@ pub(super) fn round_stretched(
     let end = (window.loc + window.size.to_point()).to_i32_round();
     let whole = Rectangle::new(loc, (end - loc).to_size());
     clip_glass_to_window(canvas, shape, whole.to_f64(), spot);
-    canvas.pictures.shaped.clear();
     canvas.pending_corners = None;
     let floor = canvas.floor;
     let simple_corners = renderer.simple_corners;

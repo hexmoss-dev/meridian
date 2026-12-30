@@ -67,6 +67,9 @@ pub struct Painting<'a> {
     /// How much larger than at its own scale it is drawn, as a window is in
     /// the overview.
     pub stretch: Scale<f64>,
+    /// Resolution scale in `(0.0, 1.0]` used when baking stretched backing
+    /// textures relative to the canvas' own scale.
+    pub stretch_resolution: f64,
     /// Whether it goes into a display's frame.
     pub display: bool,
     /// Defer rounded corner clipping for corners overlapped by glass or
@@ -227,8 +230,10 @@ pub fn elements(
         return cached;
     }
     let promote = key.is_some() && canvas.pictures.last_elements_key == key;
-    canvas.pictures.elements = None;
-    canvas.pictures.last_elements_key = None;
+    if !stretching {
+        canvas.pictures.elements = None;
+        canvas.pictures.last_elements_key = None;
+    }
     let stretched_key = stretching
         .then(|| {
             (!canvas.animating() && !canvas.spinning && !renderer.device_lost())
@@ -505,6 +510,10 @@ fn stretched_stamp(
     hash = mix(hash, painting.glyphs.hinting() as u64);
     hash = mix(hash, own_scale.x.to_bits());
     hash = mix(hash, own_scale.y.to_bits());
+    hash = mix(
+        hash,
+        layer::sanitize_bake_scale(painting.stretch_resolution).to_bits(),
+    );
     hash = mix(hash, u64::from(painting.display));
     hash = mix(hash, u64::from(renderer.simple_corners));
     hash = mix(hash, painting.target.white().to_bits().into());

@@ -45,6 +45,7 @@ fn a_frame_outline_follows_continuous_and_simple_corners() {
             raster: &raster,
             shape: None,
             stretch: Scale::from(1.0),
+            stretch_resolution: 1.0,
             display: false,
             defer_glass_corners: false,
         };

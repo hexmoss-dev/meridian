@@ -538,3 +538,246 @@ fn split_sparse_clusters_handles_512_disjoint_icons_fast_with_exact_sparse_geome
     ];
     assert_eq!(boxes, expected);
 }
+
+#[test]
+fn resting_elements_and_shaped_corners_survive_stretched_round_trip() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = sparse_above_glass_model();
+
+    let resting_spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(1.0),
+        alpha: 1.0,
+    };
+    let resting_shape = (
+        Rectangle::new((0.0, 0.0).into(), (1000.0, 800.0).into()),
+        Radii::all(16.0),
+    );
+    let resting_painting = Painting {
+        shape: Some(resting_shape),
+        ..painting_at(now, &drawing)
+    };
+    // Two identical resting frames promote `pictures.elements` and populate `pictures.shaped`.
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        resting_spot,
+        resting_painting,
+    );
+    let rest_before = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        resting_spot,
+        resting_painting,
+    );
+    assert!(model.pictures.elements.is_some());
+    assert!(!model.pictures.shaped.is_empty());
+    let shaped_bytes_before: Vec<u64> = model
+        .pictures
+        .shaped
+        .iter()
+        .flatten()
+        .map(Layer::bytes)
+        .collect();
+    assert!(shaped_bytes_before.iter().any(|&bytes| bytes > 0));
+
+    let stretched_spot = Spot {
+        origin: Point::from((40.0, 30.0)),
+        scale: Scale::from(0.4),
+        alpha: 1.0,
+    };
+    let stretched_shape = (
+        Rectangle::new((40.0, 30.0).into(), (400.0, 320.0).into()),
+        Radii::all(6.4),
+    );
+    let stretched_painting = Painting {
+        shape: Some(stretched_shape),
+        stretch: Scale::from(0.4),
+        stretch_resolution: 0.5,
+        ..painting_at(now, &drawing)
+    };
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        stretched_spot,
+        stretched_painting,
+    );
+    assert!(
+        model.pictures.elements.is_some(),
+        "stretched frames must preserve resting CachedElements"
+    );
+    assert!(
+        !model.pictures.shaped.is_empty(),
+        "round_stretched must preserve resting window corner layers"
+    );
+
+    let rest_after = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        resting_spot,
+        resting_painting,
+    );
+    let ids_before: Vec<Id> = rest_before.iter().map(|el| el.id).collect();
+    let ids_after: Vec<Id> = rest_after.iter().map(|el| el.id).collect();
+    assert_eq!(ids_before, ids_after);
+    let shaped_bytes_after: Vec<u64> = model
+        .pictures
+        .shaped
+        .iter()
+        .flatten()
+        .map(Layer::bytes)
+        .collect();
+    assert_eq!(shaped_bytes_before, shaped_bytes_after);
+}
+
+#[test]
+fn stretch_resolution_downscales_stretched_backing_and_separates_cache_stamps() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = Model::default();
+    apply_edits(
+        &mut model,
+        &[
+            Edit::Size {
+                width: 800,
+                height: 600,
+            },
+            Edit::Node {
+                id: node_id(1),
+                node: NodeData::Group(Group::default()),
+            },
+            Edit::Node {
+                id: node_id(2),
+                node: fill_node(rect(0.0, 0.0, 400.0, 600.0), [0.9, 0.15, 0.15, 1.0]),
+            },
+            Edit::Node {
+                id: node_id(3),
+                node: fill_node(rect(400.0, 0.0, 400.0, 600.0), [0.15, 0.3, 0.9, 1.0]),
+            },
+            Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2), node_id(3)],
+            },
+            Edit::Root(Some(node_id(1))),
+        ],
+    );
+    // `spot.scale = 0.5` with `stretch = 0.5` implies canonical `own_scale = 1.0` (800x600).
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(0.5),
+        alpha: 1.0,
+    };
+    let half = Painting {
+        stretch: Scale::from(0.5),
+        stretch_resolution: 0.5,
+        ..painting_at(now, &drawing)
+    };
+    let half_drawn = elements(&mut model, &resources, &mut gpu.renderer, spot, half);
+    let half_bytes: u64 = model.pictures.stretched.iter().map(Layer::bytes).sum();
+    let (half_tex, half_src) = texture_of(&half_drawn[0]);
+    assert_eq!(half_tex.size(), (400, 300));
+    assert_eq!(half_src.size, Size::from((400.0, 300.0)));
+    assert_eq!(half_drawn[0].geometry.size, Size::from((400, 300)));
+
+    let pixels = shown(&mut gpu, half_drawn);
+    let left_px = pixel(&pixels, DISPLAY.0, 100, 150);
+    let right_px = pixel(&pixels, DISPLAY.0, 300, 150);
+    assert!(left_px[0] > 200 && left_px[2] < 80, "{left_px:?}");
+    assert!(right_px[2] > 200 && right_px[0] < 80, "{right_px:?}");
+
+    let full = Painting {
+        stretch: Scale::from(0.5),
+        stretch_resolution: 1.0,
+        ..painting_at(now, &drawing)
+    };
+    let full_drawn = elements(&mut model, &resources, &mut gpu.renderer, spot, full);
+    let full_bytes: u64 = model.pictures.stretched.iter().map(Layer::bytes).sum();
+    assert!(
+        half_bytes * 2 < full_bytes,
+        "0.5x stretch_resolution must shrink backing bytes: half={half_bytes}, full={full_bytes}"
+    );
+    let (full_tex, _) = texture_of(&full_drawn[0]);
+    assert_eq!(full_tex.size(), (800, 600));
+}
+
+#[test]
+fn oversized_stretched_layer_tiles_below_shared_block_cap_without_seams() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = Model::default();
+    apply_edits(
+        &mut model,
+        &[
+            Edit::Size {
+                width: 1400,
+                height: 900,
+            },
+            Edit::Node {
+                id: node_id(1),
+                node: NodeData::Group(Group::default()),
+            },
+            Edit::Node {
+                id: node_id(2),
+                node: fill_node(rect(0.0, 0.0, 700.0, 900.0), [0.85, 0.2, 0.2, 1.0]),
+            },
+            Edit::Node {
+                id: node_id(3),
+                node: fill_node(rect(700.0, 0.0, 700.0, 900.0), [0.2, 0.85, 0.2, 1.0]),
+            },
+            Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2), node_id(3)],
+            },
+            Edit::Root(Some(node_id(1))),
+        ],
+    );
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(0.5),
+        alpha: 1.0,
+    };
+    let painting = Painting {
+        stretch: Scale::from(0.5),
+        stretch_resolution: 1.0,
+        ..painting_at(now, &drawing)
+    };
+    let drawn = elements(&mut model, &resources, &mut gpu.renderer, spot, painting);
+    assert_eq!(model.pictures.stretched.len(), 1);
+    assert!(
+        drawn.len() >= 2,
+        "1400x900 backing (> 2.5 MiB) must split into < 4 MiB shared-heap tiles, got {}",
+        drawn.len()
+    );
+    for element in &drawn {
+        let (tex, _) = texture_of(element);
+        let (w, h) = tex.size();
+        assert!(
+            u64::from(w) * u64::from(h) * 4 < (4 << 20),
+            "every stretched tile must stay strictly below 4 MiB SMALLEST_BLOCK: {w}x{h}"
+        );
+    }
+    let pixels = shown(&mut gpu, drawn);
+    // Seam sits at scaled x = 350; check both sides stay solid with zero gap.
+    for x in [348, 349] {
+        let px = pixel(&pixels, DISPLAY.0, x, 200);
+        assert!(px[0] > 180 && px[3] == 255, "left of seam at x={x}: {px:?}");
+    }
+    for x in [350, 351] {
+        let px = pixel(&pixels, DISPLAY.0, x, 200);
+        assert!(
+            px[1] > 180 && px[3] == 255,
+            "right of seam at x={x}: {px:?}"
+        );
+    }
+}

@@ -50,6 +50,14 @@ const WHOLE_REUSE_FLOOR_PIXELS: i64 = 256 * 256;
 // cards or hidden views bounds VRAM instead of growing until the idle TTL.
 pub(super) const MAX_INACTIVE_LAYER_BYTES: u64 = 8 << 20;
 
+pub(super) fn sanitize_bake_scale(scale: f64) -> f64 {
+    if !scale.is_finite() || scale >= 1.0 {
+        1.0
+    } else {
+        scale.clamp(0.25, 1.0)
+    }
+}
+
 /// What a group does to its picture, in output pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
@@ -387,7 +395,16 @@ impl Drawn {
         renderer: &mut Renderer,
         elements: Vec<OutputElement>,
     ) -> Result<bool, VulkanError> {
-        let size = self.size();
+        self.update_in(renderer, elements, self.size())
+    }
+
+    fn update_in(
+        &mut self,
+        renderer: &mut Renderer,
+        elements: Vec<OutputElement>,
+        scene_size: Size<i32, Physical>,
+    ) -> Result<bool, VulkanError> {
+        let tex_size = self.size();
         if self.simple_corners != renderer.simple_corners {
             self.tracker.reset();
             self.kept = false;
@@ -395,16 +412,16 @@ impl Drawn {
         }
         let age = usize::from(self.kept);
         self.kept = false;
-        let drawn = self.tracker.frame(elements, size, age, [0.0; 4]);
+        let drawn = self.tracker.frame(elements, scene_size, age, [0.0; 4]);
         if drawn.is_empty() {
             self.kept = true;
             return Ok(false);
         }
         let mut frame = renderer.frame(&self.texture, self.texture.size())?;
-        scene::draw(&mut frame, &drawn, size, Transform::Normal, [0.0; 4])?;
+        scene::draw(&mut frame, &drawn, scene_size, Transform::Normal, [0.0; 4])?;
         frame.record()?;
         self.kept = true;
-        self.history.changed(
+        let damage = if scene_size == tex_size {
             drawn
                 .damage
                 .iter()
@@ -414,8 +431,11 @@ impl Drawn {
                         (rect.size.w, rect.size.h).into(),
                     )
                 })
-                .collect(),
-        );
+                .collect()
+        } else {
+            vec![Rectangle::from_size(Size::from((tex_size.w, tex_size.h)))]
+        };
+        self.history.changed(damage);
         Ok(true)
     }
 }
@@ -600,6 +620,48 @@ impl Layer {
             return Ok(elements);
         }
         self.flatten(renderer, elements, look.opacity, changed)
+    }
+
+    pub(super) fn elements_scaled(
+        &mut self,
+        renderer: &mut Renderer,
+        inner: Vec<OutputElement>,
+        look: &Look,
+        (bounds, whole): (Rectangle<i32, Physical>, bool),
+        bake_scale: f64,
+        what: &'static str,
+    ) -> Result<Vec<OutputElement>, VulkanError> {
+        let bake_scale = sanitize_bake_scale(bake_scale);
+        if whole && look.plain() {
+            let Some(area) = area(&inner, look, bounds) else {
+                *self = Self {
+                    ids: std::mem::take(&mut self.ids),
+                    ..Self::default()
+                };
+                return Ok(Vec::new());
+            };
+            let tex_size = tiles::scaled_tex_size(area.size, bake_scale);
+            let grid = tiles::stretched_tile_grid(tex_size);
+            if grid != (1, 1) {
+                return self.elements_plain_tiled(
+                    renderer,
+                    &inner,
+                    area,
+                    (grid, bake_scale, look.opacity),
+                    what,
+                );
+            }
+            if bake_scale < 1.0 {
+                return self.elements_plain_scaled(
+                    renderer,
+                    inner,
+                    area,
+                    (tex_size, look.opacity),
+                    what,
+                );
+            }
+        }
+        self.elements(renderer, inner, look, (bounds, whole), what)
     }
 
     fn flatten(

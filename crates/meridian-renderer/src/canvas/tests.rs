@@ -118,6 +118,7 @@ fn a_canvas_drawn_alone_between_a_displays_frame_and_its_drawing_leaves_the_fram
         raster: &raster,
         shape: None,
         stretch: Scale::from(1.0),
+        stretch_resolution: 1.0,
         display,
         defer_glass_corners: false,
     };
@@ -299,6 +300,7 @@ fn a_scroll_view_shows_its_content_from_tiles_drawn_before_as_it_scrolls() {
         raster: &raster,
         shape: None,
         stretch: Scale::from(1.0),
+        stretch_resolution: 1.0,
         display: true,
         defer_glass_corners: false,
     };
@@ -539,6 +541,7 @@ fn painting_at(
         raster,
         shape: None,
         stretch: Scale::from(1.0),
+        stretch_resolution: 1.0,
         display: true,
         defer_glass_corners: false,
     }
