@@ -76,6 +76,8 @@ The shelf opens when:
   dwell delay, 250 ms by default, under Settings > Connectivity > Shelf);
 - an incoming file, folder, or link arrives (while **Show Automatically** is
   on);
+- you swipe down from the top edge on a touchscreen (over a fullscreen window,
+  a first swipe reveals the panel and a second swipe opens the shelf);
 - you select **Open Shelf** on the Connectivity page of the Control Center.
 
 From the shelf you can drop items onto a peer tile to send them, accept or deny
