@@ -163,8 +163,7 @@ fn sliding<M: 'static>(
         })
         .touch_haptic(|touch| {
             let share = level_share(touch);
-            let moves = touch.phase != Phase::Down || !touch.slides_along();
-            (moves && (share <= 0.0 || share >= 1.0)).then_some(Haptic::Control)
+            (share <= 0.0 || share >= 1.0).then_some(Haptic::Control)
         })
         .accessible_name(name);
     adjusted(bar, share, move |share| set(share * top, false))
@@ -242,19 +241,12 @@ fn level_inside<M: 'static>(
     .into()
 }
 
-/// How far along a level a finger on it sets it, from none to all of it.
-/// The pointer sets it where its fill would end under it. A finger on a
-/// touchscreen moves it from where it was set by as far as the finger has
-/// gone across it, so that coming down it covers what it touches without
-/// setting it there.
+/// How far along a level a pointer or finger sets it, from none to all of it.
+/// Both pointer and touch set the level directly to the contact position so
+/// tapping a target level and dragging across compact bars respond immediately.
 fn level_share(touch: &Touch) -> f32 {
     let width = touch.width.max(f32::EPSILON);
-    match touch.set_from {
-        Some(from) if touch.slides_along() => {
-            (from + (touch.x - touch.from_x) / width).clamp(0.0, 1.0)
-        }
-        _ => (touch.x / width).clamp(0.0, 1.0),
-    }
+    (touch.x / width).clamp(0.0, 1.0)
 }
 
 /// A slider set `value` of the way: a thin track with a round knob on it,

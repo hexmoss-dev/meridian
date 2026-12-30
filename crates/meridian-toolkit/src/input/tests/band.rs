@@ -234,7 +234,7 @@ fn a_sliders_knob_is_held_while_a_finger_holds_the_slider_wherever_it_went() {
 }
 
 #[test]
-fn a_finger_moves_a_level_by_as_far_as_it_goes_and_the_pointer_sets_it_where_it_is() {
+fn touch_and_pointer_set_a_level_directly_and_cancel_restores_initial_value() {
     let level = crate::controls::level_slider(
         (empty(), String::new()),
         None,
@@ -248,11 +248,13 @@ fn a_finger_moves_a_level_by_as_far_as_it_goes_and_the_pointer_sets_it_where_it_
         [Told::Turned(value, held)] => ((value * 100.0).round() / 100.0, held > 0.5),
         _ => panic!("{told:?}"),
     };
-    assert_eq!(set(surface.take(&down(160.0, 20.0))), (0.2, true));
-    assert_eq!(set(surface.take(&moved(180.0, 25.0))), (0.3, true));
+    assert_eq!(set(surface.take(&down(160.0, 20.0))), (0.8, true));
+    assert_eq!(set(surface.take(&moved(180.0, 25.0))), (0.9, true));
     assert_eq!(set(surface.take(&moved(-400.0, 25.0))), (0.0, true));
-    assert_eq!(set(surface.take(&moved(140.0, 25.0))), (0.1, true));
-    assert_eq!(set(surface.take(&UP)), (0.1, false));
+    assert_eq!(set(surface.take(&moved(140.0, 25.0))), (0.7, true));
+    assert_eq!(set(surface.take(&UP)), (0.7, false));
+    assert_eq!(set(surface.take(&down(100.0, 20.0))), (0.5, true));
+    assert_eq!(set(surface.take(&Input::Cancelled)), (0.2, false));
     let pointer = Input::Down {
         by: Finger::Pointer,
         x: 160.0,
