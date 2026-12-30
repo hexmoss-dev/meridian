@@ -26,12 +26,19 @@ const HFP_RESTORE_TIMEOUT: Duration = Duration::from_millis(6_000);
 /// Settle window after HFP switches back to A2DP so WirePlumber stream linking
 /// finishes before resumed playback starts.
 const POST_A2DP_SETTLE: Duration = Duration::from_millis(400);
-/// Duration after HFP -> A2DP completion during which headset AVRCP `Play`
-/// presses are suppressed to absorb unsolicited firmware auto-resume packets.
-const AVRCP_GUARD: Duration = Duration::from_millis(2_500);
-/// Rolling window tracking players paused right before call detection on HFP
-/// entry (for example by WirePlumber's MPRIS pause hook on A2DP teardown).
+/// Duration after HFP -> A2DP completion or Bluetooth call settle during which
+/// headset AVRCP play presses are suppressed to absorb unsolicited firmware
+/// auto-resume packets.
+const AVRCP_GUARD: Duration = Duration::from_millis(4_000);
+/// Rolling window tracking players paused by HFP teardown while call detection
+/// catches up (for example by WirePlumber's MPRIS pause hook on A2DP teardown).
 const RECENT_PLAY_WINDOW: Duration = Duration::from_millis(1_000);
+/// Max lead time before PipeWire reports HFP entry during which a player pause
+/// still counts as the same A2DP teardown (D-Bus vs PipeWire ordering skew).
+const HFP_TEARDOWN_LEAD: Duration = Duration::from_millis(150);
+/// Max delay after PipeWire reports HFP entry during which WirePlumber's A2DP
+/// teardown pause can still arrive before the call stream starts running.
+const HFP_TEARDOWN_TRAIL: Duration = Duration::from_millis(500);
 /// Matches `meridian-mpris`'s player cap to bound tracked player maps.
 const MAX_TRACKED_PLAYERS: usize = 64;
 
@@ -54,6 +61,7 @@ struct CallContext {
     started_output_device: Option<u32>,
     started_on_bluez: bool,
     hfp_devices_seen: HashSet<u32>,
+    adopted_hfp_at: Option<Instant>,
     paused_by_us: HashMap<String, PausedByUs>,
 }
 
@@ -138,7 +146,7 @@ impl CallFocus {
             } => {
                 reconcile_paused(&mut context.paused_by_us, players, now);
                 if snapshot.call_clients.is_empty() {
-                    advance_settling(context, settle, snapshot, players, now, &mut effects)
+                    self.advance_settling(context, settle, snapshot, players, now, &mut effects)
                 } else {
                     context
                         .hfp_devices_seen
@@ -148,6 +156,7 @@ impl CallFocus {
                         players,
                         now,
                         &mut context.paused_by_us,
+                        &mut context.adopted_hfp_at,
                         &mut effects,
                     );
                     Phase::InCall(context)
@@ -187,7 +196,7 @@ impl CallFocus {
                 settle,
             } => {
                 reconcile_paused(&mut context.paused_by_us, players, now);
-                advance_settling(context, settle, snapshot, players, now, &mut effects)
+                self.advance_settling(context, settle, snapshot, players, now, &mut effects)
             }
             other => other,
         };
@@ -204,9 +213,20 @@ impl CallFocus {
         FocusEffects::default()
     }
 
+    fn avrcp_guard_active(&self, now: Instant) -> bool {
+        self.avrcp_guard_until.is_some_and(|until| now < until)
+    }
+
+    fn arm_avrcp_guard(&mut self, until: Instant) {
+        self.avrcp_guard_until = Some(
+            self.avrcp_guard_until
+                .map_or(until, |existing| existing.max(until)),
+        );
+    }
+
     fn suppress_avrcp_play(&self, now: Instant) -> bool {
         matches!(self.phase, Phase::InCall(_) | Phase::Settling { .. })
-            || self.avrcp_guard_until.is_some_and(|until| now < until)
+            || self.avrcp_guard_active(now)
     }
 
     fn prune_expired(&mut self, now: Instant) {
@@ -251,6 +271,8 @@ impl CallFocus {
             .any(|device| !self.last_hfp_devices.contains(device));
         if entered_hfp {
             self.last_hfp_entered_at = Some(now);
+        } else if snapshot.bluez_hfp_devices.is_empty() {
+            self.last_hfp_entered_at = None;
         }
 
         // Extend the AVRCP guard whenever a still-connected Bluetooth device
@@ -259,11 +281,7 @@ impl CallFocus {
             !snapshot.bluez_hfp_devices.contains(device) && snapshot.bluez_devices.contains(device)
         });
         if exited_hfp_to_a2dp {
-            let guard = now + AVRCP_GUARD;
-            self.avrcp_guard_until = Some(
-                self.avrcp_guard_until
-                    .map_or(guard, |existing| existing.max(guard)),
-            );
+            self.arm_avrcp_guard(now + AVRCP_GUARD);
         }
 
         self.last_hfp_devices.clear();
@@ -289,13 +307,22 @@ impl CallFocus {
         let started_on_bluez =
             started_output_device.is_some_and(|device| snapshot.bluez_devices.contains(&device));
         let hfp_devices_seen: HashSet<u32> = snapshot.bluez_hfp_devices.iter().copied().collect();
+        let mut adopted_hfp_at = None;
         let mut paused_by_us = HashMap::new();
-        self.pause_active_players(snapshot, players, now, &mut paused_by_us, effects);
+        self.pause_active_players(
+            snapshot,
+            players,
+            now,
+            &mut paused_by_us,
+            &mut adopted_hfp_at,
+            effects,
+        );
 
         CallContext {
             started_output_device,
             started_on_bluez,
             hfp_devices_seen,
+            adopted_hfp_at,
             paused_by_us,
         }
     }
@@ -306,6 +333,7 @@ impl CallFocus {
         players: &[PlayerSnapshot],
         now: Instant,
         paused_by_us: &mut HashMap<String, PausedByUs>,
+        adopted_hfp_at: &mut Option<Instant>,
         effects: &mut FocusEffects,
     ) {
         for player in players {
@@ -325,29 +353,98 @@ impl CallFocus {
                 );
             }
         }
+        self.adopt_hfp_paused_players(snapshot, players, now, paused_by_us, adopted_hfp_at);
+    }
 
-        let hfp_recently_entered = self
+    fn adopt_hfp_paused_players(
+        &self,
+        snapshot: &CallSnapshot,
+        players: &[PlayerSnapshot],
+        now: Instant,
+        paused_by_us: &mut HashMap<String, PausedByUs>,
+        adopted_hfp_at: &mut Option<Instant>,
+    ) {
+        if snapshot.bluez_hfp_devices.is_empty() {
+            return;
+        }
+        let Some(hfp_at) = self
             .last_hfp_entered_at
-            .is_some_and(|at| now.saturating_duration_since(at) <= RECENT_PLAY_WINDOW);
-        if hfp_recently_entered {
-            for player in players {
-                if player.status == PlaybackStatus::Paused
-                    && player.can_play
-                    && !self.player_is_call_client(player, &snapshot.call_clients)
-                    && !paused_by_us.contains_key(&player.player)
-                    && paused_by_us.len() < MAX_TRACKED_PLAYERS
-                    && self
-                        .recently_paused
-                        .get(&player.player)
-                        .is_some_and(|at| now.saturating_duration_since(*at) <= RECENT_PLAY_WINDOW)
-                {
-                    paused_by_us.insert(
-                        player.player.clone(),
-                        PausedByUs {
-                            paused_at: now,
-                            confirmed_paused: true,
+            .filter(|at| now.saturating_duration_since(*at) <= RECENT_PLAY_WINDOW)
+        else {
+            return;
+        };
+        if *adopted_hfp_at == Some(hfp_at) {
+            return;
+        }
+        *adopted_hfp_at = Some(hfp_at);
+        for player in players {
+            if player.status == PlaybackStatus::Paused
+                && player.can_play
+                && !self.player_is_call_client(player, &snapshot.call_clients)
+                && !paused_by_us.contains_key(&player.player)
+                && paused_by_us.len() < MAX_TRACKED_PLAYERS
+                && self
+                    .recently_paused
+                    .get(&player.player)
+                    .is_some_and(|paused_at| paused_by_hfp_teardown(*paused_at, hfp_at, now))
+            {
+                paused_by_us.insert(
+                    player.player.clone(),
+                    PausedByUs {
+                        paused_at: now,
+                        confirmed_paused: true,
+                    },
+                );
+            }
+        }
+    }
+
+    fn advance_settling(
+        &mut self,
+        context: CallContext,
+        settle: SettleWait,
+        snapshot: &CallSnapshot,
+        players: &[PlayerSnapshot],
+        now: Instant,
+        effects: &mut FocusEffects,
+    ) -> Phase {
+        if bluetooth_disconnected(&context, snapshot) {
+            return Phase::Idle;
+        }
+        let bluetooth_call = has_connected_bluetooth_call_device(&context, snapshot);
+        match settle {
+            SettleWait::WaitingHfp { timeout_at } => {
+                let hfp_still_active = context
+                    .hfp_devices_seen
+                    .iter()
+                    .any(|device| snapshot.bluez_hfp_devices.contains(device));
+                if !hfp_still_active && snapshot.default_output_ready {
+                    Phase::Settling {
+                        context,
+                        settle: SettleWait::PostA2dp {
+                            until: now + POST_A2DP_SETTLE,
                         },
-                    );
+                    }
+                } else if now >= timeout_at {
+                    // Stay paused when HFP never restored to A2DP or the output is
+                    // still unavailable, avoiding resuming music into mono HFP.
+                    if bluetooth_call && !self.avrcp_guard_active(now) {
+                        self.arm_avrcp_guard(now + AVRCP_GUARD);
+                    }
+                    Phase::Idle
+                } else {
+                    Phase::Settling { context, settle }
+                }
+            }
+            SettleWait::Debounce { until } | SettleWait::PostA2dp { until } => {
+                if now >= until {
+                    resume_after_call(context, snapshot, players, effects);
+                    if bluetooth_call && !self.avrcp_guard_active(now) {
+                        self.arm_avrcp_guard(now + AVRCP_GUARD);
+                    }
+                    Phase::Idle
+                } else {
+                    Phase::Settling { context, settle }
                 }
             }
         }
@@ -470,47 +567,25 @@ fn mpris_bus_player_id(bus_name: &str) -> Option<&str> {
     Some(rest)
 }
 
-fn advance_settling(
-    context: CallContext,
-    settle: SettleWait,
-    snapshot: &CallSnapshot,
-    players: &[PlayerSnapshot],
-    now: Instant,
-    effects: &mut FocusEffects,
-) -> Phase {
-    if bluetooth_disconnected(&context, snapshot) {
-        return Phase::Idle;
+fn paused_by_hfp_teardown(paused_at: Instant, hfp_at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(paused_at) <= RECENT_PLAY_WINDOW
+        && hfp_at.saturating_duration_since(paused_at) <= HFP_TEARDOWN_LEAD
+        && paused_at.saturating_duration_since(hfp_at) <= HFP_TEARDOWN_TRAIL
+}
+
+fn has_connected_bluetooth_call_device(context: &CallContext, snapshot: &CallSnapshot) -> bool {
+    if bluetooth_disconnected(context, snapshot) {
+        return false;
     }
-    match settle {
-        SettleWait::WaitingHfp { timeout_at } => {
-            let hfp_still_active = context
-                .hfp_devices_seen
-                .iter()
-                .any(|device| snapshot.bluez_hfp_devices.contains(device));
-            if !hfp_still_active && snapshot.default_output_ready {
-                Phase::Settling {
-                    context,
-                    settle: SettleWait::PostA2dp {
-                        until: now + POST_A2DP_SETTLE,
-                    },
-                }
-            } else if now >= timeout_at {
-                // Stay paused when HFP never restored to A2DP or the output is
-                // still unavailable, avoiding resuming music into mono HFP.
-                Phase::Idle
-            } else {
-                Phase::Settling { context, settle }
-            }
-        }
-        SettleWait::Debounce { until } | SettleWait::PostA2dp { until } => {
-            if now >= until {
-                resume_after_call(context, snapshot, players, effects);
-                Phase::Idle
-            } else {
-                Phase::Settling { context, settle }
-            }
-        }
-    }
+    let active_bluez_output = snapshot
+        .default_output_device
+        .is_some_and(|device| snapshot.bluez_devices.contains(&device));
+    context.started_on_bluez
+        || active_bluez_output
+        || context
+            .hfp_devices_seen
+            .iter()
+            .any(|device| snapshot.bluez_devices.contains(device))
 }
 
 fn begin_settle(context: &CallContext, snapshot: &CallSnapshot, now: Instant) -> SettleWait {
