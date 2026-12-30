@@ -170,6 +170,13 @@ impl Osd {
         .keep();
     }
 
+    /// Cancels any pending song read and forgets the last song shown so a
+    /// late cover update for a suppressed track cannot open the OSD.
+    pub fn cancel_song(&self) {
+        self.reading.take();
+        self.told.take();
+    }
+
     /// Shows the cover of `playing`, come after its song, if that is the
     /// song shown last; the cover before stays until it is read.
     pub fn show_cover_of(self: &Rc<Self>, playing: &Playing) {

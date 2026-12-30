@@ -66,6 +66,16 @@ fn a_late_slide_event_does_not_hold_a_song_osd_open() {
 }
 
 #[test]
+fn late_cover_update_does_not_open_closed_osd() {
+    let mut driver = osd_driver();
+    driver.send(Message::Cover(Cover::None));
+    assert!(
+        driver.with(|pill| pill.shows.is_none() && pill.timer.is_none()),
+        "cover update must not open the OSD when no song is shown"
+    );
+}
+
+#[test]
 fn osd_reading_dwell_is_constant_wall_clock_regardless_of_motion_speed() {
     for speed in [0.5, 1.0, 2.0] {
         let motion = Motion {

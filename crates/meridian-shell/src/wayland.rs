@@ -549,6 +549,21 @@ impl Wayland {
         workspaces
     }
 
+    /// Active `(connector, workspace_name)` pairs across all displays.
+    pub fn active_workspaces(&self) -> HashSet<(String, String)> {
+        let state = self.state.borrow();
+        collect_active_workspaces(
+            &state.groups,
+            state.workspaces.iter().filter_map(|workspace| {
+                workspace
+                    .group
+                    .as_ref()
+                    .map(|group| (group, workspace.name.as_str(), workspace.active))
+            }),
+            |output| self.display.output_name(output),
+        )
+    }
+
     pub fn activate_workspace(&self, workspace: &Workspace) {
         if let Some(manager) = &self.workspace_manager {
             workspace.handle.activate();
@@ -789,6 +804,28 @@ fn select_workspace_group<G, O: PartialEq>(
     } else {
         (!groups.is_empty()).then_some(0)
     }
+}
+
+fn collect_active_workspaces<'a, G: PartialEq + 'a, O>(
+    groups: &[(G, Vec<O>)],
+    workspaces: impl IntoIterator<Item = (&'a G, &'a str, bool)>,
+    output_name: impl Fn(&O) -> Option<String>,
+) -> HashSet<(String, String)> {
+    let mut active = HashSet::new();
+    for (group, name, is_active) in workspaces {
+        if !is_active || name.is_empty() {
+            continue;
+        }
+        let Some((_, outputs)) = groups.iter().find(|(kept, _)| kept == group) else {
+            continue;
+        };
+        for output in outputs {
+            if let Some(connector) = output_name(output) {
+                active.insert((connector, name.to_owned()));
+            }
+        }
+    }
+    active
 }
 
 fn force_close_words(identifier: &str) -> [String; 3] {
