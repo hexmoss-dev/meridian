@@ -4,13 +4,13 @@ use meridian_config::groups;
 use meridian_locale::tr;
 use meridian_time::{Clock, Written, ZonedDateTime};
 use meridian_toolkit::{
-    Align, Keysym, Side, View, WidgetAccess, WidgetInput, WidgetLayout, label, row, style::Style,
-    symbol,
+    Align, Side, View, WidgetAccess, WidgetInput, WidgetLayout, label, row, style::Style, symbol,
 };
 
 use super::{
     Bars, CardPlace, Message, Spot,
     applets::{BarSurface, FONT, ICON, MENU_GAP},
+    control_center::close_on_escape,
 };
 
 const BUTTON_SIDES: f32 = 12.0;
@@ -61,7 +61,7 @@ impl Bars {
             );
         }
         content.push(label(self.clock_text()).font(FONT).into());
-        let output = spot.output.clone();
+        let placed_spot = spot.clone();
         let button = self
             .button(
                 surface,
@@ -71,34 +71,24 @@ impl Bars {
             )
             .opens_menu()
             .tooltip(tr!("notification-center"))
-            .on_placed(move |placed| {
-                Message::Card(CardPlace::Button(output.clone(), "clock", placed))
-            });
+            .on_placed(move |placed| Message::Card(CardPlace::Button(placed_spot.clone(), placed)));
         if self.open.as_ref() != Some(spot) {
             return button;
         }
         button
-            .popover(
-                Side::Bottom,
-                self.notification_center_frame(style, &spot.output),
-            )
+            .popover(Side::Bottom, self.notification_center_frame(style, spot))
             .popover_offset(0.0, MENU_GAP)
             .on_popover_placed(|placed| Message::Card(CardPlace::Surface(placed)))
             .on_popover_dismissed(Message::MenuClosed)
     }
 
-    fn notification_center_frame(&self, style: &Style, output: &str) -> View<Message> {
+    fn notification_center_frame(&self, style: &Style, spot: &Spot) -> View<Message> {
         self.card_frame(
             style,
-            output,
-            "clock",
+            spot,
             self.notification_center_content(style.motion_style),
             None,
-            notification_center_escape,
+            close_on_escape,
         )
     }
-}
-
-fn notification_center_escape(keystroke: &meridian_toolkit::Keystroke) -> Option<Message> {
-    (keystroke.pressed && keystroke.keysym == Keysym::Escape).then_some(Message::MenuClosed)
 }

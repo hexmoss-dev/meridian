@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use futures_util::StreamExt;
 use meridian_loop::bus::{object_path, owned};
 use meridian_modem::{Gsm, Modem, State};
-use meridian_toolkit::{Align, View, WidgetInput, WidgetLayout, empty, style::Style, switch};
+use meridian_toolkit::{
+    Align, View, Widget, WidgetInput, WidgetLayout, empty, style::Style, switch,
+};
 use serde::Serialize;
 use zbus::{Connection, zvariant::DynamicType};
 
@@ -344,7 +346,9 @@ impl Bars {
         let mut list: Vec<View<Message>> = if include_status {
             network
                 .tile_modem()
-                .map(|modem| section_heading(&status(modem, true), None, compact))
+                .map(|modem| {
+                    section_heading(&status(modem, true), None, compact).key("mobile-status")
+                })
                 .into_iter()
                 .collect()
         } else {
@@ -354,14 +358,17 @@ impl Bars {
             .tile_modem()
             .is_some_and(|modem| modem.state == State::Locked)
         {
-            list.push(choice_sized(
-                style,
-                Some("system-lock-screen-symbolic"),
-                &tr!("unlock-sim-2"),
-                false,
-                compact,
-                heard(MobileEvent::Unlock),
-            ));
+            list.push(
+                choice_sized(
+                    style,
+                    Some("system-lock-screen-symbolic"),
+                    &tr!("unlock-sim-2"),
+                    false,
+                    compact,
+                    heard(MobileEvent::Unlock),
+                )
+                .key("mobile-unlock"),
+            );
         }
         list.extend(network.data_connection().map(|gsm| {
             choice_sized(
@@ -372,6 +379,7 @@ impl Bars {
                 compact,
                 heard(MobileEvent::Roaming),
             )
+            .key("mobile-roaming")
         }));
         list
     }

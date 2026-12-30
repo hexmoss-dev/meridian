@@ -473,3 +473,269 @@ fn center_frame_box_omits_outer_margin_and_card_place_rect_strips_frame_origin()
         }
     );
 }
+
+#[derive(Clone)]
+enum StatusFrameMsg {
+    Bar(Box<Message>),
+    SetState { count: usize, room_height: f32 },
+    ResetClosed,
+}
+
+struct StatusFrameProbe {
+    count: usize,
+    room_height: f32,
+    frame: Option<Placed>,
+    card: Option<Placed>,
+    closed: bool,
+}
+
+impl meridian_toolkit::surface::Component for StatusFrameProbe {
+    type Message = StatusFrameMsg;
+
+    fn update(&mut self, message: StatusFrameMsg) {
+        use crate::bar::CardPlace;
+
+        match message {
+            StatusFrameMsg::Bar(inner) => match *inner {
+                Message::Card(CardPlace::Frame(placed)) => self.frame = Some(placed),
+                Message::Card(CardPlace::Body(placed)) => self.card = Some(placed),
+                Message::MenuClosed => self.closed = true,
+                _ => {}
+            },
+            StatusFrameMsg::SetState { count, room_height } => {
+                self.count = count;
+                self.room_height = room_height;
+            }
+            StatusFrameMsg::ResetClosed => self.closed = false,
+        }
+    }
+
+    fn view(
+        &self,
+        cx: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<StatusFrameMsg>> {
+        use meridian_toolkit::{
+            Align, Widget, WidgetLayout,
+            surface::{WindowOptions, window},
+        };
+
+        let rows = (0..self.count)
+            .map(|index| {
+                parts::choice_sized(
+                    cx.style(),
+                    Some("bluetooth-active-symbolic"),
+                    &format!("Headset {index}"),
+                    index == 0,
+                    true,
+                    Message::Center(Event::Back),
+                )
+                .key(("bt", index))
+            })
+            .collect();
+        let content = parts::page("Bluetooth", None, None, rows);
+        let card = view::status_card_box(view::STATUS_CARD_WIDTH, content).key("status-card");
+        let framed = view::framed_card_box(
+            self.room_height,
+            meridian_motion::MotionStyle::DepthPeel,
+            card,
+            view::close_on_escape,
+        )
+        .map(|msg| StatusFrameMsg::Bar(Box::new(msg)))
+        .align(Align::Start, Align::Start);
+        vec![window("status-card-probe", WindowOptions::new(), framed)]
+    }
+}
+
+#[test]
+fn status_card_frame_resizes_inside_fixed_room_and_dismisses_outside_or_on_escape() {
+    use meridian_toolkit::testing::Driver;
+
+    let mut driver = Driver::with_size(600.0, 600.0, |_| StatusFrameProbe {
+        count: 0,
+        room_height: 420.0,
+        frame: None,
+        card: None,
+        closed: false,
+    });
+    let frame_initial = driver.with(|probe| probe.frame).expect("frame placed");
+    let card_initial = driver.with(|probe| probe.card).expect("card placed");
+    assert!((frame_initial.height - 420.0).abs() < 0.5);
+    assert!(card_initial.height < 100.0);
+
+    // Pressing inside the visible card body is absorbed and does not dismiss.
+    driver.click_at(card_initial.x + 20.0, card_initial.y + 12.0);
+    assert!(
+        !driver.with(|probe| probe.closed),
+        "clicks inside status card body must not dismiss"
+    );
+
+    // Toggling Bluetooth on adds rows: outer frame height stays fixed while the
+    // visible menu_card body grows inside the room-height frame.
+    driver.send(StatusFrameMsg::SetState {
+        count: 4,
+        room_height: 420.0,
+    });
+    let frame_grown = driver.with(|probe| probe.frame).expect("frame placed");
+    let card_grown = driver.with(|probe| probe.card).expect("card placed");
+    assert!(
+        (frame_grown.height - 420.0).abs() < 0.5,
+        "outer popup frame must stay fixed height across content changes: {frame_grown:?}"
+    );
+    assert!(
+        card_grown.height > card_initial.height + 80.0 && card_grown.height < 420.0,
+        "status card body must grow to fit added rows: initial={} grown={}",
+        card_initial.height,
+        card_grown.height
+    );
+    let drawn_card = driver
+        .drawn_background_of_key("status-card")
+        .expect("status card menu_card background");
+    assert!(
+        (drawn_card.rect.width - (view::STATUS_CARD_WIDTH + 2.0 * meridian_toolkit::MENU_PADDING))
+            .abs()
+            < 0.5,
+        "status card must preserve compact menu_card width: {drawn_card:?}"
+    );
+    assert!(
+        (drawn_card.rect.height - card_grown.height).abs() < 0.5,
+        "drawn menu_card height must match visible body height: {drawn_card:?} vs {card_grown:?}"
+    );
+
+    // Shrinking back keeps the outer frame fixed while the card returns cleanly.
+    driver.send(StatusFrameMsg::SetState {
+        count: 0,
+        room_height: 420.0,
+    });
+    let frame_shrunk = driver.with(|probe| probe.frame).expect("frame placed");
+    let card_shrunk = driver.with(|probe| probe.card).expect("card placed");
+    assert!((frame_shrunk.height - 420.0).abs() < 0.5);
+    assert!((card_shrunk.height - card_initial.height).abs() < 0.5);
+
+    // On a short display, a tall list stays clamped within available room_height.
+    driver.send(StatusFrameMsg::SetState {
+        count: 20,
+        room_height: 240.0,
+    });
+    let card_clamped = driver.with(|probe| probe.card).expect("clamped card");
+    assert!(
+        card_clamped.height <= 240.0 + 0.5,
+        "tall status card must stay bounded by room_height: {card_clamped:?}"
+    );
+
+    // Clicking the transparent dismiss area below a short card closes it.
+    driver.send(StatusFrameMsg::SetState {
+        count: 2,
+        room_height: 420.0,
+    });
+    let card_short = driver.with(|probe| probe.card).expect("short card");
+    driver.click_at(card_short.x + 20.0, card_short.y + card_short.height + 40.0);
+    assert!(
+        driver.with(|probe| probe.closed),
+        "clicking transparent room below status card must dismiss"
+    );
+
+    // Escape also dismisses the framed status card.
+    driver.send(StatusFrameMsg::ResetClosed);
+    driver.shortcut("Escape");
+    assert!(
+        driver.with(|probe| probe.closed),
+        "pressing Escape must dismiss status card"
+    );
+}
+
+#[test]
+fn framed_applet_cards_defer_dock_popup_dodge_and_stay_clear_while_closing() {
+    use crate::{control_center::open_card::OpenCard, program};
+
+    for kind in [
+        "control-center",
+        "clock",
+        "bluetooth",
+        "network",
+        "volume",
+        "battery",
+        "now-playing",
+        "system-monitor",
+    ] {
+        assert!(
+            crate::bar::is_framed_card_applet(kind, None),
+            "{kind} must be tracked as a framed card"
+        );
+    }
+    assert!(crate::bar::is_framed_card_applet(
+        "weather",
+        Some(program::Popup::Card)
+    ));
+    for menu_kind in [
+        "window",
+        "global-menu",
+        "keyboard-layout",
+        "privacy",
+        "tray",
+    ] {
+        assert!(
+            !crate::bar::is_framed_card_applet(menu_kind, None),
+            "menu applet {menu_kind} must not be treated as a framed card"
+        );
+    }
+    assert!(!crate::bar::is_framed_card_applet(
+        "weather",
+        Some(program::Popup::Menu)
+    ));
+
+    let open_card = OpenCard::default();
+    let frame_popup = Rect {
+        x: 1580,
+        y: 36,
+        width: 280,
+        height: 1028,
+    };
+    let dock_plate = Rect {
+        x: 660,
+        y: 1012,
+        width: 600,
+        height: 68,
+    };
+    open_card.set_center_open(Some("DP-1".to_owned()));
+    assert!(
+        open_card.defers_popup_on("DP-1", Some(frame_popup)),
+        "open framed status card must defer full-height popup so Dock ignores transparent room"
+    );
+    let visible_body = card_place_rect(
+        Placed {
+            x: 1700.0,
+            y: 4.0,
+            width: 32.0,
+            height: 24.0,
+        },
+        Placed {
+            x: -120.0,
+            y: 32.0,
+            width: 280.0,
+            height: 1028.0,
+        },
+        Placed {
+            x: 16.0,
+            y: 12.0,
+            width: 280.0,
+            height: 1028.0,
+        },
+        Placed {
+            x: 16.0,
+            y: 12.0,
+            width: 280.0,
+            height: 180.0,
+        },
+    );
+    open_card.set(Some(("DP-1".to_owned(), visible_body)));
+    assert!(
+        !open_card.over("DP-1", &dock_plate),
+        "short visible Bluetooth card must not trigger Dock card-avoidance"
+    );
+    open_card.close_bar_card(Some(frame_popup));
+    assert!(
+        open_card.defers_popup_on("DP-1", Some(frame_popup)),
+        "closing framed status card must keep retiring popup deferred until unmapped"
+    );
+    assert!(!open_card.defers_popup_on("DP-1", None));
+}

@@ -203,7 +203,7 @@ impl Bars {
             &mut self.left_out,
         );
         self.card_buttons
-            .retain(|(name, _), _| live.iter().any(|shown| *shown == name));
+            .retain(|spot, _| live.iter().any(|shown| *shown == spot.output));
         self.wheels.retain_outputs(&self.outputs);
         self.global_menu.retain_outputs(&live);
         self.sync_awake_surface();

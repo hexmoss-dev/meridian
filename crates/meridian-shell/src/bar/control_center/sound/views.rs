@@ -92,6 +92,7 @@ pub(super) fn device_choices_of(
         .into_iter()
         .map(|(name, description)| {
             let checked = name == chosen;
+            let key = (if inputs { "input" } else { "output" }, name.clone());
             let event = if inputs {
                 Event::Input(name)
             } else {
@@ -105,6 +106,7 @@ pub(super) fn device_choices_of(
                 compact,
                 Message::Center(event),
             )
+            .key(key)
         })
         .collect()
 }
@@ -184,13 +186,13 @@ pub(super) fn volume_card_content(
     let mut list = Vec::new();
     let outputs = device_choices_of(audio, style, false, true);
     if !outputs.is_empty() {
-        list.push(section_heading(&tr!("sound-output"), None, true));
+        list.push(section_heading(&tr!("sound-output"), None, true).key(("section", "outputs")));
         list.extend(outputs);
     }
     if has_input {
         let inputs = device_choices_of(audio, style, true, true);
         if !inputs.is_empty() {
-            list.push(section_heading(&tr!("sound-input"), None, true));
+            list.push(section_heading(&tr!("sound-input"), None, true).key(("section", "inputs")));
             list.extend(inputs);
         }
     }
@@ -318,7 +320,7 @@ pub(super) fn app_level_rows(
             }
             .key(("app", id))
         });
-    std::iter::once(section_heading(&tr!("apps"), None, compact))
+    std::iter::once(section_heading(&tr!("apps"), None, compact).key(("section", "apps")))
         .chain(rows)
         .collect()
 }

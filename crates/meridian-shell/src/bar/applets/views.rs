@@ -11,7 +11,7 @@ use meridian_toolkit::{
 use super::{BarSurface, Choice, FONT, ICON, LAYOUT_SIDES, PROGRAM_SIDES, SIDES};
 use crate::{
     apps,
-    bar::{Bars, Message, Spot, privacy::is_streamed},
+    bar::{Bars, CardPlace, Message, Spot, control_center::close_on_escape, privacy::is_streamed},
     now_playing, program, system_monitor,
 };
 
@@ -65,7 +65,7 @@ impl Bars {
             program::applet_card(system_monitor::card(&history))
         };
         Some(
-            self.opening(style, spot, button, card)
+            self.opening_card(style, spot, button, card)
                 .tooltip(tr!("system-monitor")),
         )
     }
@@ -416,20 +416,32 @@ impl Bars {
         if tooltip != program.name() {
             button = button.accessible_description(tooltip.clone());
         }
-        button = button.tooltip(tooltip);
+        let placed_spot = spot.clone();
+        button = button
+            .tooltip(tooltip)
+            .on_placed(move |placed| Message::Card(CardPlace::Button(placed_spot.clone(), placed)));
         if self.open.as_ref() == Some(spot)
             && let Some(popup) = applet.popup()
         {
-            let popup = crate::motion::apply_card_pose(
-                popup,
-                style.motion_style,
-                crate::motion::SurfaceAnchor::Top,
-                Spring::SWIFT,
-            );
-            button = button
-                .popover(Side::Bottom, popup)
-                .popover_offset(0.0, self.menu_gap(spot))
-                .on_popover_dismissed(Message::MenuClosed);
+            if applet.open_popup() == Some(program::Popup::Card) {
+                let framed = self.framed_card(style, spot, popup, close_on_escape);
+                button = button
+                    .popover(Side::Bottom, framed)
+                    .popover_offset(0.0, self.menu_gap(spot))
+                    .on_popover_placed(|placed| Message::Card(CardPlace::Surface(placed)))
+                    .on_popover_dismissed(Message::MenuClosed);
+            } else {
+                let popup = crate::motion::apply_card_pose(
+                    popup,
+                    style.motion_style,
+                    crate::motion::SurfaceAnchor::Top,
+                    Spring::SWIFT,
+                );
+                button = button
+                    .popover(Side::Bottom, popup)
+                    .popover_offset(0.0, self.menu_gap(spot))
+                    .on_popover_dismissed(Message::MenuClosed);
+            }
         }
         Some(button)
     }

@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use meridian_loop::bus::Objects;
 use meridian_services::bluez::{self, Device, SERVICE};
 use meridian_toolkit::{
-    Align, Sender, View, WidgetAccess, WidgetInput, WidgetLayout, style::Style, switch,
+    Align, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, style::Style, switch,
 };
 use zbus::Connection;
 
@@ -276,6 +276,7 @@ impl Bars {
                     compact,
                     heard(BluetoothEvent::Device(device.path.clone())),
                 )
+                .key(("bt", device.path.clone()))
             })
             .collect();
         page(
@@ -309,7 +310,7 @@ impl Bars {
                 ICON_SIDES,
             )
             .tooltip(tr!("bluetooth"));
-        Some(self.opening(style, spot, button, || {
+        Some(self.opening_card(style, spot, button, || {
             self.status_card(
                 &spot.output,
                 STATUS_CARD_WIDTH,

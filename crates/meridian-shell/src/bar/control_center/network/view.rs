@@ -3,7 +3,7 @@ use meridian_modem::{State, Technology};
 use meridian_services::nm::{AccessPoint, Link, SIGNAL_ICONS, UNAVAILABLE};
 use meridian_tailscale::Tailnet;
 use meridian_toolkit::{
-    Align, Font, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetMotion, label, row,
+    Align, Font, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetMotion, label, row,
     style::Style, switch, symbol,
 };
 
@@ -134,7 +134,7 @@ impl Bars {
                 .on_press(mobile::heard(mobile::MobileEvent::Switch))
                 .align(Align::End, Align::Center)
         });
-        list.push(section_heading(&tr!("mobile-data"), toggle, compact));
+        list.push(section_heading(&tr!("mobile-data"), toggle, compact).key(("section", "mobile")));
         list.extend(self.mobile_choices(style, false, compact));
     }
 
@@ -165,7 +165,7 @@ impl Bars {
                 sides,
             )
             .tooltip(tr!("network"));
-        Some(self.opening(style, spot, button, || {
+        Some(self.opening_card(style, spot, button, || {
             let content = match standalone_network_popover(has_non_mobile, has_mobile) {
                 NetworkPopover::MobileOnly => self.mobile_page(style, None),
                 NetworkPopover::Network => self.network_page(style, None),
@@ -262,11 +262,14 @@ fn link_choices(snapshot: &Snapshot, style: &Style, compact: bool, list: &mut Ve
         .iter()
         .filter(|link| !compact || !link.wired() || link.state > UNAVAILABLE)
         .partition(|link| link.wired());
-    for (title, links) in [(tr!("wired"), wired), (tr!("mobile"), mobile_links)] {
+    for (section, title, links) in [
+        ("wired", tr!("wired"), wired),
+        ("mobile-links", tr!("mobile"), mobile_links),
+    ] {
         if links.is_empty() {
             continue;
         }
-        list.push(section_heading(&title, None, compact));
+        list.push(section_heading(&title, None, compact).key(("section", section)));
         list.extend(links.into_iter().map(|link| {
             let text = if link.on() {
                 link.status()
@@ -281,6 +284,7 @@ fn link_choices(snapshot: &Snapshot, style: &Style, compact: bool, list: &mut Ve
                 compact,
                 heard(NetworkEvent::Link(link.path.clone())),
             )
+            .key(("link", link.path.clone()))
         }));
     }
 }
@@ -301,7 +305,7 @@ fn wifi_choices(
             .on_press(heard(NetworkEvent::WifiSwitch))
             .align(Align::End, Align::Center)
     });
-    list.push(section_heading(&tr!("wi-fi"), toggle, compact));
+    list.push(section_heading(&tr!("wi-fi"), toggle, compact).key(("section", "wi-fi")));
     if wifi_on {
         list.extend(snapshot.points.iter().map(|point| {
             choice_sized(
@@ -312,13 +316,14 @@ fn wifi_choices(
                 compact,
                 heard(NetworkEvent::Join(point.path.clone())),
             )
+            .key(("wifi", point.ssid.clone()))
         }));
     }
 }
 
 fn vpn_choices(snapshot: &Snapshot, style: &Style, list: &mut Vec<View<Message>>) {
     if !snapshot.vpns.is_empty() || snapshot.tailnet.is_some() {
-        list.push(heading(&tr!("vpn"), None));
+        list.push(heading(&tr!("vpn"), None).key(("section", "vpn")));
     }
     list.extend(snapshot.vpns.iter().map(|vpn| {
         choice(
@@ -328,18 +333,22 @@ fn vpn_choices(snapshot: &Snapshot, style: &Style, list: &mut Vec<View<Message>>
             vpn.active.is_some(),
             heard(NetworkEvent::Vpn(vpn.path.clone())),
         )
+        .key(("vpn", vpn.path.clone()))
     }));
     let Some(tailnet) = &snapshot.tailnet else {
         return;
     };
     let running = tailnet.running();
-    list.push(choice(
-        style,
-        Some("network-mesh-symbolic"),
-        "Tailscale",
-        running,
-        heard(NetworkEvent::Tailscale),
-    ));
+    list.push(
+        choice(
+            style,
+            Some("network-mesh-symbolic"),
+            "Tailscale",
+            running,
+            heard(NetworkEvent::Tailscale),
+        )
+        .key("tailscale"),
+    );
     if !running {
         return;
     }
@@ -351,7 +360,7 @@ fn vpn_choices(snapshot: &Snapshot, style: &Style, list: &mut Vec<View<Message>>
     if offered.is_empty() {
         return;
     }
-    list.push(heading(&tr!("exit-node"), None));
+    list.push(heading(&tr!("exit-node"), None).key(("section", "exit-node")));
     let choices = std::iter::once((None, tr!("none"))).chain(
         offered
             .iter()
@@ -359,6 +368,7 @@ fn vpn_choices(snapshot: &Snapshot, style: &Style, list: &mut Vec<View<Message>>
     );
     list.extend(choices.map(|(id, name)| {
         let chosen = tailnet.exit_node == id;
+        let key = ("exit-node", id.clone());
         choice(
             style,
             None,
@@ -366,6 +376,7 @@ fn vpn_choices(snapshot: &Snapshot, style: &Style, list: &mut Vec<View<Message>>
             chosen,
             heard(NetworkEvent::ExitNode(id)),
         )
+        .key(key)
     }));
 }
 

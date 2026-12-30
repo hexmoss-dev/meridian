@@ -208,6 +208,10 @@ impl<M: Clone + 'static> Applet<M> {
         }
     }
 
+    pub fn open_popup(&self) -> Option<Popup> {
+        self.open
+    }
+
     /// `popup` opened; the program follows its card.
     pub fn opened(&mut self, popup: Popup) {
         self.open = Some(popup);
@@ -737,6 +741,7 @@ fn described_sections<M: Clone + 'static>(
 pub fn applet_card<M: 'static>(content: impl IntoView<M>) -> View<M> {
     overlay![content.into().margin(Insets::all(CARD_PADDING))]
         .radius(crate::bar::control_center::CARD_RADIUS)
+        .clip()
         .part(Tier::Card)
         .into()
 }

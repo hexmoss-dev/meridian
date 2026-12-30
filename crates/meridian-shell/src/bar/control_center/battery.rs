@@ -5,8 +5,8 @@
 use meridian_config::groups;
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, Font, Insets, View, Weight, WidgetAccess, WidgetLayout, WidgetLook, battery, column,
-    label, row, style::Style,
+    Align, Font, Insets, View, Weight, Widget, WidgetAccess, WidgetLayout, WidgetLook, battery,
+    column, label, row, style::Style,
 };
 
 use super::{
@@ -70,7 +70,7 @@ impl Bars {
                 sides,
             )
             .tooltip(tr!("battery"));
-        Some(self.opening(style, spot, button, || {
+        Some(self.opening_card(style, spot, button, || {
             self.battery_card(style, &spot.output)
         }))
     }
@@ -144,19 +144,22 @@ impl Bars {
         if modes.is_empty() {
             return;
         }
-        parts.push(section_heading(&tr!("power-mode"), None, true));
+        parts.push(section_heading(&tr!("power-mode"), None, true).key(("section", "power-mode")));
         let rows: Vec<View<Message>> = modes
             .into_iter()
             .filter_map(|mode| {
                 let (icon, name) = super::controls::profile_display(mode)?;
-                Some(choice_sized(
-                    style,
-                    Some(icon),
-                    &name,
-                    mode == active,
-                    true,
-                    Message::Center(Event::PowerMode(mode)),
-                ))
+                Some(
+                    choice_sized(
+                        style,
+                        Some(icon),
+                        &name,
+                        mode == active,
+                        true,
+                        Message::Center(Event::PowerMode(mode)),
+                    )
+                    .key(("power-mode", mode)),
+                )
             })
             .collect();
         parts.push(column(rows).spacing(COMPACT_CHOICES_SPACING).into());
