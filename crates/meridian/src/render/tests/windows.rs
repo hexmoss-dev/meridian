@@ -1401,6 +1401,300 @@ fn depth_peel_workspace_switch_keeps_outgoing_opaque_occludes_stack_and_clips_wi
     c2.join().expect("c2");
 }
 
+fn depth_peel_state(outputs: usize) -> (EventLoop<'static, State>, State) {
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let mut config = Config {
+        backend: BackendKind::Headless { outputs },
+        output_size: Some(Size::from((1280, 800))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    config.desktop.animations.enabled = true;
+    config.desktop.animations.speed = 1.0;
+    config.desktop.animations.style = crate::animation::MotionStyle::DepthPeel;
+    config.desktop.look.border = Some(WindowBorder {
+        width: 1,
+        colors: None,
+    });
+    let state = State::new(&config, &mut event_loop, false).expect("headless state");
+    (event_loop, state)
+}
+
+fn assert_surface_unclipped(
+    elements: &[OutputElement],
+    window: &crate::window::Window,
+    label: &str,
+) -> Rectangle<i32, Physical> {
+    let pos = surface_paint_pos(elements, window).unwrap_or_else(|| panic!("{label}: not painted"));
+    let el = &elements[pos];
+    assert_eq!(
+        el.area(),
+        Some(el.geometry),
+        "{label}: surface clipped (geometry={:?}, clip={:?})",
+        el.geometry,
+        el.clip
+    );
+    assert!(
+        (el.alpha - 1.0).abs() < 1e-4,
+        "{label}: expected opaque alpha=1.0, got {}",
+        el.alpha
+    );
+    el.geometry
+}
+
+fn assert_window_unclipped_for_holds(
+    state: &mut State,
+    output: &Output,
+    win_id: WindowId,
+    holds: &[(f64, f64)],
+    label: &str,
+) {
+    let area = output_area(output);
+    let name = output.name();
+    for &(hold_pos, apart) in holds {
+        state
+            .shell
+            .workspaces
+            .row_mut(&name)
+            .expect("row")
+            .hold(hold_pos, false);
+        let els = paint_elements(state, output, Instant::now());
+        let geom = assert_surface_unclipped(
+            &els,
+            state.shell.window(win_id).expect("win"),
+            &format!("{name} {label} hold={hold_pos}"),
+        );
+        let clip_left = (apart * f64::from(area.size.w)).round() as i32;
+        let clip_right = clip_left + area.size.w;
+        assert!(
+            geom.loc.x >= clip_left + 20 && geom.loc.x + geom.size.w <= clip_right - 20,
+            "{name} {label} hold={hold_pos}: {geom:?} lacks workspace-center margin inside [{clip_left}, {clip_right}]"
+        );
+    }
+}
+
+fn verify_maximized_unclipped_on_output(
+    state: &mut State,
+    event_loop: &mut EventLoop<'static, State>,
+    output: &Output,
+) -> thread::JoinHandle<()> {
+    let area = output_area(output);
+    state.shell.pointer = (f64::from(area.loc.x) + 100.0, 100.0).into();
+    let (win_id, client) = spawn_window(state, event_loop, (640, 400), "Max");
+    state.set_maximized(win_id, true);
+    turn_until(state, event_loop, |state| {
+        state
+            .shell
+            .window(win_id)
+            .is_some_and(|w| w.maximized() && w.drawn_as_asked())
+    });
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+    assert_eq!(state.shell.window(win_id).expect("win").frame(), area);
+
+    let name = output.name();
+    state.shell.workspaces.grow_to(&name, 2);
+    let ws1 = state.shell.workspaces.row(&name).expect("row").ids()[1];
+    assert_window_unclipped_for_holds(
+        state,
+        output,
+        win_id,
+        &[(0.5, -0.5), (0.8, -0.8)],
+        "forward",
+    );
+
+    // At 99% travel the scaled maximized window has already exited the output cleanly.
+    state
+        .shell
+        .workspaces
+        .row_mut(&name)
+        .expect("row")
+        .hold(0.99, false);
+    let near_end = paint_elements(state, output, Instant::now());
+    let screen = Rectangle::from_size(area.size.to_physical_precise_round(output.current_scale()));
+    let visible_w = surface_paint_pos(&near_end, state.shell.window(win_id).expect("win"))
+        .and_then(|pos| near_end[pos].area()?.intersection(screen))
+        .map_or(0, |rect| rect.size.w);
+    assert_eq!(visible_w, 0, "{name} maximized window still visible at 99%");
+
+    state.shell.window_mut(win_id).expect("win").workspace = ws1;
+    state.switch_workspace_to(ws1);
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+    assert_window_unclipped_for_holds(state, output, win_id, &[(0.5, 0.5), (0.2, 0.8)], "reverse");
+    client
+}
+
+#[test]
+fn depth_peel_outgoing_maximized_window_stays_unclipped_across_directions_and_monitors() {
+    use crate::settings::TileGaps;
+
+    let (mut event_loop, mut state) = depth_peel_state(2);
+    state.shell.desktop.behaviour.tile_gaps = TileGaps { inner: 0, outer: 0 };
+    let outputs = state.shell.outputs.clone();
+    assert_eq!(output_area(&outputs[0]).loc.x, 0);
+    assert_eq!(output_area(&outputs[1]).loc.x, 1280);
+
+    let clients: Vec<_> = outputs
+        .iter()
+        .map(|output| verify_maximized_unclipped_on_output(&mut state, &mut event_loop, output))
+        .collect();
+    drop((state, event_loop));
+    for client in clients {
+        client.join().expect("client");
+    }
+}
+
+#[test]
+fn depth_peel_side_by_side_tiled_windows_keep_zero_seam_gap_while_receding() {
+    use crate::settings::TileGaps;
+
+    let (mut event_loop, mut state) = depth_peel_state(1);
+    let output = state.shell.outputs[0].clone();
+    let name = output.name();
+    state.shell.desktop.behaviour.tile_gaps = TileGaps { inner: 0, outer: 0 };
+
+    let (left_id, left_client) = spawn_window(&mut state, &mut event_loop, (640, 800), "Left");
+    let (right_id, right_client) = spawn_window(&mut state, &mut event_loop, (640, 800), "Right");
+    state.tile(left_id, &output, Tile::LEFT);
+    state.tile(right_id, &output, Tile::RIGHT);
+    turn_until(&mut state, &mut event_loop, |state| {
+        [left_id, right_id].into_iter().all(|id| {
+            state
+                .shell
+                .window(id)
+                .is_some_and(|w| w.asked_content().is_some() && w.drawn_as_asked())
+        })
+    });
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+    state.shell.workspaces.grow_to(&name, 2);
+
+    for hold_pos in [0.5, 0.8] {
+        state
+            .shell
+            .workspaces
+            .row_mut(&name)
+            .expect("row")
+            .hold(hold_pos, false);
+        let els = paint_elements(&mut state, &output, Instant::now());
+        let left =
+            assert_surface_unclipped(&els, state.shell.window(left_id).expect("left"), "left");
+        let right =
+            assert_surface_unclipped(&els, state.shell.window(right_id).expect("right"), "right");
+        assert_eq!(
+            left.loc.x + left.size.w,
+            right.loc.x,
+            "seam gap at hold={hold_pos}"
+        );
+    }
+
+    drop((state, event_loop));
+    left_client.join().expect("left client");
+    right_client.join().expect("right client");
+}
+
+#[test]
+fn depth_peel_trailing_edge_floating_window_stays_unclipped() {
+    let (mut event_loop, mut state) = depth_peel_state(1);
+    let output = state.shell.outputs[0].clone();
+    let name = output.name();
+    let (win_id, client) = spawn_window(&mut state, &mut event_loop, (240, 300), "Edge");
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+
+    let width = state.shell.window(win_id).expect("win").frame().size.w;
+    state.shell.window_mut(win_id).expect("win").location = (1280 - width, 120).into();
+    state.shell.workspaces.grow_to(&name, 2);
+    let ws1 = state.shell.workspaces.row(&name).expect("row").ids()[1];
+    assert_window_unclipped_for_holds(
+        &mut state,
+        &output,
+        win_id,
+        &[(0.5, -0.5), (0.8, -0.8)],
+        "right-edge forward",
+    );
+
+    let win = state.shell.window_mut(win_id).expect("win");
+    win.workspace = ws1;
+    win.location = (0, 120).into();
+    state.switch_workspace_to(ws1);
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+    assert_window_unclipped_for_holds(
+        &mut state,
+        &output,
+        win_id,
+        &[(0.5, 0.5), (0.2, 0.8)],
+        "left-edge reverse",
+    );
+
+    drop((state, event_loop));
+    client.join().expect("client");
+}
+
+#[test]
+fn depth_peel_canceled_swipe_keeps_z_order_and_scale_continuous() {
+    use crate::animation::Spring;
+
+    let (mut event_loop, mut state) = depth_peel_state(1);
+    let output = state.shell.outputs[0].clone();
+    let name = output.name();
+    let (w1, c1) = spawn_window(&mut state, &mut event_loop, (480, 340), "WS0");
+    state.shell.workspaces.grow_to(&name, 2);
+    state.switch_workspace(1);
+    let (w2, c2) = spawn_window(&mut state, &mut event_loop, (480, 340), "WS1");
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+    state.switch_workspace(0);
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+
+    let sample = |state: &mut State, at: Instant| {
+        let els = paint_elements(state, &output, at);
+        let p1 = surface_paint_pos(&els, state.shell.window(w1).expect("w1")).expect("w1");
+        let p2 = surface_paint_pos(&els, state.shell.window(w2).expect("w2")).expect("w2");
+        (p1, p2, els[p1].geometry.size.w, els[p2].geometry.size.w)
+    };
+
+    let now = Instant::now();
+    state
+        .shell
+        .workspaces
+        .row_mut(&name)
+        .expect("row")
+        .hold(0.35, false);
+    let (p1_hold, p2_hold, w1_hold, w2_hold) = sample(&mut state, now);
+    assert!(p2_hold < p1_hold && w1_hold < w2_hold);
+
+    state
+        .shell
+        .workspaces
+        .row_mut(&name)
+        .expect("row")
+        .let_go(0, 0.0, Spring::SMOOTH, now);
+    let (p1_rel, p2_rel, w1_rel, w2_rel) = sample(&mut state, now);
+    assert!(
+        p2_rel < p1_rel,
+        "canceled swipe popped WS0 ({p1_rel}) over WS1 ({p2_rel})"
+    );
+    assert_eq!((w1_rel, w2_rel), (w1_hold, w2_hold));
+
+    let (p1_mid, p2_mid, w1_mid, w2_mid) = sample(&mut state, now + Duration::from_millis(40));
+    assert!(p2_mid < p1_mid && w1_mid >= w1_hold && w1_mid < w2_mid);
+
+    drop((state, event_loop));
+    c1.join().expect("c1");
+    c2.join().expect("c2");
+}
+
 #[test]
 fn magnetic_fan_workspace_switch_banks_consistently_and_speed_invariantly() {
     use crate::animation::MotionStyle;
@@ -1450,6 +1744,7 @@ fn magnetic_fan_workspace_switch_banks_consistently_and_speed_invariantly() {
                     travel,
                     MotionStyle::MagneticFan,
                     0.5,
+                    output_area(&output).to_f64(),
                 );
                 let deg = pose.rotation.to_degrees();
                 if is_out && deg.abs() > max_out {
@@ -1525,6 +1820,7 @@ fn stack_lift_workspace_switch_insets_and_lifts_without_clipping() {
                 travel,
                 MotionStyle::StackLift,
                 0.5,
+                output_area(&output).to_f64(),
             );
             assert_eq!(pose.rotation, 0.0, "StackLift must not rotate windows");
             assert!(
