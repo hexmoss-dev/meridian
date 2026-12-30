@@ -2,14 +2,17 @@ use std::{rc::Rc, time::Duration};
 
 use calloop::EventLoop;
 
+use wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
+
 use super::*;
 use crate::{
     cursor::{CursorIcon, CursorImage},
     geometry::Size,
     grabs::FingerGrab,
+    layers::usable_area,
     seat::events::InputTime,
     settings::{TileGaps, WindowBorder, WindowButton},
-    shell::tests::{TestClient, WindowSpec, headless_state},
+    shell::tests::{TestClient, WindowSpec, headless_state, headless_state_stacked},
     xwayland::{Shared as X11Shared, X11Window, wm::Geometry as X11Geometry},
 };
 
@@ -663,4 +666,299 @@ fn resize_target_and_touch_respect_scratchpad_glass_and_switcher() {
 
     client_b.finish(&mut event_loop, &mut state);
     client_a.finish(&mut event_loop, &mut state);
+}
+
+fn spawn_floating_with_top_bars(
+    outputs: usize,
+    app_id: &'static str,
+    modal: bool,
+    decorated: bool,
+) -> (
+    EventLoop<'static, State>,
+    State,
+    TestClient,
+    TestClient,
+    WindowId,
+) {
+    let (mut event_loop, mut state) = headless_state_stacked(outputs, (800, 600));
+    let bars = TestClient::spawn_top_bars(&mut event_loop, &mut state, (800, 32));
+    for (index, output) in state.shell.outputs.iter().enumerate() {
+        let expected_y = i32::try_from(index).expect("output index") * 600 + 32;
+        assert_eq!(usable_area(output).loc.y, expected_y);
+    }
+    let spec = WindowSpec {
+        app_id,
+        size: (300, 200),
+        min_size: None,
+        max_size: None,
+    };
+    let (client, id) = if modal {
+        TestClient::spawn_modal_window(&mut event_loop, &mut state, spec)
+    } else {
+        TestClient::spawn_window(&mut event_loop, &mut state, spec)
+    };
+    state.shell.window_mut(id).expect("window").decorated = decorated;
+    (event_loop, state, bars, client, id)
+}
+
+#[test]
+fn floating_pointer_top_edge_resizes_clamp_below_top_panel() {
+    let (mut event_loop, mut state, bars, client, id) =
+        spawn_floating_with_top_bars(1, "float.top", false, true);
+    let titlebar = state.shell.window(id).expect("window").titlebar_height();
+    let cases = [
+        (ResizeEdge::Top, (350.0, 100.0), (350.0, 10.0), 200, 300),
+        (ResizeEdge::TopLeft, (200.0, 100.0), (120.0, 10.0), 120, 380),
+        (
+            ResizeEdge::TopRight,
+            (500.0, 100.0),
+            (580.0, 10.0),
+            200,
+            380,
+        ),
+    ];
+    for (edge, start, to, expected_x, expected_w) in cases {
+        client.ack_and_commit(&mut event_loop, &mut state, (300, 200));
+        state.move_to(id, (200, 100).into());
+        state.start_resize(id, edge.into(), Serial::next(), start.into());
+        state.pointer_motion(None, to.into(), InputTime::now());
+        let asked_frame = state.shell.window(id).expect("window").asked_frame();
+        assert_eq!(asked_frame.loc, (expected_x, 32).into());
+        assert_eq!(asked_frame.size, (expected_w, 268 + titlebar).into());
+
+        state.unset_pointer_grab(InputTime::now());
+        let asked = state
+            .shell
+            .window(id)
+            .expect("window")
+            .asked_size()
+            .expect("asked");
+        client.ack_and_commit(&mut event_loop, &mut state, (asked.w, asked.h));
+        let window = state.shell.window(id).expect("window");
+        assert_eq!(window.location, (expected_x, 32).into());
+        assert_eq!(window.frame().size, (expected_w, 268 + titlebar).into());
+    }
+
+    client.finish(&mut event_loop, &mut state);
+    bars.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn floating_touch_top_edge_resize_clamps_below_top_panel() {
+    let (mut event_loop, mut state, bars, client, id) =
+        spawn_floating_with_top_bars(1, "float.touch", false, false);
+    state.move_to(id, (200, 100).into());
+
+    let grab = state
+        .resize_grab(id, ResizeEdge::Top.into(), (350.0, 100.0).into())
+        .expect("touch resize grab");
+    state.hold_window_by_finger(0, FingerGrab::Resize(grab));
+    state.touch_motion_of(0, (350.0, 5.0).into(), InputTime::now());
+    let asked_frame = state.shell.window(id).expect("window").asked_frame();
+    assert_eq!(asked_frame.loc.y, 32);
+    assert_eq!(asked_frame.size.h, 268);
+
+    state.touch_up_of(0, InputTime::now());
+    let asked = state
+        .shell
+        .window(id)
+        .expect("window")
+        .asked_size()
+        .expect("asked");
+    client.ack_and_commit(&mut event_loop, &mut state, (asked.w, asked.h));
+    assert_eq!(state.shell.window(id).expect("window").location.y, 32);
+
+    client.finish(&mut event_loop, &mut state);
+    bars.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn centered_modal_top_and_bottom_resizes_clamp_below_top_panel() {
+    let (mut event_loop, mut state, bars, client, id) =
+        spawn_floating_with_top_bars(1, "modal.resize", true, false);
+    assert!(state.shell.window(id).expect("window").modal());
+
+    for (edge, start, to) in [
+        (ResizeEdge::Top, (350.0, 100.0), (350.0, 10.0)),
+        (ResizeEdge::Bottom, (350.0, 300.0), (350.0, 400.0)),
+    ] {
+        client.ack_and_commit(&mut event_loop, &mut state, (300, 200));
+        state.move_to(id, (200, 100).into());
+        let grab = state
+            .resize_grab(id, edge.into(), start.into())
+            .expect("modal resize grab");
+        assert!(grab.edges.centred);
+        state.resize_held(&grab, to.into());
+        let asked_frame = state.shell.window(id).expect("window").asked_frame();
+        assert_eq!(asked_frame.loc.y, 32);
+        assert_eq!(asked_frame.size.h, 336);
+
+        state.end_resize(id, &[]);
+        let asked = state
+            .shell
+            .window(id)
+            .expect("window")
+            .asked_size()
+            .expect("asked");
+        client.ack_and_commit(&mut event_loop, &mut state, (asked.w, asked.h));
+        assert_eq!(state.shell.window(id).expect("window").location.y, 32);
+    }
+
+    // Shrinking a centered modal from its bottom moves the top edge downward freely.
+    client.ack_and_commit(&mut event_loop, &mut state, (300, 200));
+    state.move_to(id, (200, 100).into());
+    let shrink = state
+        .resize_grab(id, ResizeEdge::Bottom.into(), (350.0, 300.0).into())
+        .expect("modal shrink grab");
+    state.resize_held(&shrink, (350.0, 270.0).into());
+    assert_eq!(
+        state.shell.window(id).expect("window").asked_frame().loc.y,
+        130
+    );
+    state.end_resize(id, &[]);
+
+    client.finish(&mut event_loop, &mut state);
+    bars.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn floating_top_resize_clamps_taller_rounded_client_commit() {
+    for (app_id, modal, edge, start, to, expected_asked_h) in [
+        (
+            "float.round",
+            false,
+            ResizeEdge::Top,
+            (350.0, 60.0),
+            (350.0, 32.0),
+            228,
+        ),
+        (
+            "modal.round",
+            true,
+            ResizeEdge::Bottom,
+            (350.0, 260.0),
+            (350.0, 288.0),
+            256,
+        ),
+    ] {
+        let (mut event_loop, mut state, bars, client, id) =
+            spawn_floating_with_top_bars(1, app_id, modal, false);
+        state.move_to(id, (200, 60).into());
+
+        let grab = state
+            .resize_grab(id, edge.into(), start.into())
+            .expect("resize grab");
+        assert_eq!(grab.edges.centred, modal);
+        state.resize_held(&grab, to.into());
+        let asked = state
+            .shell
+            .window(id)
+            .expect("window")
+            .asked_size()
+            .expect("asked");
+        assert_eq!(asked.h, expected_asked_h);
+
+        // Client rounds height upward (e.g., terminal grid or min_size) past the panel.
+        client.ack_and_commit(&mut event_loop, &mut state, (asked.w, asked.h + 24));
+        assert_eq!(state.shell.window(id).expect("window").location.y, 32);
+
+        state.end_resize(id, &[]);
+        client.ack_and_commit(&mut event_loop, &mut state, (asked.w, asked.h + 24));
+        assert_eq!(state.shell.window(id).expect("window").location.y, 32);
+
+        client.finish(&mut event_loop, &mut state);
+        bars.finish(&mut event_loop, &mut state);
+    }
+}
+
+#[test]
+fn floating_top_resize_crosses_stacked_monitor_seam_and_clamps_outer_top() {
+    let (mut event_loop, mut state, bars, client, id) =
+        spawn_floating_with_top_bars(2, "float.stacked", false, false);
+    state.move_to(id, (200, 700).into());
+
+    let grab = state
+        .resize_grab(id, ResizeEdge::Top.into(), (350.0, 700.0).into())
+        .expect("stacked top resize grab");
+    state.resize_held(&grab, (350.0, 610.0).into());
+    assert_eq!(
+        state.shell.window(id).expect("window").asked_frame().loc.y,
+        610
+    );
+
+    state.resize_held(&grab, (350.0, 540.0).into());
+    assert_eq!(
+        state.shell.window(id).expect("window").asked_frame().loc.y,
+        540
+    );
+    client.ack_and_commit(&mut event_loop, &mut state, (300, 360));
+    assert_eq!(state.shell.window(id).expect("window").location.y, 540);
+
+    // Dragging past the upper monitor's top panel clamps at y = 32.
+    state.resize_held(&grab, (350.0, 10.0).into());
+    assert_eq!(
+        state.shell.window(id).expect("window").asked_frame().loc.y,
+        32
+    );
+    state.resize_held(&grab, (350.0, -40.0).into());
+    assert_eq!(
+        state.shell.window(id).expect("window").asked_frame().loc.y,
+        32
+    );
+
+    state.end_resize(id, &[]);
+    let asked = state
+        .shell
+        .window(id)
+        .expect("window")
+        .asked_size()
+        .expect("asked");
+    client.ack_and_commit(&mut event_loop, &mut state, (asked.w, asked.h));
+    assert_eq!(state.shell.window(id).expect("window").location.y, 32);
+
+    client.finish(&mut event_loop, &mut state);
+    bars.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn floating_horizontal_and_bottom_resize_remain_unrestricted() {
+    let (mut event_loop, mut state, bars, client, id) =
+        spawn_floating_with_top_bars(1, "float.unrestricted", false, false);
+
+    for (edge, start, to, expected_loc, expected_size) in [
+        (
+            ResizeEdge::Left,
+            (200.0, 200.0),
+            (-100.0, 200.0),
+            (-100, 100),
+            (600, 200),
+        ),
+        (
+            ResizeEdge::Right,
+            (500.0, 200.0),
+            (1050.0, 200.0),
+            (200, 100),
+            (850, 200),
+        ),
+        (
+            ResizeEdge::Bottom,
+            (350.0, 300.0),
+            (350.0, 850.0),
+            (200, 100),
+            (300, 750),
+        ),
+    ] {
+        state.move_to(id, (200, 100).into());
+        let grab = state
+            .resize_grab(id, edge.into(), start.into())
+            .expect("resize grab");
+        state.resize_held(&grab, to.into());
+        let asked_frame = state.shell.window(id).expect("window").asked_frame();
+        assert_eq!(asked_frame.loc, expected_loc.into());
+        assert_eq!(asked_frame.size, expected_size.into());
+        state.end_resize(id, &[]);
+    }
+
+    client.finish(&mut event_loop, &mut state);
+    bars.finish(&mut event_loop, &mut state);
 }
