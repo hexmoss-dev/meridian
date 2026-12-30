@@ -48,3 +48,18 @@ fn title_pill_rect_clamps_inside_output_usable_bounds() {
         "pill overlapped right dock: {clamped_right:?}"
     );
 }
+
+#[test]
+fn set_title_within_elides_long_title_to_narrow_width() {
+    let typesetter = Typesetter::default();
+    let font = Font::from_description("Sans 13");
+    let long = "Оригінальний профіль — Long Browser Window";
+    for max_width in [120.0, 200.0] {
+        let title = set_title_within(&typesetter, long, &font, WHITE_INK, max_width);
+        assert!(
+            title.text.size.w <= max_width + 0.5,
+            "width {:.2} exceeded max_text_width {max_width:.2}",
+            title.text.size.w
+        );
+    }
+}

@@ -15,7 +15,7 @@ use crate::{
     glass::{CardGlass, Glass},
     layers::usable_area,
     outputs::Output,
-    overview::{DARK_INK, Title, WHITE_INK, set_title},
+    overview::{DARK_INK, Title, WHITE_INK, set_title_within},
     render::CardIds,
     scene::Id,
     seat::keyboard::{Keysym, ModifiersState},
@@ -268,26 +268,38 @@ impl State {
         (panel, thumbnails)
     }
 
-    fn title_switcher(&mut self) {
+    /// Rebuilds the selected switcher window's title after a window title,
+    /// title font, or shell color scheme change without restarting the
+    /// highlight spring.
+    pub(crate) fn refresh_switcher_title(&mut self, changed: Option<WindowId>) {
+        let Some(switcher) = self.shell.switcher.as_ref() else {
+            return;
+        };
+        let selected = switcher.windows.get(switcher.selected).copied();
+        if changed.is_some() && selected != changed {
+            return;
+        }
+        let max_width = title_max_width(switcher.panel.size.w);
         let font = self.shell.desktop.look.title_font.clone();
         let ink = if self.shell.desktop.look.shell_is_dark() {
             WHITE_INK
         } else {
             DARK_INK
         };
-        let Some(switcher) = self.shell.switcher.as_ref() else {
-            return;
-        };
-        let title = switcher
-            .windows
-            .get(switcher.selected)
-            .and_then(|&id| self.shell.window(id))
+        let title = selected
+            .and_then(|id| self.shell.window(id))
             .map(Window::title)
             .filter(|title| !title.is_empty())
-            .map(|title| set_title(&self.shell.typesetter, &title, &font, ink));
-        let quick = self.shell.desktop.animations.travel(Spring::QUICK);
+            .map(|title| set_title_within(&self.shell.typesetter, &title, &font, ink, max_width));
         if let Some(switcher) = self.shell.switcher.as_mut() {
             switcher.title = title;
+        }
+    }
+
+    fn title_switcher(&mut self) {
+        self.refresh_switcher_title(None);
+        let quick = self.shell.desktop.animations.travel(Spring::QUICK);
+        if let Some(switcher) = self.shell.switcher.as_mut() {
             let now = Instant::now();
             switcher.highlight_index =
                 switcher
@@ -504,6 +516,10 @@ fn lay_out(
         })
         .collect();
     (panel, places)
+}
+
+pub(crate) fn title_max_width(panel_width: f64) -> f64 {
+    (panel_width - 2.0 * PADDING).max(1.0)
 }
 
 /// Where the title's text goes: across the middle of the panel, under the

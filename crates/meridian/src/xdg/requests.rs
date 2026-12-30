@@ -67,6 +67,7 @@ impl State {
             self.notify(WindowChange::Title, id);
         }
         self.refresh_overview_title(Some(id));
+        self.refresh_switcher_title(Some(id));
         self.sync_window_refresh_cap(id);
     }
 

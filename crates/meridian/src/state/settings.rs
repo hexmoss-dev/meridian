@@ -194,6 +194,12 @@ impl State {
             self.refresh_overview_title(None);
         }
         let look = &self.shell.desktop.look;
+        if previous.look.title_font != look.title_font
+            || previous.look.shell_is_dark() != look.shell_is_dark()
+        {
+            self.refresh_switcher_title(None);
+        }
+        let look = &self.shell.desktop.look;
         self.shell
             .cursor
             .set_theme(&look.cursor_theme, look.cursor_size);

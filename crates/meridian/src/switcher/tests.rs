@@ -199,3 +199,109 @@ fn switcher_highlight_index_carries_velocity_when_stepping() {
     );
     drop(client);
 }
+
+const LONG_UNICODE_TITLE: &str = "Оригінальний профіль — Long Browser Window";
+
+fn open_single_window_switcher(
+    output_size: (i32, i32),
+    title: &'static str,
+) -> (
+    calloop::EventLoop<'static, State>,
+    State,
+    crate::outputs::tests::MappedHarness,
+) {
+    use crate::outputs::tests::{MappedHarness, TestWindowSpec, headless_state_with};
+
+    let (mut event_loop, mut state) = headless_state_with(1, output_size, false);
+    let (client, _ids) = MappedHarness::spawn(
+        &mut state,
+        &mut event_loop,
+        vec![TestWindowSpec {
+            app_id: "org.example.Browser",
+            title,
+            ..TestWindowSpec::default()
+        }],
+    );
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    state.switch_windows(false, false, alt);
+    (event_loop, state, client)
+}
+
+fn assert_title_inside_panel(panel: Rectangle<f64, Logical>, text_size: Size<f64, Logical>) {
+    let inner_width = (panel.size.w - 2.0 * PADDING).max(1.0);
+    assert!(
+        text_size.w <= inner_width + 0.5,
+        "switcher title width {:.2} exceeds inner panel width {:.2} (panel {panel:?})",
+        text_size.w,
+        inner_width
+    );
+    let at = title_at(panel, text_size);
+    assert!(
+        at.x >= panel.loc.x + PADDING - 1.0,
+        "switcher title left edge {:.2} overflows panel inner left {:.2}",
+        at.x,
+        panel.loc.x + PADDING
+    );
+    assert!(
+        at.x + text_size.w <= panel.loc.x + panel.size.w - PADDING + 1.0,
+        "switcher title right edge {:.2} overflows panel inner right {:.2}",
+        at.x + text_size.w,
+        panel.loc.x + panel.size.w - PADDING
+    );
+}
+
+#[test]
+fn single_window_long_title_stays_inside_panel_padding() {
+    let (_event_loop, state, client) = open_single_window_switcher((800, 600), LONG_UNICODE_TITLE);
+    let switcher = state.shell.switcher.as_ref().expect("switcher open");
+    assert_eq!(switcher.panel.size.w, SLOT_WIDTH + 2.0 * PADDING);
+    let title = switcher.title.as_ref().expect("switcher title set");
+    assert_title_inside_panel(switcher.panel, title.text.size);
+    drop(client);
+}
+
+#[test]
+fn narrow_output_long_title_stays_inside_panel_padding() {
+    let (_event_loop, state, client) = open_single_window_switcher((320, 480), LONG_UNICODE_TITLE);
+    let switcher = state.shell.switcher.as_ref().expect("switcher open");
+    assert!(
+        switcher.panel.size.w < SLOT_WIDTH + 2.0 * PADDING,
+        "narrow output should shrink panel below single-slot width, got {:?}",
+        switcher.panel
+    );
+    let title = switcher.title.as_ref().expect("switcher title set");
+    assert_title_inside_panel(switcher.panel, title.text.size);
+    drop(client);
+}
+
+#[test]
+fn apply_desktop_refreshes_open_switcher_title_for_look_and_scheme() {
+    let (_event_loop, mut state, client) =
+        open_single_window_switcher((800, 600), LONG_UNICODE_TITLE);
+    let initial_ink = state
+        .shell
+        .switcher
+        .as_ref()
+        .and_then(|switcher| switcher.title.as_ref())
+        .expect("initial switcher title")
+        .ink;
+
+    let mut desktop = state.shell.desktop.clone();
+    let toggled_dark = !desktop.look.shell_is_dark();
+    desktop.look.dark = toggled_dark;
+    desktop.look.shell_dark = toggled_dark;
+    desktop.look.title_font = meridian_text::Font::from_description("Sans 20");
+    state.apply_desktop(desktop);
+
+    let switcher = state.shell.switcher.as_ref().expect("switcher still open");
+    let updated = switcher.title.as_ref().expect("updated switcher title");
+    assert_ne!(
+        updated.ink, initial_ink,
+        "switching shell color scheme must refresh open switcher title ink"
+    );
+    assert_title_inside_panel(switcher.panel, updated.text.size);
+    drop(client);
+}

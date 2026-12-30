@@ -18,7 +18,7 @@ use crate::{
     layers::map_of,
     lock::Locked,
     outputs::Output,
-    overview, performance,
+    performance,
     scene::{Draw, Element, Id, Rotation},
     sensors::rotation,
     shell::output_area,
@@ -230,15 +230,17 @@ impl Painter<'_> {
         let panel_rotating = rotation.abs() > 1e-4;
         let start = self.elements.len();
         if let Some(title) = &switcher.title {
-            let text = title.size.to_f64()
-                - Size::from((2.0 * overview::TITLE_PAD_X, 2.0 * overview::TITLE_PAD_Y));
-            let at = switcher::title_at(panel, text);
+            let box_rect = Rectangle::new(
+                switcher::title_at(switcher.panel, title.text.size),
+                title.text.size,
+            );
+            let placed = transform_rect(box_rect, pivot, scale, offset_y);
             let ink = if glass {
                 CardGlass::for_look(self.look).ink
             } else {
                 title.ink
             };
-            self.text(&title.text, at, (scale, scale), ink, alpha);
+            self.text(&title.text, placed.loc, (scale, scale), ink, alpha);
         }
         self.switcher_thumbnails(switcher, alpha, pivot, scale, offset_y, panel_rotating);
         self.switcher_highlight(switcher, pivot, scale, offset_y, alpha, glass);

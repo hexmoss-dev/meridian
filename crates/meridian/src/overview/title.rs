@@ -29,11 +29,23 @@ pub(crate) const WHITE_INK: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 pub(crate) const DARK_INK: [f32; 4] = [0.11, 0.11, 0.125, 1.0];
 
 pub(crate) fn set_title(typesetter: &Typesetter, title: &str, font: &Font, ink: [f32; 4]) -> Title {
-    let text = typesetter.set(
-        &one_line(title),
+    set_title_within(
+        typesetter,
+        title,
         font,
-        Some(TITLE_MAX_WIDTH - 2.0 * TITLE_PAD_X),
-    );
+        ink,
+        TITLE_MAX_WIDTH - 2.0 * TITLE_PAD_X,
+    )
+}
+
+pub(crate) fn set_title_within(
+    typesetter: &Typesetter,
+    title: &str,
+    font: &Font,
+    ink: [f32; 4],
+    max_text_width: f64,
+) -> Title {
+    let text = typesetter.set(&one_line(title), font, Some(max_text_width.max(1.0)));
     let width = (text.size.w + 2.0 * TITLE_PAD_X).ceil() as i32;
     let raw_height = (text.size.h + 2.0 * TITLE_PAD_Y).ceil() as i32;
     // Even pill height keeps integer half-radius equal to half the shorter side
