@@ -385,6 +385,10 @@ impl Keys {
             changed |=
                 !self.presses.is_empty() || self.offered.is_some() || self.previewed.is_some();
             self.let_go_of_presses();
+            if self.shown != Shown::Keys {
+                self.shown = Shown::Keys;
+                changed = true;
+            }
             changed |= self.restore_floating();
         }
         changed

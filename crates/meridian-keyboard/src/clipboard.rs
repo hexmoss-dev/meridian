@@ -3,13 +3,18 @@
 //! letters, a button forgetting them all and Backspace.
 
 use meridian_locale::tr;
-use std::{cell::RefCell, pin::pin, rc::Rc};
+use std::{
+    cell::RefCell,
+    pin::pin,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use futures_util::StreamExt;
 use meridian_loop::bus;
 use meridian_toolkit::{
-    Align, Axis, Insets, Sender, View, WidgetInput, WidgetLayout, WidgetLook, column, empty, grid,
-    label, overlay, scroll, surface::WidgetMaterial,
+    Align, Axis, Insets, Sender, View, Widget, WidgetInput, WidgetLayout, WidgetLook, column,
+    empty, label, overlay, row, scroll, surface::WidgetMaterial,
 };
 
 use crate::keys::{KEY_MARGIN, KEY_RADIUS, Message, font};
@@ -20,13 +25,23 @@ const NAME: &str = "org.hexmoss.meridian.Keyboard";
 const INTERFACE: &str = "org.hexmoss.meridian.ClipboardHistory";
 const SHOWN_CHARS: usize = 300;
 const SHOWN_LINES: usize = 2;
-const ENTRY_HEIGHT: f32 = 44.0;
+const ENTRY_HEIGHT: f32 = 40.0;
+const ENTRY_MAX_WIDTH: f32 = 720.0;
+const BAR_KEY_WIDTH: f32 = 76.0;
 const ENTRY_PADDING: Insets = Insets {
-    top: 8.0,
+    top: 6.0,
     right: 12.0,
-    bottom: 8.0,
+    bottom: 6.0,
     left: 12.0,
 };
+const CLEAR_PADDING: Insets = Insets {
+    top: 0.0,
+    right: 14.0,
+    bottom: 0.0,
+    left: 14.0,
+};
+
+static NAME_OWNED: AtomicBool = AtomicBool::new(false);
 
 pub struct ClipboardPage {
     /// What the history holds, as last read.
@@ -52,6 +67,7 @@ impl ClipboardPage {
             let Some(bus) = session_bus().await else {
                 return;
             };
+            ensure_name(&bus).await;
             if heard.borrow().is_none() {
                 match bus::signals(&bus, (Some(SHELL), PATH, INTERFACE), Some("Changed")).await {
                     Ok(changes) => {
@@ -72,7 +88,7 @@ impl ClipboardPage {
         });
     }
 
-    /// The page, `row` the height of a row of keys, `first` and `last` at
+    /// The page, `row_height` the height of a row of keys, `first` and `last` at
     /// the ends of its bottom row.
     pub fn view(
         &self,
@@ -80,76 +96,144 @@ impl ClipboardPage {
         first: View<Message>,
         last: View<Message>,
     ) -> View<Message> {
-        let place: View<Message> = if self.entries.is_empty() {
+        let has_entries = !self.entries.is_empty();
+        let place: View<Message> = if has_entries {
+            let entries = self
+                .entries
+                .iter()
+                .enumerate()
+                .map(|(index, text)| entry_view(index, text));
+            let rows = column(entries).clamp(ENTRY_MAX_WIDTH, ENTRY_MAX_WIDTH);
+            scroll(Axis::Down, rows).expand().into()
+        } else {
             label(tr!("nothing-copied-yet"))
                 .opacity(0.6)
                 .align(Align::Center, Align::Center)
                 .expand()
                 .into()
-        } else {
-            let entries = self.entries.iter().map(|text| {
-                let shown: String = text.trim().chars().take(SHOWN_CHARS).collect();
-                overlay![
-                    label(shown)
-                        .font(font(15.0))
-                        .max_lines(SHOWN_LINES)
-                        .ellipsize()
-                        .margin(ENTRY_PADDING)
-                        .align(Align::Fill, Align::Center)
-                ]
-                .min_size(0.0, ENTRY_HEIGHT)
-                .margin(Insets::all(KEY_MARGIN))
-                .radius(KEY_RADIUS)
-                .control(true)
-                .on_press(Message::Paste(text.clone()))
-            });
-            scroll(Axis::Down, column(entries)).expand().into()
         };
-        let clear = overlay![
-            label(tr!("clear-all"))
-                .font(font(15.0))
-                .align(Align::Center, Align::Center)
-        ]
-        .margin(Insets::all(KEY_MARGIN))
-        .radius(KEY_RADIUS)
-        .control(true)
-        .on_press(Message::ClearClipboard);
-        // Its ends as wide as the keys they are, of the 40 the letters are
-        // laid out in.
-        let bar = grid([
-            first.cell(0, 0, 6, 1),
-            clear.cell(6, 0, 9, 1).into(),
-            empty().cell(15, 0, 19, 1),
-            last.cell(34, 0, 6, 1),
-        ])
-        .grid_homogeneous(true, true)
-        .min_size(0.0, row_height);
+        let bar = bottom_bar(row_height, first, last, has_entries);
         column![place, bar].into()
     }
 }
 
+fn entry_view(index: usize, text: &str) -> View<Message> {
+    overlay![
+        label(preview_text(text))
+            .font(font(14.0))
+            .max_lines(SHOWN_LINES)
+            .ellipsize()
+            .margin(ENTRY_PADDING)
+            .align(Align::Start, Align::Center)
+    ]
+    .min_size(0.0, ENTRY_HEIGHT)
+    .margin(Insets::all(KEY_MARGIN))
+    .radius(KEY_RADIUS)
+    .control(true)
+    .on_press(Message::Paste(text.to_owned()))
+    .key(index)
+    .into()
+}
+
+fn bottom_bar(
+    row_height: f32,
+    first: View<Message>,
+    last: View<Message>,
+    has_entries: bool,
+) -> View<Message> {
+    let first = first.min_size(BAR_KEY_WIDTH, 0.0);
+    let clear = overlay![
+        label(tr!("clear-all"))
+            .font(font(13.5))
+            .ellipsize()
+            .margin(CLEAR_PADDING)
+            .align(Align::Center, Align::Center)
+    ]
+    .min_size(BAR_KEY_WIDTH, 0.0)
+    .margin(Insets::all(KEY_MARGIN))
+    .radius(KEY_RADIUS)
+    .control(true)
+    .enabled(has_entries)
+    .on_press(Message::ClearClipboard);
+    let last = last.min_size(BAR_KEY_WIDTH, 0.0);
+    row![first, clear, empty().expand_width(), last]
+        .min_size(0.0, row_height)
+        .into()
+}
+
+fn preview_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0_usize;
+    for raw_line in text.lines() {
+        let mut words = raw_line.split_whitespace();
+        let Some(first) = words.next() else {
+            continue;
+        };
+        if !out.is_empty() && !push_bounded(&mut out, &mut count, "\n") {
+            return finish_truncated(out);
+        }
+        if !push_bounded(&mut out, &mut count, first) {
+            return finish_truncated(out);
+        }
+        for word in words {
+            if !push_bounded(&mut out, &mut count, " ") || !push_bounded(&mut out, &mut count, word)
+            {
+                return finish_truncated(out);
+            }
+        }
+    }
+    out
+}
+
+fn push_bounded(out: &mut String, count: &mut usize, piece: &str) -> bool {
+    for ch in piece.chars() {
+        if *count >= SHOWN_CHARS {
+            return false;
+        }
+        out.push(ch);
+        *count += 1;
+    }
+    true
+}
+
+fn finish_truncated(mut out: String) -> String {
+    while out.ends_with([' ', '\n']) {
+        out.pop();
+    }
+    out.push('…');
+    out
+}
+
 /// Takes the keyboard's name on the session bus: the shell tells what was
 /// copied to its owner alone.
-#[expect(
-    clippy::default_trait_access,
-    reason = "no flags, of a type from a crate this one does not name"
-)]
 pub fn own_name() {
     meridian_loop::spawn(async {
         let Some(bus) = session_bus().await else {
             return;
         };
-        // Owned as long as the keyboard runs, and waited for while another
-        // holds it.
-        match bus.request_name_with_flags(NAME, Default::default()).await {
-            Ok(
-                zbus::fdo::RequestNameReply::PrimaryOwner
-                | zbus::fdo::RequestNameReply::AlreadyOwner,
-            ) => {}
-            Ok(_) => tracing::warn!("{NAME} is another's: the clipboard history is not shown"),
-            Err(error) => tracing::warn!("{NAME} was not taken: {error}"),
-        }
+        ensure_name(&bus).await;
     });
+}
+
+#[expect(
+    clippy::default_trait_access,
+    reason = "no flags, of a type from a crate this one does not name"
+)]
+async fn ensure_name(bus: &zbus::Connection) {
+    if NAME_OWNED.load(Ordering::Acquire) {
+        return;
+    }
+    // Owned as long as the keyboard runs, and waited for while another
+    // holds it.
+    match bus.request_name_with_flags(NAME, Default::default()).await {
+        Ok(
+            zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner,
+        ) => {
+            NAME_OWNED.store(true, Ordering::Release);
+        }
+        Ok(_) => tracing::warn!("{NAME} is another's: the clipboard history is not shown"),
+        Err(error) => tracing::warn!("{NAME} was not taken: {error}"),
+    }
 }
 
 async fn session_bus() -> Option<zbus::Connection> {
@@ -189,8 +273,12 @@ pub fn clear_history() {
         let Some(bus) = session_bus().await else {
             return;
         };
+        ensure_name(&bus).await;
         if let Err(error) = call::<()>(&bus, "Clear").await {
             tracing::warn!("the clipboard history was not cleared: {error}");
         }
     });
 }
+
+#[cfg(test)]
+mod tests;

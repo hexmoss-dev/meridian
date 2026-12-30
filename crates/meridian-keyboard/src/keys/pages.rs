@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use meridian_toolkit::{Spring, View, Widget, stack, style::Style};
+use meridian_toolkit::{Haptic, Spring, View, Widget, stack, style::Style};
 
 use super::{Keys, Message, Shown, look};
 use crate::{
@@ -49,12 +49,7 @@ impl Keys {
                 self.refresh_clipboard();
                 Ok(false)
             }
-            Message::ClearClipboard => {
-                if self.clipboard_enabled() {
-                    crate::clipboard::clear_history();
-                }
-                Ok(false)
-            }
+            Message::ClearClipboard => Ok(self.clear_clipboard()),
             other => Err(other),
         }
     }
@@ -123,10 +118,24 @@ impl Keys {
         if !self.clipboard_enabled() {
             return false;
         }
+        self.feedback(Haptic::Key, meridian_services::audio::KEY_PRESS);
         let before_shift = self.shift;
         let had_strip = self.strip.is_some();
         self.type_text(text);
         self.shift != before_shift || had_strip != self.strip.is_some()
+    }
+
+    fn clear_clipboard(&mut self) -> bool {
+        if !self.clipboard_enabled() {
+            return false;
+        }
+        crate::clipboard::clear_history();
+        let cleared = self.clipboard.as_mut().is_some_and(|page| {
+            let had = !page.entries.is_empty();
+            page.entries.clear();
+            had
+        });
+        cleared && self.shown == Shown::Clipboard
     }
 
     fn set_clipboard_entries(&mut self, entries: Vec<String>) -> bool {

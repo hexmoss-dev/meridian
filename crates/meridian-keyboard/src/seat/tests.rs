@@ -96,6 +96,23 @@ fn mid_character_surrounding_cursor_clamps_to_char_boundary() {
     assert_eq!(surrounding_prefix("hello", 99), "hello");
 }
 
+#[test]
+fn commit_chunks_preserves_utf8_boundaries_and_reconstructs_large_text() {
+    assert_eq!(commit_chunks(""), vec![""]);
+    assert_eq!(commit_chunks("short"), vec!["short"]);
+
+    let large = "привіт 🌍 ".repeat(400);
+    assert!(large.len() > MAX_COMMIT_BYTES * 2);
+    let chunks = commit_chunks(&large);
+    assert!(chunks.len() >= 3);
+    assert!(
+        chunks
+            .iter()
+            .all(|chunk| !chunk.is_empty() && chunk.len() <= MAX_COMMIT_BYTES)
+    );
+    assert_eq!(chunks.concat(), large);
+}
+
 struct TempDir(std::path::PathBuf);
 
 impl Drop for TempDir {

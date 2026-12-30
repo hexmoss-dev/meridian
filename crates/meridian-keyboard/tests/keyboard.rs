@@ -1269,7 +1269,7 @@ fn the_clipboard_page_types_what_the_shell_s_history_holds() {
     std::thread::sleep(Duration::from_millis(300));
     keyboard.session.compositor().settle();
     // The newest first, along the top of the page.
-    let (x, y, width, _) = keyboard.keys(Mode::Docked);
+    let (x, y, width, height) = keyboard.keys(Mode::Docked);
     keyboard.tap_at((x + width / 2, y + 24));
     editor.wait_typed("copied last");
     // Read again when the history says it changed.
@@ -1284,8 +1284,102 @@ fn the_clipboard_page_types_what_the_shell_s_history_holds() {
     keyboard.session.compositor().settle();
     keyboard.tap_at((x + width / 2, y + 24));
     editor.wait_typed("copied last and now");
-    keyboard.tap((3, 10.5));
+    keyboard.tap_at((x + 120, y + height - height / 8));
     wait_until("the history cleared", || shell.calls_to("Clear").len() == 1);
+}
+
+#[test]
+fn clipboard_with_long_entries_preserves_size_and_resets_on_hide() {
+    let keyboard = Keyboard::start_with(Session::builder().config::<groups::Privacy>(|privacy| {
+        privacy.clipboard_history = true;
+    }));
+    let long_entry: &'static str = "https://example.invalid/very/long/path/that/exceeds/floating/and/centred/keyboard/widths/by/a/wide/margin/abcdefghijklmnopqrstuvwxyz/0123456789/abcdefghijklmnopqrstuvwxyz/0123456789";
+    let multiline_entry: &'static str =
+        "Line one — привіт\n\n\nLine two\nLine three\nLine four\nLine five\nLine six";
+    let held = std::sync::Arc::new(std::sync::Mutex::new(vec![
+        long_entry,
+        multiline_entry,
+        "Short entry",
+    ]));
+    let _shell = mock_clipboard_history(&keyboard.session, std::sync::Arc::clone(&held));
+    let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
+    keyboard.bring_up();
+
+    let floating_keys = keyboard.surface().expect("floating keys surface");
+    keyboard.tap_at(keyboard.tool(CLIPBOARD));
+    std::thread::sleep(Duration::from_millis(300));
+    keyboard.session.compositor().settle();
+    let floating_clipboard = keyboard.surface().expect("floating clipboard surface");
+    assert_eq!(
+        (floating_clipboard.width, floating_clipboard.height),
+        (floating_keys.width, floating_keys.height),
+        "floating keyboard resized when opening clipboard with long entries"
+    );
+
+    // Tapping the first entry still pastes the full long string cleanly.
+    let (x, y, width, _) = keyboard.keys(Mode::Floating);
+    keyboard.tap_at((x + width / 2, y + 24));
+    editor.wait_typed(long_entry);
+
+    // Hiding and reopening the keyboard resets from Clipboard back to Keys.
+    assert!(
+        !keyboard
+            .session
+            .compositor()
+            .on_screen_keyboard(Some(Switch::Off)),
+        "keyboard did not hide"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    keyboard.bring_up();
+    let after_reopen = keyboard.surface().expect("reopened floating surface");
+    assert_eq!(
+        (after_reopen.width, after_reopen.height),
+        (floating_keys.width, floating_keys.height)
+    );
+    keyboard.tap_in(Mode::Floating, Q);
+    editor.wait_typed(&format!("{long_entry}q"));
+
+    // Centred mode keeps its exact surface height and stays centred on Clipboard.
+    keyboard.choose(Mode::Centred);
+    keyboard.centred.set(Some(CENTRED));
+    std::thread::sleep(Duration::from_millis(300));
+    keyboard.session.compositor().settle();
+    let centred_keys = keyboard.surface().expect("centred keys surface");
+    keyboard.tap_at(keyboard.tool(CLIPBOARD));
+    std::thread::sleep(Duration::from_millis(300));
+    keyboard.session.compositor().settle();
+    let centred_clipboard = keyboard.surface().expect("centred clipboard surface");
+    assert_eq!(
+        (centred_clipboard.width, centred_clipboard.height),
+        (centred_keys.width, centred_keys.height),
+        "centred keyboard resized when opening clipboard with long entries"
+    );
+    // In Centred mode the first entry must still lie within the centred 720 px block.
+    let (cx, cy, cwidth, _) = keyboard.keys(Mode::Centred);
+    keyboard.tap_at((cx + cwidth / 2, cy + 24));
+    editor.wait_typed(&format!("{long_entry}q{long_entry}"));
+
+    // OneHanded, Docked, and Split modes also preserve exact surface dimensions on Clipboard.
+    keyboard.tap_at(keyboard.tool(CLIPBOARD));
+    std::thread::sleep(Duration::from_millis(200));
+    keyboard.centred.set(None);
+    for mode in [Mode::OneHanded, Mode::Docked, Mode::Split] {
+        keyboard.choose(mode);
+        std::thread::sleep(Duration::from_millis(300));
+        keyboard.session.compositor().settle();
+        let keys_surface = keyboard.surface().expect("keys surface");
+        keyboard.tap_at(keyboard.tool(CLIPBOARD));
+        std::thread::sleep(Duration::from_millis(300));
+        keyboard.session.compositor().settle();
+        let clip_surface = keyboard.surface().expect("clipboard surface");
+        assert_eq!(
+            (clip_surface.width, clip_surface.height),
+            (keys_surface.width, keys_surface.height),
+            "{mode:?} keyboard resized when opening clipboard with long entries"
+        );
+        keyboard.tap_at(keyboard.tool(CLIPBOARD));
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 #[test]
