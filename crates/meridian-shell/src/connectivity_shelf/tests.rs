@@ -21,8 +21,8 @@ use super::{
         parse_paired_devices, parse_transfers, summarize, transfer_meta_line,
     },
     state::{
-        AUTO_HIDE_GRACE, ShelfConfig, ShelfStateMachine, ShelfSuppression, ShelfTimer,
-        in_top_center_drag, in_top_center_edge,
+        AUTO_HIDE_GRACE, INCOMING_AUTO_HIDE_GRACE, ShelfConfig, ShelfStateMachine,
+        ShelfSuppression, ShelfTimer, in_top_center_drag, in_top_center_edge,
     },
     tiles::{TileViewState, build_transfer_tile},
     transfers_bridge::{
@@ -188,7 +188,7 @@ fn hover_dwell_drag_and_incoming_auto_hide_without_plate_hold() {
     assert!(
         incoming
             .timers
-            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
     );
     machine.hide_grace_elapsed();
     assert!(!machine.is_open());
@@ -198,6 +198,14 @@ fn hover_dwell_drag_and_incoming_auto_hide_without_plate_hold() {
     assert!(ask_incoming.timers.contains(&ShelfTimer::CancelHideGrace));
     machine.hide_grace_elapsed();
     assert!(machine.is_open());
+    let ask_done = machine.set_has_pending_ask(false);
+    assert!(
+        ask_done
+            .timers
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
+    );
+    machine.hide_grace_elapsed();
+    assert!(!machine.is_open());
 }
 
 #[test]
@@ -365,7 +373,7 @@ fn incoming_activity_auto_shows_or_queues_under_fullscreen_dnd_and_lock() {
 #[test]
 fn auto_hide_grace_holds_while_hovered_dragging_menu_open_or_awaiting_ask() {
     let mut machine = ShelfStateMachine::new(enabled_config());
-    machine.open();
+    machine.sensor_drag_enter();
     assert!(machine.is_open());
 
     machine.set_plate_hovered(true);
@@ -402,6 +410,171 @@ fn auto_hide_grace_holds_while_hovered_dragging_menu_open_or_awaiting_ask() {
     let closed = machine.hide_grace_elapsed();
     assert!(closed.changed);
     assert!(!machine.is_open());
+}
+
+fn assert_no_hide_grace(timers: &[ShelfTimer], context: &str) {
+    assert!(
+        !timers
+            .iter()
+            .any(|timer| matches!(timer, ShelfTimer::HideGrace(_))),
+        "unexpected HideGrace timer during {context}: {timers:?}"
+    );
+}
+
+fn assert_manual_shelf_never_auto_hides(machine: &mut ShelfStateMachine) {
+    assert!(machine.is_open());
+
+    let tick = machine.set_has_pending_ask(false);
+    assert_no_hide_grace(&tick.timers, "set_has_pending_ask(false)");
+
+    machine.set_has_pending_ask(true);
+    let ask_cleared = machine.set_has_pending_ask(false);
+    assert_no_hide_grace(&ask_cleared.timers, "set_has_pending_ask(true -> false)");
+
+    machine.set_context_menu_open(true);
+    let menu_closed = machine.set_context_menu_open(false);
+    assert_no_hide_grace(&menu_closed.timers, "set_context_menu_open(true -> false)");
+
+    machine.set_plate_hovered(true);
+    let hover_left = machine.set_plate_hovered(false);
+    assert_no_hide_grace(&hover_left.timers, "set_plate_hovered(true -> false)");
+
+    machine.set_dragging_out(true);
+    let drag_done = machine.set_dragging_out(false);
+    assert_no_hide_grace(&drag_done.timers, "set_dragging_out(true -> false)");
+
+    machine.set_plate_drag_over(true);
+    let drop_left = machine.set_plate_drag_over(false);
+    assert_no_hide_grace(&drop_left.timers, "set_plate_drag_over(true -> false)");
+
+    let sensor_left = machine.sensor_drag_leave();
+    assert_no_hide_grace(&sensor_left.timers, "sensor_drag_leave()");
+
+    let incoming = machine.incoming_activity();
+    assert_no_hide_grace(&incoming.timers, "incoming_activity() while manually open");
+
+    machine.set_plate_hovered(true);
+    let post_incoming_leave = machine.set_plate_hovered(false);
+    assert_no_hide_grace(
+        &post_incoming_leave.timers,
+        "set_plate_hovered(false) after incoming_activity()",
+    );
+
+    let spurious = machine.hide_grace_elapsed();
+    assert!(!spurious.changed);
+    assert!(machine.is_open());
+}
+
+#[test]
+fn manual_open_and_toggle_do_not_auto_hide_on_hold_changes_or_incoming() {
+    let mut toggled = ShelfStateMachine::new(enabled_config());
+    let opened = toggled.toggle();
+    assert!(opened.opened);
+    assert_no_hide_grace(&opened.timers, "toggle() open");
+    assert_manual_shelf_never_auto_hides(&mut toggled);
+    let closed = toggled.toggle();
+    assert!(closed.changed && !toggled.is_open());
+
+    let mut opened_explicit = ShelfStateMachine::new(enabled_config());
+    let opened = opened_explicit.open();
+    assert!(opened.opened);
+    assert_no_hide_grace(&opened.timers, "open()");
+    assert_manual_shelf_never_auto_hides(&mut opened_explicit);
+    let closed = opened_explicit.close();
+    assert!(closed.changed && !opened_explicit.is_open());
+}
+
+#[test]
+fn incoming_activity_uses_longer_hide_grace_and_open_pins_shelf() {
+    assert_eq!(INCOMING_AUTO_HIDE_GRACE, Duration::from_secs(5));
+    assert!(INCOMING_AUTO_HIDE_GRACE > AUTO_HIDE_GRACE);
+
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    let incoming = machine.incoming_activity();
+    assert!(incoming.opened && machine.is_open());
+    assert!(
+        incoming
+            .timers
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
+    );
+
+    // Unrelated state sync ticks where pending ask stays false do not reset the timer.
+    let noop_tick = machine.set_has_pending_ask(false);
+    assert_eq!(noop_tick.timers, Vec::new());
+
+    // Releasing holds while auto-shown by incoming activity keeps the 5 s grace.
+    let menu_open = machine.set_context_menu_open(true);
+    assert!(menu_open.timers.contains(&ShelfTimer::CancelHideGrace));
+    let menu_closed = machine.set_context_menu_open(false);
+    assert!(
+        menu_closed
+            .timers
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
+    );
+
+    let dragging = machine.set_dragging_out(true);
+    assert!(dragging.timers.contains(&ShelfTimer::CancelHideGrace));
+    let drag_end = machine.set_dragging_out(false);
+    assert!(
+        drag_end
+            .timers
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
+    );
+
+    // Explicit open() while auto-shown pins the shelf and cancels hide grace.
+    let pinned = machine.open();
+    assert!(pinned.timers.contains(&ShelfTimer::CancelHideGrace));
+    assert_no_hide_grace(&pinned.timers, "open() pinning auto-shown shelf");
+    assert_manual_shelf_never_auto_hides(&mut machine);
+    machine.close();
+    assert!(!machine.is_open());
+}
+
+#[test]
+fn queued_and_mid_hover_incoming_activity_use_incoming_hide_grace() {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+
+    // Queued incoming activity revealed after suppression clears also gets the 5 s grace.
+    machine.set_suppression(ShelfSuppression {
+        dnd: true,
+        ..ShelfSuppression::default()
+    });
+    machine.incoming_activity();
+    assert!(!machine.is_open());
+    let drained = machine.set_suppression(ShelfSuppression::default());
+    assert!(drained.opened && machine.is_open());
+    assert!(
+        drained
+            .timers
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
+    );
+    machine.hide_grace_elapsed();
+    assert!(!machine.is_open());
+
+    // Incoming activity arriving during a pointer hover reveal extends the active grace,
+    // and closing resets the next hover reveal back to AUTO_HIDE_GRACE.
+    machine.sensor_hover(true);
+    let hover_open = machine.dwell_elapsed();
+    assert!(
+        hover_open
+            .timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+    let extended = machine.incoming_activity();
+    assert!(
+        extended
+            .timers
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
+    );
+    machine.close();
+
+    machine.sensor_hover(true);
+    let next_hover = machine.dwell_elapsed();
+    assert!(
+        next_hover
+            .timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
 }
 
 #[test]

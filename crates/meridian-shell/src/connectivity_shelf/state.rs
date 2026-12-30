@@ -5,8 +5,11 @@ use std::time::Duration;
 
 use meridian_config::groups;
 
-/// Delay before an unhovered, unheld shelf auto-hides after leave.
+/// Delay before an unhovered, unheld shelf auto-hides after pointer hover or drag reveal.
 pub(crate) const AUTO_HIDE_GRACE: Duration = Duration::from_millis(1450);
+/// Auto-hide grace for incoming-activity reveals so touch users without
+/// pointer hover have time to notice and tap the shelf before it closes.
+pub(crate) const INCOMING_AUTO_HIDE_GRACE: Duration = Duration::from_secs(5);
 /// Centered horizontal span on the top bar that triggers shelf reveal.
 pub(crate) const SENSOR_WIDTH: f32 = 240.0;
 /// Top-edge vertical band thickness for plain pointer hover dwell.
@@ -92,6 +95,7 @@ pub(crate) struct ShelfStateMachine {
     config: ShelfConfig,
     suppression: ShelfSuppression,
     open: bool,
+    auto_hide_grace: Option<Duration>,
     sensor_hovered: bool,
     plate_hovered: bool,
     drag_over_plate: bool,
@@ -171,7 +175,7 @@ impl ShelfStateMachine {
             && !self.suppression.blocks_auto_show()
         {
             self.queued_incoming = 0;
-            self.open_internal(&mut transition, true);
+            self.open_internal(&mut transition, Some(INCOMING_AUTO_HIDE_GRACE));
         }
         transition
     }
@@ -182,7 +186,7 @@ impl ShelfStateMachine {
         {
             return transition;
         }
-        self.open_internal(&mut transition, true);
+        self.open_internal(&mut transition, Some(AUTO_HIDE_GRACE));
         transition
     }
 
@@ -211,7 +215,7 @@ impl ShelfStateMachine {
         }
         self.sensor_hovered = true;
         if self.config.dwell_ms == 0 {
-            self.open_internal(&mut transition, true);
+            self.open_internal(&mut transition, Some(AUTO_HIDE_GRACE));
         } else {
             self.dwell_pending = true;
             transition
@@ -230,11 +234,12 @@ impl ShelfStateMachine {
         }
         self.dwell_pending = false;
         if self.sensor_hovered
+            && !self.open
             && self.config.enabled
             && self.config.hover_edge
             && !self.suppression.blocks_dwell()
         {
-            self.open_internal(&mut transition, true);
+            self.open_internal(&mut transition, Some(AUTO_HIDE_GRACE));
         }
         transition
     }
@@ -249,7 +254,7 @@ impl ShelfStateMachine {
             transition.changed = true;
             return transition;
         }
-        self.open_internal(&mut transition, true);
+        self.open_internal(&mut transition, Some(INCOMING_AUTO_HIDE_GRACE));
         transition
     }
 
@@ -261,7 +266,7 @@ impl ShelfStateMachine {
         if self.open {
             self.close_internal(&mut transition);
         } else {
-            self.open_internal(&mut transition, false);
+            self.open_internal(&mut transition, None);
         }
         transition
     }
@@ -271,7 +276,7 @@ impl ShelfStateMachine {
         if !self.config.enabled || self.suppression.locked || self.suppression.overview {
             return transition;
         }
-        self.open_internal(&mut transition, false);
+        self.open_internal(&mut transition, None);
         transition
     }
 
@@ -311,6 +316,9 @@ impl ShelfStateMachine {
 
     pub(crate) fn set_has_pending_ask(&mut self, pending: bool) -> ShelfTransition {
         let mut transition = ShelfTransition::default();
+        if self.has_pending_ask == pending {
+            return transition;
+        }
         self.has_pending_ask = pending;
         self.sync_hold_timers(&mut transition);
         transition
@@ -318,13 +326,17 @@ impl ShelfStateMachine {
 
     pub(crate) fn hide_grace_elapsed(&mut self) -> ShelfTransition {
         let mut transition = ShelfTransition::default();
-        if self.open && !self.is_held_open() {
+        if self.open && self.auto_hide_grace.is_some() && !self.is_held_open() {
             self.close_internal(&mut transition);
         }
         transition
     }
 
-    fn open_internal(&mut self, transition: &mut ShelfTransition, auto_hide: bool) {
+    fn open_internal(
+        &mut self,
+        transition: &mut ShelfTransition,
+        auto_hide_grace: Option<Duration>,
+    ) {
         self.sensor_hovered = false;
         if self.dwell_pending {
             self.dwell_pending = false;
@@ -334,17 +346,26 @@ impl ShelfStateMachine {
             self.queued_incoming = 0;
             transition.changed = true;
         }
-        if !self.open {
+        if self.open {
+            self.auto_hide_grace = match (self.auto_hide_grace, auto_hide_grace) {
+                // Explicit open() promotes an auto-shown shelf to pinned;
+                // incoming activity never downgrades a manually opened shelf.
+                (_, None) | (None, _) => None,
+                (Some(current), Some(requested)) => Some(current.max(requested)),
+            };
+        } else {
             self.open = true;
+            self.auto_hide_grace = auto_hide_grace;
             transition.changed = true;
             transition.opened = true;
         }
-        if auto_hide && !self.is_held_open() {
-            transition
-                .timers
-                .push(ShelfTimer::HideGrace(AUTO_HIDE_GRACE));
-        } else {
-            transition.timers.push(ShelfTimer::CancelHideGrace);
+        match self.auto_hide_grace {
+            Some(grace) if !self.is_held_open() => {
+                transition.timers.push(ShelfTimer::HideGrace(grace));
+            }
+            _ => {
+                transition.timers.push(ShelfTimer::CancelHideGrace);
+            }
         }
     }
 
@@ -353,6 +374,7 @@ impl ShelfStateMachine {
             self.open = false;
             transition.changed = true;
         }
+        self.auto_hide_grace = None;
         self.sensor_hovered = false;
         self.dwell_pending = false;
         self.plate_hovered = false;
@@ -365,6 +387,7 @@ impl ShelfStateMachine {
 
     fn reset_dormant(&mut self, transition: &mut ShelfTransition) {
         self.open = false;
+        self.auto_hide_grace = None;
         self.sensor_hovered = false;
         self.plate_hovered = false;
         self.drag_over_plate = false;
@@ -377,23 +400,25 @@ impl ShelfStateMachine {
     }
 
     fn sync_hold_timers(&self, transition: &mut ShelfTransition) {
+        let Some(grace) = self.auto_hide_grace else {
+            return;
+        };
         if !self.open {
             return;
         }
         if self.is_held_open() {
             transition.timers.push(ShelfTimer::CancelHideGrace);
         } else {
-            transition
-                .timers
-                .push(ShelfTimer::HideGrace(AUTO_HIDE_GRACE));
+            transition.timers.push(ShelfTimer::HideGrace(grace));
         }
     }
 
     fn maybe_schedule_hide(&self, transition: &mut ShelfTransition) {
-        if self.open && !self.is_held_open() {
-            transition
-                .timers
-                .push(ShelfTimer::HideGrace(AUTO_HIDE_GRACE));
+        if let Some(grace) = self.auto_hide_grace
+            && self.open
+            && !self.is_held_open()
+        {
+            transition.timers.push(ShelfTimer::HideGrace(grace));
         }
     }
 }
