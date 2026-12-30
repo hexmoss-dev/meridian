@@ -1,6 +1,10 @@
 //! The wallpaper, painted on the GPU once for each output's size and place
 //! and drawn from there until any of it changes.
 
+mod frosted;
+
+pub use self::frosted::{FrostedWallpaper, clear_frosted, needs_frosted, warm_frosted};
+
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -13,6 +17,7 @@ use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::chain::Chain;
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
+use self::frosted::{CachedFrosted, bake_frosted, has_matching_frosted};
 use super::{OutputElement, whole};
 use crate::{
     geometry::{Buffer, Logical, Physical, Rectangle, Size, Transform},
@@ -146,6 +151,14 @@ struct WallpaperPyramid {
 
 fn quantize_spread_step(spread: f32) -> u32 {
     (spread.clamp(0.05, 1.0) * SPREAD_STEPS).round().max(1.0) as u32
+}
+
+fn half_gaussian_sigma_bin(spread: f32) -> u32 {
+    let min_bin =
+        (meridian_renderer::glass::FULL_RES_GAUSSIAN_MAX_SIGMA * SPREAD_STEPS).floor() as u32 + 1;
+    let max_bin =
+        (meridian_renderer::glass::MAX_GAUSSIAN_SIGMA as f32 * SPREAD_STEPS).round() as u32;
+    ((spread * SPREAD_STEPS).round() as u32).clamp(min_bin, max_bin)
 }
 
 fn upsample_stop_level(halvings: u32) -> u32 {
@@ -288,12 +301,7 @@ impl WallpaperPyramid {
         spread: f32,
         now: Instant,
     ) -> Result<(Texture, Rc<History>), VulkanError> {
-        let min_bin = (meridian_renderer::glass::FULL_RES_GAUSSIAN_MAX_SIGMA * SPREAD_STEPS).floor()
-            as u32
-            + 1;
-        let max_bin =
-            (meridian_renderer::glass::MAX_GAUSSIAN_SIGMA as f32 * SPREAD_STEPS).round() as u32;
-        let sigma_bin = ((spread * SPREAD_STEPS).round() as u32).clamp(min_bin, max_bin);
+        let sigma_bin = half_gaussian_sigma_bin(spread);
         let key = (0, sigma_bin, 1);
         if let Some(hit) = self.hit_upsampled(renderer, key, now) {
             return Ok(hit);
@@ -317,6 +325,7 @@ pub struct PaintedInfo {
     pub desktop: Id,
     pub cards: Vec<Id>,
     pub texture: Texture,
+    pub frosted: Option<FrostedWallpaper>,
     pub fading: bool,
 }
 
@@ -338,7 +347,7 @@ struct Drawn {
     pyramid: Option<WallpaperPyramid>,
 }
 
-type Kept = (Vec<Id>, Option<(Id, Texture)>);
+type Kept = (Vec<Id>, Option<CachedFrosted>);
 
 /// An output's wallpaper as the overview shows it.
 pub struct Backing {
@@ -469,116 +478,33 @@ fn ensure_pyramid<'a>(
     Ok(drawn.pyramid.as_mut())
 }
 
-/// Whether `output` needs an idle frosted-wallpaper step under `frost`.
-pub fn needs_frosted(renderer: &Renderer, output: &Output, frost: bool) -> bool {
-    let Some(drawn) = output.user_data().get::<ThreadBound<RefCell<Drawn>>>() else {
-        return false;
-    };
-    let drawn = drawn.borrow();
-    let has_frosted = drawn
-        .backing
-        .as_ref()
-        .is_some_and(|(_, blurred)| blurred.is_some());
-    let has_pyramid = drawn
-        .pyramid
-        .as_ref()
-        .is_some_and(|py| py.chain.blurred().on(renderer.device()));
-    if !frost {
-        return has_frosted || drawn.pyramid.is_some();
-    }
-    let painted = drawn
-        .now
-        .as_ref()
-        .is_some_and(|(_, _, texture)| texture.on(renderer.device()));
-    painted && (!has_frosted || !has_pyramid)
-}
-
-/// Drops any cached blurred overview wallpaper and linear wallpaper blur
-/// pyramid for `output`.
-pub fn clear_frosted(output: &Output) {
-    let mut drawn = drawn_of(output).borrow_mut();
-    if let Some((_, blurred)) = &mut drawn.backing {
-        *blurred = None;
-    }
-    drawn.pyramid = None;
-}
-
-/// Precomputes the blurred overview wallpaper and linear wallpaper blur
-/// pyramid for `output` when `frost` is on and its wallpaper is already
-/// painted on `renderer`'s device, or clears any cached blur when `frost` is
-/// off. Returns whether a blur pass was recorded.
-///
-/// # Errors
-/// When the GPU refuses to blur the wallpaper.
-pub fn warm_frosted(
-    renderer: &mut Renderer,
-    output: &Output,
-    frost: bool,
-) -> Result<bool, VulkanError> {
-    if !frost {
-        clear_frosted(output);
-        return Ok(false);
-    }
-    let mut drawn = drawn_of(output).borrow_mut();
-    if !drawn
-        .now
-        .as_ref()
-        .is_some_and(|(_, _, texture)| texture.on(renderer.device()))
-    {
-        return Ok(false);
-    }
-    let has_frosted = drawn
-        .backing
-        .as_ref()
-        .is_some_and(|(_, blurred)| blurred.is_some());
-    let has_pyramid = drawn
-        .pyramid
-        .as_ref()
-        .is_some_and(|py| py.chain.blurred().on(renderer.device()));
-    if has_frosted && has_pyramid {
-        return Ok(false);
-    }
-    let Some(py) = ensure_pyramid(renderer, &mut drawn, base_pyramid_levels())? else {
-        return Ok(false);
-    };
-    let encoded = if has_frosted {
-        None
-    } else {
-        let (blurred, _) =
-            py.get_or_upsample(renderer, super::glass::WALLPAPER_FROST, 1.0, Instant::now())?;
-        Some(super::glass::frosted_from_texture(renderer, &blurred)?)
-    };
-    if let Some(encoded) = encoded {
-        let (_, blurred) = drawn.backing.get_or_insert_with(|| (Vec::new(), None));
-        *blurred = Some((Id::new(), encoded));
-    }
-    Ok(true)
-}
-
 /// Element ID of the previous wallpaper currently fading out over `output`,
 /// if a wallpaper crossfade is active.
 pub fn fading_before_id(output: &Output) -> Option<Id> {
     let drawn = output.user_data().get::<ThreadBound<RefCell<Drawn>>>()?;
     drawn.borrow().before.as_ref().map(|(id, _)| *id)
 }
-
 /// Metadata for `output`'s currently painted wallpaper on `renderer`'s device.
 pub fn painted_info(renderer: &Renderer, output: &Output) -> Option<PaintedInfo> {
     let drawn = output.user_data().get::<ThreadBound<RefCell<Drawn>>>()?;
     let drawn = drawn.borrow();
-    let (_, desktop, texture) = drawn
-        .now
-        .as_ref()
-        .filter(|(_, _, texture)| texture.on(renderer.device()))?;
+    let device = renderer.device();
+    let (_, desktop, texture) = drawn.now.as_ref().filter(|(_, _, t)| t.on(device))?;
     let cards = drawn
         .backing
         .as_ref()
-        .map(|(ids, _)| ids.clone())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |(ids, _)| ids.clone());
+    let frosted = drawn
+        .backing
+        .as_ref()
+        .and_then(|(_, cached)| cached.as_ref())
+        .filter(|e| e.frosted.encoded.on(device) && e.frosted.linear.on(device))
+        .map(|e| e.frosted.clone());
     Some(PaintedInfo {
         desktop: *desktop,
         cards,
         texture: texture.clone(),
+        frosted,
         fading: drawn.before.is_some(),
     })
 }
@@ -587,8 +513,10 @@ pub fn painted_info(renderer: &Renderer, output: &Output) -> Option<PaintedInfo>
 pub fn kept_until(output: &Output) -> Option<Instant> {
     let drawn = output.user_data().get::<ThreadBound<RefCell<Drawn>>>()?;
     let drawn = drawn.borrow();
-    let py = drawn.pyramid.as_ref()?;
-    py.upsampled
+    drawn
+        .pyramid
+        .as_ref()?
+        .upsampled
         .iter()
         .map(|entry| entry.last_used + UPSAMPLED_TTL)
         .min()
@@ -601,11 +529,10 @@ pub fn let_go_of_kept(output: &Output, now: Instant) {
         return;
     };
     let mut drawn = cell.borrow_mut();
-    let Some(py) = drawn.pyramid.as_mut() else {
-        return;
-    };
-    py.upsampled
-        .retain(|entry| now.saturating_duration_since(entry.last_used) < UPSAMPLED_TTL);
+    if let Some(py) = drawn.pyramid.as_mut() {
+        py.upsampled
+            .retain(|entry| now.saturating_duration_since(entry.last_used) < UPSAMPLED_TTL);
+    }
 }
 
 /// Drops all cached wallpaper upsample textures at once.
@@ -730,8 +657,9 @@ pub fn elements(
     Ok(before.into_iter().chain(now).collect())
 }
 
-/// An output's wallpaper for the overview, for `cards` cards, blurred as
-/// well when `frost`; kept until the wallpaper is painted again.
+/// An output's wallpaper for the overview, for `cards` cards, blurred with
+/// `frost` scrim baked in when `Some`; kept until the wallpaper or scrim
+/// changes.
 ///
 /// # Errors
 /// When the GPU refuses to paint or blur it.
@@ -742,7 +670,7 @@ pub fn elements(
 pub fn backing(
     renderer: &mut Renderer,
     uploaded: &Uploaded,
-    frost: bool,
+    frost: Option<[f32; 4]>,
     output: &Output,
     wallpaper: &Wallpaper,
     picture: Option<&Arc<Picture>>,
@@ -757,37 +685,30 @@ pub fn backing(
     let Some(texture) = drawn.now.as_ref().map(|(_, _, texture)| texture.clone()) else {
         return Ok(None);
     };
-    if !frost {
-        drawn.pyramid = None;
-    }
-    let need_blur = frost
-        && drawn
-            .backing
-            .as_ref()
-            .is_none_or(|(_, blurred)| blurred.is_none());
-    let encoded = if need_blur {
-        if let Some(py) = ensure_pyramid(renderer, &mut drawn, base_pyramid_levels())? {
-            let (blurred, _) =
-                py.get_or_upsample(renderer, super::glass::WALLPAPER_FROST, 1.0, Instant::now())?;
-            Some(super::glass::frosted_from_texture(renderer, &blurred)?)
-        } else {
+    let baked = match frost {
+        Some(scrim) if !has_matching_frosted(&drawn, renderer, scrim) => {
+            bake_frosted(renderer, &mut drawn, scrim)?
+        }
+        None => {
+            drawn.pyramid = None;
             None
         }
-    } else {
-        None
+        Some(_) => None,
     };
     let (ids, blurred) = drawn.backing.get_or_insert_with(|| (Vec::new(), None));
     ids.resize_with(cards.max(ids.len()), Id::new);
-    if let Some(encoded) = encoded {
-        *blurred = Some((Id::new(), encoded));
+    if let Some(entry) = baked {
+        *blurred = Some(entry);
     }
-    if !frost {
+    if frost.is_none() {
         *blurred = None;
     }
     Ok(Some(Backing {
         cards: ids.clone(),
         texture,
-        frosted: blurred.clone(),
+        frosted: blurred
+            .as_ref()
+            .map(|entry| (entry.frosted.id, entry.frosted.encoded.clone())),
     }))
 }
 

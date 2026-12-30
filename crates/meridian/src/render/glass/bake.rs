@@ -49,6 +49,7 @@ pub(super) struct BakeKey {
     backdrop_id: Id,
     backdrop_area: Rectangle<i32, Physical>,
     blur_count: u64,
+    blur_spec: u64,
     fourcc: u32,
     rect: [u64; 4],
     radii: [u64; 4],
@@ -77,7 +78,12 @@ impl BakeKey {
     )]
     pub(super) fn of(
         area: Rectangle<i32, Physical>,
-        (backdrop_id, backdrop_area, blur_count): (Id, Rectangle<i32, Physical>, u64),
+        (backdrop_id, backdrop_area, blur_count, blur_spec): (
+            Id,
+            Rectangle<i32, Physical>,
+            u64,
+            u64,
+        ),
         fourcc: DrmFourcc,
         shape: &Placed,
         glass: &Glass,
@@ -94,6 +100,7 @@ impl BakeKey {
             backdrop_id,
             backdrop_area,
             blur_count,
+            blur_spec,
             fourcc: fourcc as u32,
             rect: [
                 shape.rect.loc.x.to_bits(),
@@ -505,7 +512,7 @@ fn baked_pane_elements(
         };
         let key = BakeKey::of(
             area,
-            (view.id, backdrop_area, blur_count),
+            (view.id, backdrop_area, blur_count, view.blur_spec),
             fourcc,
             shape,
             glass,

@@ -12,6 +12,7 @@ mod panes;
 use std::{cell::RefCell, time::Instant};
 
 use foldhash::{HashMap, HashSet};
+use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::{
     grown,
     pane::{Optics, pane_params},
@@ -50,15 +51,16 @@ use crate::{
     geometry::{Logical, Physical, Point, Rectangle, Size},
     glass::{Glass, glass_of},
     outputs::Output,
-    renderer::{self, programs::glass},
+    renderer::{
+        self,
+        programs::{blur_first, glass},
+    },
     scene::{self, Id, View},
 };
 
 #[cfg(test)]
 use std::time::Duration;
 
-#[cfg(test)]
-use meridian_kms::drm::buffer::DrmFourcc;
 #[cfg(test)]
 use meridian_renderer::glass::{
     backdrop::Backdrop,
@@ -955,23 +957,56 @@ fn place(
     })
 }
 
-/// Encodes a linear `blurred` wallpaper texture into an 8-bit texture for
-/// what shows behind the overview's cards.
+/// Encodes a linear `blurred` wallpaper texture into an 8-bit texture with
+/// `scrim` composited over it, paired with a half-resolution linear FP16
+/// texture for zero-blur glass sampling over the overview backdrop.
 ///
 /// # Errors
 /// When the GPU refuses a texture or a pass.
 pub fn frosted_from_texture(
     renderer: &mut Renderer,
     blurred: &Texture,
-) -> Result<Texture, VulkanError> {
+    scrim: [f32; 4],
+) -> Result<(Texture, Texture), VulkanError> {
     let (width, height) = blurred.size();
+    let dims = (width.max(1), height.max(1));
     let encoded = renderer::texture(
         renderer,
         "frosted wallpaper",
-        (width.max(1).cast_signed(), height.max(1).cast_signed()),
+        (dims.0.cast_signed(), dims.1.cast_signed()),
     )?;
     encode(renderer, blurred, &encoded)?;
-    Ok(encoded)
+    if scrim[3] > 0.0 {
+        let mut frame = renderer.frame(&encoded, dims)?;
+        frame.solid(
+            [[2.0, 0.0], [0.0, 2.0], [-1.0, -1.0]],
+            &[[0.0, 0.0, 1.0, 1.0]],
+            scrim,
+            true,
+        );
+        frame.record()?;
+    }
+    let linear_dims = (
+        ((dims.0.cast_signed() + 1) / 2).max(1),
+        ((dims.1.cast_signed() + 1) / 2).max(1),
+    );
+    let linear = renderer::texture_of(
+        renderer,
+        "frosted wallpaper linear",
+        DrmFourcc::Abgr16161616f,
+        linear_dims,
+    )?;
+    scene::pass(
+        renderer,
+        &blur_first::SHADER,
+        &blur_first::Params {
+            texel: [1.0 / dims.0 as f32, 1.0 / dims.1 as f32],
+            spread: 1.0,
+        },
+        Some(&encoded),
+        &linear,
+    )?;
+    Ok((encoded, linear))
 }
 
 /// Draws `blurred`, in light, into `encoded`, encoded again to be drawn as a

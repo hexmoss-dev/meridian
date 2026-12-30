@@ -1,6 +1,10 @@
+mod wallpaper;
 mod waves;
 
-pub(super) use self::waves::glaze_waves;
+pub(super) use self::{
+    wallpaper::{WallpaperBackdrop, WallpaperCtx, try_wallpaper_backdrop},
+    waves::glaze_waves,
+};
 
 use std::{
     borrow::Cow,
@@ -27,10 +31,10 @@ use super::{
 use crate::{
     canvas::with_canvas,
     compositor::with_states,
-    geometry::{Logical, Physical, Point, Rectangle, Transform},
+    geometry::{Logical, Physical, Point, Rectangle},
     outputs::Output,
-    render::{OutputElement, target::Target, wallpaper},
-    renderer::programs::{glass, glass_inside, rounded_texture},
+    render::{OutputElement, target::Target},
+    renderer::programs::{glass, glass_inside},
     scene::{Draw, Input, Sampled},
 };
 
@@ -153,7 +157,7 @@ pub fn gauge(
         return Vec::new();
     };
     let whole = Rectangle::from_size(output.current_transform().transform_size(size));
-    let fading_wallpaper = wallpaper::fading_before_id(output);
+    let fading_wallpaper = crate::render::wallpaper::fading_before_id(output);
     let now = Instant::now();
     let mut seen = Vec::new();
     let mut told = Vec::new();
@@ -472,6 +476,87 @@ fn reuse_scaled_intra_window_backdrop(
     true
 }
 
+pub(super) fn tracked_within(
+    cluster: &Cluster,
+    intra_window: bool,
+) -> Option<Rectangle<i32, Physical>> {
+    let single_app_behind = !intra_window
+        && cluster.app
+        && cluster.members.len() == 1
+        && cluster.members[0].found.behind_window;
+    (intra_window || single_app_behind)
+        .then_some(cluster.within)
+        .flatten()
+}
+
+fn stretched_behind_required(
+    sample_bounds: Rectangle<i32, Physical>,
+    new_within: Rectangle<i32, Physical>,
+    area: Rectangle<i32, Physical>,
+    valid: Rectangle<i32, Physical>,
+) -> Rectangle<i32, Physical> {
+    let left = if valid.loc.x <= area.loc.x {
+        sample_bounds.loc.x.max(new_within.loc.x)
+    } else {
+        sample_bounds.loc.x
+    };
+    let top = if valid.loc.y <= area.loc.y {
+        sample_bounds.loc.y.max(new_within.loc.y)
+    } else {
+        sample_bounds.loc.y
+    };
+    let right = if valid.loc.x + valid.size.w >= area.loc.x + area.size.w {
+        (sample_bounds.loc.x + sample_bounds.size.w).min(new_within.loc.x + new_within.size.w)
+    } else {
+        sample_bounds.loc.x + sample_bounds.size.w
+    };
+    let bottom = if valid.loc.y + valid.size.h >= area.loc.y + area.size.h {
+        (sample_bounds.loc.y + sample_bounds.size.h).min(new_within.loc.y + new_within.size.h)
+    } else {
+        sample_bounds.loc.y + sample_bounds.size.h
+    };
+    Rectangle::new(
+        (left, top).into(),
+        ((right - left).max(1), (bottom - top).max(1)).into(),
+    )
+}
+
+fn reuse_stretched_behind_window_backdrop(
+    glazed: &mut Glazed,
+    cluster: &Cluster,
+    (cluster_needed, base_within, new_within): (
+        Rectangle<i32, Physical>,
+        Rectangle<i32, Physical>,
+        Rectangle<i32, Physical>,
+    ),
+) -> bool {
+    if !cluster.stretched
+        || !glazed.backdrop.is_drawn()
+        || !blur_at_least(
+            (glazed.backdrop.halvings, glazed.backdrop.spread),
+            cluster.blur,
+        )
+    {
+        return false;
+    }
+    if glazed.backdrop.is_solid() {
+        glazed.display_area = Some(cluster_needed);
+        return true;
+    }
+    let Some(sample_bounds) = cluster.sample_bounds else {
+        return false;
+    };
+    let valid = glazed.backdrop.valid_area();
+    let mapped_valid = map_rect(valid, base_within, new_within);
+    let required =
+        stretched_behind_required(sample_bounds, new_within, glazed.backdrop.area, valid);
+    if !grown(mapped_valid, SCALED_VALID_SLACK).contains_rect(required) {
+        return false;
+    }
+    glazed.display_area = Some(map_rect(glazed.backdrop.area, base_within, new_within));
+    true
+}
+
 #[derive(Clone, Copy)]
 struct ClusterArea {
     needed: Rectangle<i32, Physical>,
@@ -483,7 +568,7 @@ fn shift_intra_window_backdrop(
     panes: &mut Panes,
     cluster: &Cluster,
     area: ClusterArea,
-    (fourcc, now): (DrmFourcc, Instant),
+    (fourcc, intra_window, now): (DrmFourcc, bool, Instant),
     below: &[OutputElement],
 ) -> bool {
     let Some(new_within) = area.tracked_within else {
@@ -498,6 +583,17 @@ fn shift_intra_window_backdrop(
     let Some(base_within) = glazed.base_within else {
         return false;
     };
+    if !intra_window {
+        if !cluster.stretched {
+            glazed.display_area = None;
+            return false;
+        }
+        return reuse_stretched_behind_window_backdrop(
+            glazed,
+            cluster,
+            (area.needed, base_within, new_within),
+        );
+    }
     if new_within.size != base_within.size {
         return blur_at_least(
             (glazed.backdrop.halvings, glazed.backdrop.spread),
@@ -509,6 +605,20 @@ fn shift_intra_window_backdrop(
             below,
         );
     }
+    shift_same_size_intra_window(glazed, cluster, (area, base_within, new_within), now, below)
+}
+
+fn shift_same_size_intra_window(
+    glazed: &mut Glazed,
+    cluster: &Cluster,
+    (area, base_within, new_within): (
+        ClusterArea,
+        Rectangle<i32, Physical>,
+        Rectangle<i32, Physical>,
+    ),
+    now: Instant,
+    below: &[OutputElement],
+) -> bool {
     if (glazed.backdrop.halvings, glazed.backdrop.spread) != cluster.blur
         || glazed.backdrop.is_solid()
     {
@@ -600,7 +710,7 @@ pub(super) fn prepare_cluster_backdrop(
     below: &[OutputElement],
     (clear, fourcc, intra_window, now): ([f32; 4], DrmFourcc, bool, Instant),
 ) -> bool {
-    let tracked_within = intra_window.then_some(cluster.within).flatten();
+    let tracked_within = tracked_within(cluster, intra_window);
     let solid_clear = if intra_window { [0.0; 4] } else { clear };
     let captured_below = prepare_intra_below(below, intra_window, cluster.surface_alpha);
     if fourcc == DrmFourcc::Abgr8888
@@ -626,7 +736,7 @@ pub(super) fn prepare_cluster_backdrop(
             whole,
             tracked_within,
         },
-        (fourcc, now),
+        (fourcc, intra_window, now),
         &captured_below,
     ) {
         return true;
@@ -697,158 +807,4 @@ fn log_glass_err(result: Result<(), VulkanError>, context: &str) -> bool {
             false
         }
     }
-}
-
-fn is_whole_wallpaper_draw(draw: &Draw<Texture>, texture: &Texture) -> bool {
-    let sampled = match draw {
-        Draw::Texture(sampled) => sampled,
-        Draw::Effect {
-            shader,
-            input: Input::Texture(sampled),
-            ..
-        } if shader.name == rounded_texture::SHADER.name => sampled,
-        _ => return false,
-    };
-    let (w, h) = texture.size();
-    let whole = Rectangle::from_size((f64::from(w), f64::from(h)).into());
-    sampled.image.same(texture) && sampled.transform == Transform::Normal && sampled.src == whole
-}
-
-fn is_transparent_noop(element: &OutputElement) -> bool {
-    element.alpha <= 0.0
-        || matches!(element.draw, Draw::Solid([_, _, _, a]) if a * element.alpha <= 0.0)
-}
-
-fn wallpaper_scale_blur(
-    geometry: Rectangle<i32, Physical>,
-    tex_size: (u32, u32),
-    (halvings, spread): (u32, f32),
-) -> Option<(u32, f32)> {
-    let half_gaussian = meridian_renderer::glass::is_half_gaussian(halvings, spread);
-    if (halvings == 0 && !half_gaussian)
-        || spread <= 0.0
-        || geometry.size.w <= 0
-        || geometry.size.h <= 0
-        || tex_size.0 == 0
-        || tex_size.1 == 0
-    {
-        return None;
-    }
-    let sx = f64::from(geometry.size.w) / f64::from(tex_size.0);
-    let sy = f64::from(geometry.size.h) / f64::from(tex_size.1);
-    if (sx - sy).abs() > sx.max(sy) * 0.05 {
-        return None;
-    }
-    let scale = (sx * sy).sqrt();
-    if half_gaussian {
-        return meridian_renderer::glass::scale_half_gaussian_blur(spread, scale);
-    }
-    let eff = f64::from(halvings) + f64::from(spread).log2();
-    let mut wp_eff = eff - scale.log2();
-    if !wp_eff.is_finite() {
-        return None;
-    }
-    if (wp_eff - wp_eff.round()).abs() < 1e-4 {
-        wp_eff = wp_eff.round();
-    }
-    if wp_eff <= 1.0 || wp_eff > 16.0 {
-        return None;
-    }
-    let whole = wp_eff.ceil();
-    Some((whole as u32, 2f64.powf(wp_eff - whole) as f32))
-}
-
-fn wallpaper_covers_members(element: &OutputElement, cluster: &Cluster) -> bool {
-    if element.alpha < 1.0 || element.opaque.is_empty() {
-        return false;
-    }
-    cluster.members.iter().all(|member| {
-        let Some(needed) = member.needed else {
-            return true;
-        };
-        !element.hole.is_some_and(|hole| hole.overlaps(needed))
-            && Rectangle::subtract_rects_many([needed], element.opaque.iter().copied()).is_empty()
-    })
-}
-
-fn wallpaper_only_below(
-    below: &[OutputElement],
-    cluster: &Cluster,
-    info: &wallpaper::PaintedInfo,
-) -> Option<(Rectangle<i32, Physical>, (u32, f32))> {
-    let half_gaussian = meridian_renderer::glass::is_half_gaussian(cluster.blur.0, cluster.blur.1);
-    if info.fading || (cluster.blur.0 == 0 && !half_gaussian) {
-        return None;
-    }
-    let tex_size = info.texture.size();
-    for element in below {
-        if is_transparent_noop(element) {
-            continue;
-        }
-        let Some(area) = element.area() else {
-            continue;
-        };
-        let overlaps = cluster
-            .members
-            .iter()
-            .filter_map(|member| member.needed)
-            .any(|needed| area.overlaps(needed));
-        if !overlaps {
-            continue;
-        }
-        let is_wp = (element.id == info.desktop || info.cards.contains(&element.id))
-            && is_whole_wallpaper_draw(&element.draw, &info.texture);
-        if !is_wp || !wallpaper_covers_members(element, cluster) {
-            return None;
-        }
-        let blur = wallpaper_scale_blur(element.geometry, tex_size, cluster.blur)?;
-        return Some((element.geometry, blur));
-    }
-    None
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct WallpaperCtx<'a> {
-    pub(super) output: &'a Output,
-    pub(super) info: &'a wallpaper::PaintedInfo,
-}
-
-pub(super) struct WallpaperBackdrop {
-    pub(super) sampled: wallpaper::BlurredWallpaper,
-    pub(super) area: Rectangle<i32, Physical>,
-    pub(super) blur: (u32, f32),
-}
-
-pub(super) fn try_wallpaper_backdrop(
-    renderer: &mut Renderer,
-    wallpaper_ctx: Option<WallpaperCtx<'_>>,
-    panes: &mut Panes,
-    cluster: &Cluster,
-    below: &[OutputElement],
-    (target, intra_window, now): (&Target, bool, Instant),
-) -> Option<WallpaperBackdrop> {
-    if intra_window || *target != Target::SDR {
-        return None;
-    }
-    let WallpaperCtx { output, info } = wallpaper_ctx?;
-    let (area, blur) = wallpaper_only_below(below, cluster, info)?;
-    let sampled = match wallpaper::sample_blur(renderer, output, blur, now) {
-        Ok(Some(sampled)) => sampled,
-        Ok(None) => return None,
-        Err(error) => {
-            if !error.is_device_lost() {
-                tracing::warn!("cannot blur wallpaper pyramid: {error}");
-            }
-            return None;
-        }
-    };
-    if let Some(stale) = panes.surfaces.remove(&cluster.anchor) {
-        panes.keep(stale.backdrop, now);
-    }
-    panes.atlas_surfaces.remove(&cluster.anchor);
-    Some(WallpaperBackdrop {
-        sampled,
-        area,
-        blur,
-    })
 }

@@ -769,6 +769,12 @@ pub(super) fn resolve_behind_window_spatial(prepared: &mut [Prepared], elements:
         };
         let effective = spatial_behind(elements, &glass_extents, item.found.behind, needed);
         item.found.behind = effective;
+        // Stretched overview app cards keep per-window anchors so flying cards
+        // reuse their own backdrop without splitting/merging shared pyramids.
+        if item.found.app && item.found.stretched {
+            item.cluster_key = None;
+            continue;
+        }
         item.cluster_key = Some(ClusterKey {
             scope: ClusterScope::BehindWindow,
             frost: item.found.glass.frost,
