@@ -35,14 +35,19 @@ cargo run -p meridian-toolkit-book --bin guide-windows
 - Attach `Body::sidebar_search(...)` on a `Body::sidebar` or `Body::list` window
   to pin an always-visible physical crystal glass search pill at the top of the
   panel while sidebar items scroll underneath with a soft top fade.
-- Menus, dropdown popovers, tooltips, toasts, and banners use theme-toned
-  frosted glass (`Tier::Menu`) anchored to the active light or dark style with
-  a 1 px hairline rim. Dark-scrim `Lightbox` overlays (`scrim_opacity >= 0.5`)
-  and `video_player` controls everywhere lock to dark physical crystal
-  (`Contrast::Dark` with light ink at `frost` 3) in both styles while keeping
-  nested menus locked to the active style.
-- Window buttons default to Minimize, Maximize, and Close on the right as
-  neutral circles (backed by `Tier::Bar` crystal glass when floating over a
+- Menus, dropdown popovers, tooltips, toasts, banners, and narrow drawers use
+  theme-toned frosted glass (`Tier::Menu` and `Tier::Card`) anchored to the
+  active light or dark style with a double-hairline rim (1 logical px dark
+  outer outline and 1 logical px vertical-gradient inner highlight, kept in both
+  frosted glass and solid fallback modes). Dark-scrim `Lightbox` overlays
+  (`scrim_opacity >= 0.5`) and `video_player` controls everywhere lock to dark
+  physical crystal (`Contrast::Dark` with light ink at `frost` 3) in both styles
+  while keeping nested menus locked to the active style.
+- Window buttons default to Minimize, Maximize, and Close on the right with
+  Colored Window Buttons enabled by default (red, yellow, and green circles with
+  subtle darkening rims on active windows, muted to neutral gray while unfocused
+  and restoring color on hover; turning Colored Window Buttons off switches to
+  neutral circles backed by `Tier::Bar` crystal glass when floating over a
   page). Ordinary inline buttons, `SearchEntry`, `Dropdown` triggers, and
   `SpinButton` controls on flat opaque pages stay flat or tinted controls
   without glass; call `Button::floating()` on standalone floating or dialog

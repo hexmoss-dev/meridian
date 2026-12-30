@@ -12,7 +12,7 @@ cargo run -p meridian-toolkit-book --bin guide-drawing
 
 Use constants from `meridian_toolkit::paint` (`paint::CARD`, `paint::CARD_RIM`, `paint::ACCENT`, `paint::ACCENT_SOFT`, `paint::SUCCESS`, `paint::WARNING`, `paint::ERROR`) so custom shapes follow light and dark themes and accent changes automatically. For custom logic, `Paint::styled(|style| ...)` resolves against the active surface style.
 
-`path` draws normalized `0.0..=1.0` coordinates stretched across the widget's bounds; `pixel_path` draws in logical pixels from the widget's top-left corner. Both accept `Segment::{Move, Line, Quad, Cubic, Close}` with `Trace::Fill` or `Trace::Line`, and expose `.fill_rule(...)`, `.cap(...)`, `.join(...)`, `.miter_limit(...)`, and `.dashes(...)` from `meridian_toolkit::canvas`:
+`path` draws normalized `0.0..=1.0` coordinates stretched across the widget's bounds; `pixel_path` draws in logical pixels from the widget's top-left corner. Both accept `Segment::{Move, Line, Quad, Cubic, Close}` with `Trace::Fill` or `Trace::Line`, and expose `.fill_rule(...)`, `.cap(...)`, `.join(...)`, `.miter_limit(...)`, and `.dashes(...)` from `meridian_toolkit::canvas`. For monochrome raster icons or masks that should follow the active light, dark, or adaptive glass foreground color, `tinted_image(&image)` renders a held `Image` as a foreground-tinted alpha mask centered inside its bounds:
 
 ```rust,ignore
 {{#include ../../../crates/meridian-toolkit-book/src/bin/guide-drawing.rs:paint_and_paths}}
@@ -20,7 +20,7 @@ Use constants from `meridian_toolkit::paint` (`paint::CARD`, `paint::CARD_RIM`, 
 
 ## Springs and transitions
 
-`WidgetMotion` animates layout, color, and visibility changes on the compositor's spring solver using `Spring::QUICK`, `Spring::SWIFT`, or `Spring::SMOOTH` (automatically respecting reduced-motion preferences):
+`WidgetMotion` animates layout, color, and visibility changes on the compositor's spring solver using `Spring::QUICK`, `Spring::SWIFT`, or `Spring::SMOOTH`. The session's desktop-wide `MotionStyle` preset (`DepthPeel`, `MagneticFan`, or `StackLift`) propagates automatically to toolkit springs and controls while respecting reduced-motion preferences:
 
 ```rust,ignore
 {{#include ../../../crates/meridian-toolkit-book/src/bin/guide-drawing.rs:motion}}
@@ -33,7 +33,13 @@ Use constants from `meridian_toolkit::paint` (`paint::CARD`, `paint::CARD_RIM`, 
   apply implicit resize reflow springs automatically for grid column changes
   and narrow form stacking.
 - `.color_transition(spring)` smoothly blends background and hover fill changes.
-- `.fade_transition(spring)` and `.collapse_transition()` animate keyed views entering and leaving a container.
+- `.enter_turned(degrees, arrival)` and `.enter_lift(lift, arrival)` add
+  preset-aware entrance rotation and vertical detach lift alongside
+  `.enter_from(...)` and `.enter_scaled(...)` (ignored under reduced motion).
+- `.fade_transition(spring)`, `.fade_pose(spring, scale, x, y, turn)`,
+  `.fade_lift(lift)`, and `.collapse_transition()` animate keyed views entering
+  and leaving a container (with spatial transforms snapping to rest under
+  reduced motion while opacity still fades).
 - `.press_scale()` gives tiles and icon buttons subtle press feedback.
 
 ## Live frames with `FrameSink`
