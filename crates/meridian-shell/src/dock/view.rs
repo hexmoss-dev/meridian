@@ -191,12 +191,7 @@ impl Row {
         }
         let (dx, dy) = on.shift((0.0, self.sunk));
         let content: View<Message> = overlay(layers).expand().offset(dx, dy).into();
-        let content = wrap_dock_content(
-            content,
-            look,
-            self.shade.shade(style.scheme),
-            self.following,
-        );
+        let content = wrap_dock_content(content, look, self.shade.shade(), self.following);
         let (x, y, width, area_height) = self.input_area_of(pieces, laid, height);
         let area = on
             .place(empty(), (x, y), (width, area_height))

@@ -232,9 +232,8 @@ impl Bars {
     }
 
     pub(super) fn behind(&mut self, output: String, light: f32) -> bool {
-        let scheme = crate::edge::shell_scheme();
         let entry = self.shades.entry(output.clone()).or_default();
-        let (changed, wake) = entry.tracker.update_at(scheme, light, Instant::now());
+        let (changed, wake) = entry.tracker.update_at(light, Instant::now());
         match wake {
             Some(wait) => {
                 if entry.timer.is_none() {
@@ -251,9 +250,7 @@ impl Bars {
             return false;
         };
         entry.timer = None;
-        let (changed, wake) = entry
-            .tracker
-            .tick_at(crate::edge::shell_scheme(), Instant::now());
+        let (changed, wake) = entry.tracker.tick_at(Instant::now());
         if let Some(wait) = wake {
             entry.timer = Some(
                 self.sender
