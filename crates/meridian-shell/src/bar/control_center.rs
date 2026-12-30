@@ -29,6 +29,7 @@ use meridian_config::groups;
 use meridian_services::audio::{self, CallQueue, HeldSlider, KeySoundPace, SliderPace};
 use meridian_toolkit::{Charge, Drag, Insets, Placed, Sender, Spring, Timer, Tint};
 
+pub(in crate::bar) use self::view::close_on_escape;
 use self::{
     airplane::AIRPLANE_MODE,
     controls::{AUTO_BRIGHTNESS, MOBILE_DATA},

@@ -20,7 +20,9 @@ use meridian_toolkit::{
 #[cfg(test)]
 pub(in crate::bar) use self::views::CHIP_ROOM;
 use self::views::PRIVACY_MARGIN;
-use super::{Bars, Message, Spot, dots, privacy::is_streamed};
+use super::{
+    Bars, CardPlace, Message, Spot, control_center::close_on_escape, dots, privacy::is_streamed,
+};
 use crate::{edge::Look, now_playing, program, search_card};
 
 pub(super) const FONT: Font = Font::HEADING.tabular();
@@ -437,7 +439,7 @@ impl Bars {
                 }
                 let pill = playback.pill(look, now_playing::Size::Bar, PILL_HEIGHT);
                 let card = || program::applet_card(playback.card());
-                self.opening(style, spot, button(pill, NOW_PLAYING_SIDES), card)
+                self.opening_card(style, spot, button(pill, NOW_PLAYING_SIDES), card)
             }
             "tray" => self.tray_view(style, surface, spot)?,
             "network" => self.network_applet_view(style, surface, spot)?,
@@ -469,6 +471,28 @@ impl Bars {
 
     pub(super) fn button_height() -> f32 {
         Self::height() - BUTTON_MARGIN.top - BUTTON_MARGIN.bottom
+    }
+
+    pub(in crate::bar) fn opening_card(
+        &self,
+        style: &Style,
+        spot: &Spot,
+        button: View<Message>,
+        card: impl FnOnce() -> View<Message>,
+    ) -> View<Message> {
+        let placed_spot = spot.clone();
+        let button = button
+            .opens_menu()
+            .on_placed(move |placed| Message::Card(CardPlace::Button(placed_spot.clone(), placed)));
+        if self.open.as_ref() != Some(spot) {
+            return button;
+        }
+        let framed = self.framed_card(style, spot, card(), close_on_escape);
+        button
+            .popover(Side::Bottom, framed)
+            .popover_offset(0.0, self.menu_gap(spot))
+            .on_popover_placed(|placed| Message::Card(CardPlace::Surface(placed)))
+            .on_popover_dismissed(Message::MenuClosed)
     }
 
     pub(in crate::bar) fn opening(
@@ -561,10 +585,14 @@ impl Bars {
         else {
             return;
         };
+        let output = spot.output.clone();
         let instance = spot.instance.clone();
         self.open(spot);
         if let Some(applet) = self.programs.get_mut(&instance) {
             applet.opened(popup);
+        }
+        if self.framed_card_open() {
+            self.shell.open_card.set_center_open(Some(output));
         }
     }
 

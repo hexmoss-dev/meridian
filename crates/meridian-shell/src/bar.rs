@@ -234,13 +234,13 @@ enum Message {
 
 #[derive(Clone)]
 enum CardPlace {
-    Button(String, &'static str, Placed),
+    Button(Spot, Placed),
     Surface(Placed),
     Frame(Placed),
     Body(Placed),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Spot {
     output: String,
     instance: String,
@@ -291,7 +291,7 @@ struct Bars {
     playback: now_playing::Playback<Message>,
     programs: HashMap<String, program::Applet<Message>>,
     notices: Notices,
-    card_buttons: HashMap<(String, &'static str), Placed>,
+    card_buttons: HashMap<Spot, Placed>,
     card_surface: Option<Placed>,
     card_frame: Option<Placed>,
     card_placed: Option<Placed>,
@@ -300,6 +300,20 @@ struct Bars {
     switcher: switcher::Switcher,
     wheels: dots::Wheels,
     connectivity_edge_hovered: Option<String>,
+}
+
+fn is_framed_card_applet(kind: &str, program_popup: Option<program::Popup>) -> bool {
+    matches!(
+        kind,
+        "control-center"
+            | "clock"
+            | "bluetooth"
+            | "network"
+            | "volume"
+            | "battery"
+            | "now-playing"
+            | "system-monitor"
+    ) || program_popup == Some(program::Popup::Card)
 }
 
 fn merge_detected_availability(
@@ -494,7 +508,7 @@ impl Bars {
         self.open_seq = self.open_seq.wrapping_add(1);
         self.open = Some(spot);
         self.shell.open_card.set_bar_menu_open(true);
-        if self.center_open() || self.notification_center_open() {
+        if self.framed_card_open() {
             self.shell.open_card.set_center_open(Some(output));
         }
         if self.notification_center_open() {
@@ -517,6 +531,18 @@ impl Bars {
         self.open
             .as_ref()
             .is_some_and(|open| meridian_applets::kind(&open.instance) == "clock")
+    }
+
+    pub(super) fn framed_card_open(&self) -> bool {
+        let Some(open) = self.open.as_ref() else {
+            return false;
+        };
+        let kind = meridian_applets::kind(&open.instance);
+        let program_popup = self
+            .programs
+            .get(&open.instance)
+            .and_then(program::Applet::open_popup);
+        is_framed_card_applet(kind, program_popup)
     }
 
     pub(super) fn open_notification_center(&mut self, output: Option<&str>) {
@@ -544,8 +570,8 @@ impl Bars {
 
     fn card_place(&mut self, place: CardPlace) {
         match place {
-            CardPlace::Button(output, kind, placed) => {
-                self.card_buttons.insert((output, kind), placed);
+            CardPlace::Button(spot, placed) => {
+                self.card_buttons.insert(spot, placed);
             }
             CardPlace::Surface(placed) => self.card_surface = Some(placed),
             CardPlace::Frame(placed) => self.card_frame = Some(placed),
@@ -555,13 +581,9 @@ impl Bars {
     }
 
     fn tell_card_place(&self) {
-        let kind = if self.center_open() {
-            "control-center"
-        } else if self.notification_center_open() {
-            "clock"
-        } else {
+        if !self.framed_card_open() {
             return;
-        };
+        }
         let Some((spot, surface, card)) = self
             .open
             .as_ref()
@@ -571,7 +593,7 @@ impl Bars {
         else {
             return;
         };
-        let Some(button) = self.card_buttons.get(&(spot.output.clone(), kind)) else {
+        let Some(button) = self.card_buttons.get(spot) else {
             return;
         };
         let frame = self.card_frame.unwrap_or(Placed {

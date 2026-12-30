@@ -57,7 +57,7 @@ impl Bars {
         } else {
             ICON_SIDES
         };
-        let output = spot.output.clone();
+        let placed_spot = spot.clone();
         let button = self
             .button(
                 surface,
@@ -67,66 +67,84 @@ impl Bars {
             )
             .opens_menu()
             .tooltip(tr!("control-center"))
-            .on_placed(move |placed| {
-                Message::Card(CardPlace::Button(output.clone(), "control-center", placed))
-            });
+            .on_placed(move |placed| Message::Card(CardPlace::Button(placed_spot.clone(), placed)));
         if self.open.as_ref() != Some(spot) {
             return button;
         }
         button
-            .popover(Side::Bottom, self.center_frame(style, &spot.output))
+            .popover(Side::Bottom, self.center_frame(style, spot))
             .popover_offset(0.0, MENU_GAP)
             .on_popover_placed(|placed| Message::Card(CardPlace::Surface(placed)))
             .on_popover_dismissed(Message::MenuClosed)
     }
 
     /// The card, over the room under it down to the display's bottom inset
-    /// on `output`, keeping the popup fixed height across pages; clicking
+    /// on `spot.output`, keeping the popup fixed height across pages; clicking
     /// outside the card closes it.
-    fn center_frame(&self, style: &Style, output: &str) -> View<Message> {
+    fn center_frame(&self, style: &Style, spot: &Spot) -> View<Message> {
         self.card_frame(
             style,
-            output,
-            "control-center",
+            spot,
             self.pages_view(style),
             Some(|x, y| Message::Center(Event::PressedAt(x, y))),
             frame_escape,
         )
     }
 
+    pub(in crate::bar) fn card_room_height(&self, spot: &Spot) -> f32 {
+        let bottom = self
+            .outputs
+            .iter()
+            .find(|shown| shown.name == spot.output)
+            .map_or(0.0, |shown| {
+                (shown.height as f32 - CARD_BOTTOM_MARGIN).max(0.0)
+            });
+        let bar_under = Self::height() + self.menu_gap(spot);
+        let under = if self.is_left_out(spot) {
+            bar_under + MENU_GAP + Self::button_height() + 2.0 * meridian_toolkit::MENU_PADDING
+        } else {
+            self.card_buttons.get(spot).map_or(bar_under, |button| {
+                button.y + button.height + self.menu_gap(spot)
+            })
+        };
+        (bottom - under).max(0.0)
+    }
+
     pub(in crate::bar) fn card_frame(
         &self,
         style: &Style,
-        output: &str,
-        kind: &'static str,
+        spot: &Spot,
         content: View<Message>,
         on_press_within: Option<fn(f32, f32) -> Message>,
         on_escape: fn(&meridian_toolkit::Keystroke) -> Option<Message>,
     ) -> View<Message> {
-        let bottom = self
-            .outputs
-            .iter()
-            .find(|shown| shown.name == output)
-            .map_or(0.0, |shown| {
-                (shown.height as f32 - CARD_BOTTOM_MARGIN).max(0.0)
-            });
-        let under = self
-            .card_buttons
-            .get(&(output.to_owned(), kind))
-            .map_or(0.0, |button| button.y + button.height)
-            + MENU_GAP;
         let inside = overlay![content.margin(CARD_PADDING)]
             .radius(CARD_RADIUS)
             .clip()
             .animate(GLIDE);
         // As wide as it is whatever is on it, which is cut short.
-        let width = self.card_across(output);
+        let width = self.card_across(&spot.output);
         card_frame_box(
             width,
-            (bottom - under).max(0.0),
+            self.card_room_height(spot),
             style.motion_style,
             inside.into(),
             on_press_within,
+            on_escape,
+        )
+    }
+
+    pub(in crate::bar) fn framed_card(
+        &self,
+        style: &Style,
+        spot: &Spot,
+        card: View<Message>,
+        on_escape: fn(&meridian_toolkit::Keystroke) -> Option<Message>,
+    ) -> View<Message> {
+        framed_card_box(
+            self.card_room_height(spot),
+            style.motion_style,
+            card,
             on_escape,
         )
     }
@@ -143,7 +161,7 @@ impl Bars {
             .find(|shown| shown.name == output)
             .map(|shown| shown.width as f32);
         let width = status_card_width(output_width, max_width);
-        meridian_toolkit::menu_card(content.min_size(width, 0.0).max_width(width))
+        status_card_box(width, content)
     }
 
     fn card_across(&self, output: &str) -> f32 {
@@ -298,6 +316,10 @@ pub(super) fn status_card_width(output_width: Option<f32>, max_width: f32) -> f3
     })
 }
 
+pub(super) fn status_card_box(width: f32, content: View<Message>) -> View<Message> {
+    meridian_toolkit::menu_card(content.min_size(width, 0.0).max_width(width))
+}
+
 pub(super) fn card_frame_box(
     width: f32,
     room_height: f32,
@@ -310,14 +332,23 @@ pub(super) fn card_frame_box(
         .min_size(width, 0.0)
         .max_width(width)
         .radius(CARD_RADIUS)
-        .part(Tier::Card)
-        .animate(GLIDE)
-        .absorbs_presses();
+        .part(Tier::Card);
     if let Some(pressed) = on_press_within {
         card = card.on_press_within(pressed);
     }
+    framed_card_box(room_height, motion_style, card.into(), on_escape)
+}
+
+pub(super) fn framed_card_box(
+    room_height: f32,
+    motion_style: meridian_motion::MotionStyle,
+    card: View<Message>,
+    on_escape: fn(&meridian_toolkit::Keystroke) -> Option<Message>,
+) -> View<Message> {
     let card = crate::motion::apply_card_pose(
-        card.on_placed(|placed| Message::Card(CardPlace::Body(placed)))
+        card.animate(GLIDE)
+            .absorbs_presses()
+            .on_placed(|placed| Message::Card(CardPlace::Body(placed)))
             .align(Align::Fill, Align::Start),
         motion_style,
         crate::motion::SurfaceAnchor::Top,
@@ -331,6 +362,10 @@ pub(super) fn card_frame_box(
         .on_key(on_escape)
         .on_placed(|placed| Message::Card(CardPlace::Frame(placed)))
         .into()
+}
+
+pub(in crate::bar) fn close_on_escape(keystroke: &meridian_toolkit::Keystroke) -> Option<Message> {
+    (keystroke.pressed && keystroke.keysym == Keysym::Escape).then_some(Message::MenuClosed)
 }
 
 pub(super) fn frame_escape(keystroke: &meridian_toolkit::Keystroke) -> Option<Message> {
