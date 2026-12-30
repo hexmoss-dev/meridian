@@ -160,6 +160,211 @@ fn control_center_level_slider_updates_value_under_shell_glass() {
     assert!(driver.with(|host| { host.events.iter().any(|&(v, _)| (v - 0.75).abs() < 1e-3) }));
 }
 
+struct CenterSlidersHost {
+    brightness: f64,
+    volume: f64,
+    tile_page: usize,
+    muted: usize,
+    opened_outputs: usize,
+    held_settings: usize,
+}
+
+impl meridian_toolkit::surface::Component for CenterSlidersHost {
+    type Message = crate::bar::Message;
+
+    fn update(&mut self, message: crate::bar::Message) {
+        use crate::bar::control_center::{Event, Page};
+        let crate::bar::Message::Center(event) = message else {
+            return;
+        };
+        match event {
+            Event::Slide(Slider::Brightness, value, _) => self.brightness = value,
+            Event::Slide(Slider::Volume, value, _) => self.volume = value,
+            Event::TilesTurned(page) => self.tile_page = page,
+            Event::Mute => self.muted += 1,
+            Event::Open(Page::Outputs) => self.opened_outputs += 1,
+            Event::Held(_) => self.held_settings += 1,
+            _ => {}
+        }
+    }
+
+    fn view(
+        &self,
+        _: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<crate::bar::Message>> {
+        use meridian_toolkit::{
+            Align, Axis, Insets, Widget, WidgetInput, WidgetLayout, carousel, empty, grid, icon,
+            overlay,
+            surface::{WindowOptions, window},
+        };
+
+        use crate::bar::{
+            Bars, Message,
+            control_center::{
+                CARD_ACROSS, CARD_PADDING, Event, Page,
+                controls::CARD_TILES,
+                view::{card_frame_box, frame_escape},
+            },
+        };
+
+        let bright = Bars::level(
+            Slider::Brightness,
+            (
+                icon("display-brightness-symbolic", super::SLIDER_SYMBOL).into(),
+                "Brightness".to_owned(),
+            ),
+            None,
+            (self.brightness, 1.0),
+        );
+        let mute = super::slider_button(
+            "audio-volume-medium-symbolic",
+            "Mute".to_owned(),
+            Event::Mute,
+        );
+        let more = super::slider_button(
+            "go-next-symbolic",
+            "Sound Output".to_owned(),
+            Event::Open(Page::Outputs),
+        );
+        let vol = Bars::level(
+            Slider::Volume,
+            (mute, "Speakers".to_owned()),
+            Some(more),
+            (self.volume, 1.0),
+        );
+        let display_tile = overlay![super::slider_tile(CARD_TILES, vec![bright])]
+            .on_long_press(Message::Center(Event::Held("displays")))
+            .on_secondary_press(|_, _| Message::Center(Event::Held("displays")))
+            .align(Align::Fill, Align::Fill)
+            .cell(0, 0, 2, 1)
+            .key("display");
+        let sound_tile = overlay![super::slider_tile(CARD_TILES, vec![vol])]
+            .on_long_press(Message::Center(Event::Held("sound")))
+            .on_secondary_press(|_, _| Message::Center(Event::Held("sound")))
+            .align(Align::Fill, Align::Fill)
+            .cell(2, 0, 2, 1)
+            .key("sound");
+        let cells: Vec<meridian_toolkit::View<Message>> = vec![
+            display_tile.into(),
+            sound_tile.into(),
+            empty().cell(0, 0, 1, 1),
+            empty().cell(1, 0, 1, 1),
+            empty().cell(2, 0, 1, 1),
+            empty().cell(3, 0, 1, 1),
+        ];
+        let tiles_grid = grid(cells)
+            .grid_spacing(CARD_TILES.spacing, CARD_TILES.spacing)
+            .grid_homogeneous(true, false)
+            .input_overflow()
+            .margin(Insets {
+                left: CARD_PADDING.left,
+                right: CARD_PADDING.right,
+                ..Insets::default()
+            });
+        let pages = carousel(Axis::Across, [tiles_grid.into(), empty()])
+            .page(self.tile_page)
+            .on_page_changed(|page| Message::Center(Event::TilesTurned(page)));
+        let inside = overlay![
+            overlay![pages]
+                .margin(Insets {
+                    left: -CARD_PADDING.left,
+                    right: -CARD_PADDING.right,
+                    ..Insets::default()
+                })
+                .margin(CARD_PADDING)
+        ];
+        let card = card_frame_box(
+            CARD_ACROSS,
+            400.0,
+            meridian_motion::MotionStyle::DepthPeel,
+            inside.into(),
+            Some(|x, y| Message::Center(Event::PressedAt(x, y))),
+            frame_escape,
+        )
+        .align(Align::Start, Align::Start);
+        vec![window("cc-sliders", WindowOptions::default(), card)]
+    }
+}
+
+#[test]
+fn control_center_brightness_and_volume_sliders_respond_to_touch_tap_and_drag_inside_carousel() {
+    use meridian_toolkit::testing::Driver;
+
+    use crate::bar::control_center::CARD_ACROSS;
+
+    let mut driver = Driver::with_size(CARD_ACROSS, 400.0, |_| CenterSlidersHost {
+        brightness: 0.20,
+        volume: 0.20,
+        tile_page: 0,
+        muted: 0,
+        opened_outputs: 0,
+        held_settings: 0,
+    });
+    let mut now = Instant::now();
+
+    // Brightness tile spans x = 12..185 (width 173), y = 12..64 (center y = 38).
+    driver.touch_down(1, 12.0 + 173.0 * 0.75, 38.0, now);
+    now += Duration::from_millis(32);
+    driver.touch_up(1, now);
+    let bright_after_tap = driver.with(|h| h.brightness);
+    assert!(
+        (bright_after_tap - 0.75).abs() < 0.08,
+        "touch tap on brightness slider must set ~0.75, got {bright_after_tap}"
+    );
+
+    now += Duration::from_millis(50);
+    driver.touch_down(2, 12.0 + 173.0 * 0.25, 38.0, now);
+    for frac in [0.45_f32, 0.70, 0.95] {
+        now += Duration::from_millis(16);
+        driver.touch_move(2, 12.0 + 173.0 * frac, 38.0, now);
+    }
+    now += Duration::from_millis(16);
+    driver.touch_up(2, now);
+    let (bright_after_drag, page_after_bright) = driver.with(|h| (h.brightness, h.tile_page));
+    assert!(
+        (bright_after_drag - 0.95).abs() < 0.08,
+        "touch drag on brightness slider must reach ~0.95, got {bright_after_drag}"
+    );
+    assert_eq!(page_after_bright, 0);
+
+    // Volume tile spans x = 195..368 (width 173), y = 12..64 (center y = 38).
+    now += Duration::from_millis(50);
+    driver.touch_down(3, 195.0 + 173.0 * 0.60, 38.0, now);
+    now += Duration::from_millis(32);
+    driver.touch_up(3, now);
+    let vol_after_tap = driver.with(|h| h.volume);
+    assert!(
+        (vol_after_tap - 0.60).abs() < 0.08,
+        "touch tap on volume slider must set ~0.60, got {vol_after_tap}"
+    );
+
+    now += Duration::from_millis(50);
+    driver.touch_down(4, 195.0 + 173.0 * 0.50, 38.0, now);
+    for frac in [0.65_f32, 0.80, 0.90] {
+        now += Duration::from_millis(16);
+        driver.touch_move(4, 195.0 + 173.0 * frac, 38.0, now);
+    }
+    now += Duration::from_millis(16);
+    driver.touch_up(4, now);
+    let (vol_after_drag, page_after_vol) = driver.with(|h| (h.volume, h.tile_page));
+    assert!(
+        (vol_after_drag - 0.90).abs() < 0.08,
+        "touch drag on volume slider must reach ~0.90, got {vol_after_drag}"
+    );
+    assert_eq!(page_after_vol, 0);
+
+    // Mute and Outputs buttons inside the Volume bar still respond to touch taps.
+    now += Duration::from_millis(50);
+    driver.touch_down(5, 195.0 + 24.0, 38.0, now);
+    now += Duration::from_millis(32);
+    driver.touch_up(5, now);
+    now += Duration::from_millis(50);
+    driver.touch_down(6, 368.0 - 20.0, 38.0, now);
+    now += Duration::from_millis(32);
+    driver.touch_up(6, now);
+    assert_eq!(driver.with(|h| (h.muted, h.opened_outputs)), (1, 1));
+}
+
 struct StandaloneHost;
 
 impl meridian_toolkit::surface::Component for StandaloneHost {
