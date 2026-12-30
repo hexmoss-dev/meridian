@@ -280,7 +280,6 @@ pub trait ConnectAdapter {
     fn start_watching(&self);
     fn refresh_snapshot(&self);
     fn refresh_discovery(&self);
-    fn start_pairing(&self);
     fn pair_with_address(&self, address: String, port: u16, code: String);
     fn request_pairing(&self, address: String, port: u16);
     fn accept_pairing_request(&self, session_id: String, peer_name: String);
