@@ -144,25 +144,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let background = page
             .background
             .map_or(paint::WINDOW, crate::view::Paint::Color);
-        let mut shown = if !page.scrolled && !page.under_toolbar && page.toolbar_hidden.is_none() {
-            let bar = toolbar.bar.expect("static visible toolbar");
-            Self::static_page_body(
-                page,
-                bar,
-                bottom_overlay,
-                below,
-                background,
-                bottom_relocation_key,
-            )
-        } else {
-            self.overlay_page_body(
-                page,
-                toolbar,
-                (bottom_overlay, below, bottom_fade),
-                background,
-                bottom_relocation_key,
-            )
-        };
+        let mut shown = self.overlay_page_body(
+            page,
+            toolbar,
+            (bottom_overlay, below, bottom_fade),
+            background,
+            bottom_relocation_key,
+        );
         shown.look_mut().glass_scope = Some(scope);
         match back.filter(|_| mode.binds_back_shortcuts()) {
             Some(back) => shown
@@ -170,37 +158,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 .shortcut("<Alt>Left", back),
             None => shown,
         }
-    }
-
-    #[track_caller]
-    fn static_page_body(
-        page: Page<M>,
-        bar: View<M>,
-        bottom_overlay: Option<View<M>>,
-        below: f32,
-        background: crate::view::Paint,
-        bottom_relocation_key: ((bool, bool, bool), bool),
-    ) -> View<M> {
-        let content = match page.placed {
-            Some(placed) => page.content.on_placed(move |at| placed(at)),
-            None => page.content,
-        };
-        let stacked =
-            add_vertical_margin(Self::stack_with_pinned(page.pinned, content), 0.0, below);
-        let below_bar: View<M> = match page.sticky_overlay {
-            Some(sticky) => {
-                crate::overlay![stacked.expand(), sticky.align(Align::Fill, Align::Start)].into()
-            }
-            None => stacked,
-        };
-        let body_area = crate::overlay![below_bar.expand(), ..bottom_overlay]
-            .expand()
-            .transition_on_resize(Spring::SWIFT, bottom_relocation_key);
-        crate::column![bar, body_area]
-            .expand()
-            .clip()
-            .background(background)
-            .into()
     }
 
     #[track_caller]

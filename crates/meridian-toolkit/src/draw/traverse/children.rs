@@ -11,15 +11,16 @@ use crate::{
     view::FadePose,
 };
 
-struct ChildrenPass<'a> {
-    drawn: bool,
-    is_stack: bool,
+pub(super) struct ChildrenPass<'a> {
+    pub(super) drawn: bool,
+    pub(super) root_drawn: bool,
+    pub(super) is_stack: bool,
     room: f32,
     cut_spring: Option<Spring>,
-    stack_in: Option<(Spring, FadePose)>,
+    pub(super) stack_in: Option<(Spring, FadePose)>,
     stack_out: Option<(Spring, FadePose)>,
-    parent_fade: Option<ParentFade>,
-    folds: &'a Folds,
+    pub(super) parent_fade: Option<ParentFade>,
+    pub(super) folds: &'a Folds,
 }
 
 impl Drawing<'_> {
@@ -131,6 +132,7 @@ impl Drawing<'_> {
             .filter(|_| matches!(node.shown, Shown::Scroll(_)));
         let pass = ChildrenPass {
             drawn,
+            root_drawn: self.mode.root_drawn,
             is_stack: matches!(node.shown, Shown::Stack { .. }),
             room: node.place.height,
             cut_spring,
@@ -249,15 +251,7 @@ impl Drawing<'_> {
         let fade = if self.mode.snap_layout && self.transition.is_none() {
             None
         } else {
-            entering_fade(
-                child,
-                pass.drawn,
-                attached,
-                pass.is_stack,
-                pass.stack_in,
-                pass.parent_fade,
-                pass.folds,
-            )
+            entering_fade(child, attached, pass)
         };
         child.leaving = None;
         ids.push(self.node_in(child, fade, sticky_top).0);

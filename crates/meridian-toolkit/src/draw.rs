@@ -337,6 +337,7 @@ pub(crate) struct DrawMode {
     pub(crate) recolor_all: bool,
     pub(crate) corner_morph: Option<Spring>,
     pub(crate) touch_reveal: bool,
+    pub(crate) root_drawn: bool,
 }
 
 pub(crate) struct Drawing<'a> {
@@ -478,6 +479,7 @@ impl Drawing<'_> {
     }
 
     pub(crate) fn root<M>(&mut self, root: &mut Node<M>, fade: Option<Fade>) -> (NodeId, bool) {
+        self.mode.root_drawn = root.sent.group.is_some();
         let rev_before = self.ids.revision;
         animate::mark_starting_folds(root);
         let drawn = self.node(root, fade);
@@ -887,6 +889,27 @@ pub(crate) fn drawn_with_mode<M>(
     mode: DrawMode,
     cancel_resize: bool,
 ) {
+    drawn_with_gone(
+        node,
+        &mut Vec::new(),
+        typesetter,
+        ids,
+        edits,
+        mode,
+        cancel_resize,
+    );
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn drawn_with_gone<M>(
+    node: &mut Node<M>,
+    gone: &mut Vec<Node<M>>,
+    typesetter: &mut Typesetter,
+    ids: &mut Ids,
+    edits: &mut Vec<Edit>,
+    mode: DrawMode,
+    cancel_resize: bool,
+) {
     let mut drawing = Drawing {
         typesetter,
         fonts: &mut Unnamed,
@@ -912,6 +935,9 @@ pub(crate) fn drawn_with_mode<M>(
         blinks_until: None,
         surface: None,
     };
+    for dropped in gone.drain(..) {
+        drawing.forget(dropped);
+    }
     if cancel_resize {
         drawing.cancel_layout_transitions(node);
     }

@@ -611,6 +611,9 @@ impl<M> Node<M> {
                 changed |= c;
                 structure_changed |= s;
             }
+            if !self.departing.is_empty() && self.children.iter().any(has_remount_fade_descendant) {
+                self.prune_hoisted_departing(gone);
+            }
             return (changed, structure_changed);
         }
         (
@@ -644,6 +647,12 @@ impl<M> Node<M> {
             let child = if let Some(mut node) = found {
                 changed |= node.update_with(view, gone, child_slide_out, styler).0;
                 node
+            } else if let Some(mut node) = self.reclaim_departing(&view) {
+                changed = true;
+                let _ = node.update_with(view, gone, child_slide_out, styler);
+                node.sent.drawn_from = None;
+                node.sent.subtree_clean = false;
+                node
             } else {
                 changed = true;
                 let mut node = Self::new_with_popover_styler(view, styler);
@@ -658,53 +667,94 @@ impl<M> Node<M> {
             self.children.push(child);
         }
         self.prune_departing(slide_out, &mounted_keys, gone);
-        // A crossfading stack fades out a view taken off it as it would
-        // one it hid.
+        let has_live_remount_fader = self.children.iter().any(has_remount_fade_descendant);
+        if has_live_remount_fader {
+            self.prune_hoisted_departing(gone);
+        }
+        self.retire_removed_children(kept, slide_out, has_live_remount_fader, gone);
+        changed
+    }
+
+    fn reclaim_departing(&mut self, view: &View<M>) -> Option<Self> {
+        let key = view.key?;
+        if !view.look.fade_reversible {
+            return None;
+        }
+        let target_sort = sort(&view.kind);
+        let idx = self.departing.iter().position(|dep| {
+            !dep.slide_out
+                && dep.node.key == Some(key)
+                && dep.node.sort() == target_sort
+                && same_site(dep.node.site, view.site)
+        })?;
+        Some(self.departing.remove(idx).node)
+    }
+
+    fn prune_hoisted_departing(&mut self, gone: &mut Vec<Self>) {
+        gone.extend(
+            self.departing
+                .extract_if(.., |dep| dep.node.look.fade_across_remount)
+                .map(|dep| dep.node),
+        );
+    }
+
+    fn retire_removed_children(
+        &mut self,
+        kept: Vec<Option<Self>>,
+        slide_out: bool,
+        has_live_remount_fader: bool,
+        gone: &mut Vec<Self>,
+    ) {
         let crossfade = match self.shown {
             Shown::Stack {
                 crossfade, slide, ..
             } => crossfade.or(slide.map(|(spring, _)| spring)),
             _ => None,
         };
-        // Handle-dragged reorder cards lift removed rows into the floating
-        // overlay, so retiring them immediately avoids ghost fades behind the slot.
         let suppress_depart = self.handlers.get().is_some_and(|h| h.dragged_by_handle);
+        let live_len = self.children.len();
+        let mut had_drawn_remount_fader = false;
         for (at, node) in kept.into_iter().enumerate() {
-            let Some(node) = node else {
-                continue;
-            };
+            let Some(mut node) = node else { continue };
             if suppress_depart {
                 gone.push(node);
                 continue;
             }
-            if slide_out && node.sent.group.is_some() && at >= self.children.len() {
-                self.departing.push(Departing {
+            if slide_out && node.sent.group.is_some() && at >= live_len {
+                self.departing.push(departing_entry(
                     at,
-                    spring: meridian_motion::Spring::SMOOTH,
+                    meridian_motion::Spring::SMOOTH,
                     node,
-                    cookie: None,
-                    shift: Point::default(),
-                    slide_out: true,
-                });
+                    true,
+                ));
                 continue;
             }
-            match (node.look.spring)
+            if let Some(spring) = (node.look.spring)
                 .or(node.look.fade.map(|fade| fade.spring))
                 .or(crossfade)
                 .filter(|_| node.sent.group.is_some())
             {
-                Some(spring) => self.departing.push(Departing {
-                    at,
-                    spring,
-                    node,
-                    cookie: None,
-                    shift: Point::default(),
-                    slide_out: false,
-                }),
-                None => gone.push(node),
+                self.departing
+                    .push(departing_entry(at, spring, node, false));
+                continue;
+            }
+            if has_live_remount_fader {
+                had_drawn_remount_fader |= has_drawn_remount_fade_descendant(&node);
+            } else {
+                extract_hoisted_departing(
+                    &mut node,
+                    Point::default(),
+                    live_len,
+                    &mut self.departing,
+                );
+            }
+            gone.push(node);
+        }
+        if has_live_remount_fader && had_drawn_remount_fader {
+            for child in &mut self.children {
+                clear_remount_fade_in(child);
             }
         }
-        changed
     }
 
     fn prune_departing(
@@ -734,6 +784,90 @@ impl<M> Node<M> {
                 })
                 .map(|dep| dep.node),
         );
+    }
+}
+
+fn departing_entry<M>(
+    at: usize,
+    spring: meridian_motion::Spring,
+    node: Node<M>,
+    slide_out: bool,
+) -> Departing<M> {
+    Departing {
+        at,
+        spring,
+        node,
+        cookie: None,
+        shift: Point::default(),
+        slide_out,
+    }
+}
+
+fn shift_hoisted_node<M>(node: &mut Node<M>, origin: Point) {
+    node.place.x += origin.x;
+    node.place.y += origin.y;
+    node.sent.drawn_from = None;
+    node.sent.subtree_clean = false;
+}
+
+fn has_remount_fade_descendant<M>(node: &Node<M>) -> bool {
+    node.look.fade_across_remount || node.children.iter().any(has_remount_fade_descendant)
+}
+
+fn has_drawn_remount_fade_descendant<M>(node: &Node<M>) -> bool {
+    (node.look.fade_across_remount && node.sent.group.is_some())
+        || node.children.iter().any(has_drawn_remount_fade_descendant)
+}
+
+fn clear_remount_fade_in<M>(node: &mut Node<M>) {
+    if node.look.fade_across_remount && node.sent.group.is_none() {
+        node.sent.skip_remount_fade_in = true;
+    }
+    for child in &mut node.children {
+        clear_remount_fade_in(child);
+    }
+}
+
+fn extract_hoisted_departing<M>(
+    node: &mut Node<M>,
+    origin: Point,
+    hoist_at: usize,
+    out: &mut Vec<Departing<M>>,
+) {
+    if matches!(node.shown, Shown::Scroll(_)) {
+        return;
+    }
+    let here = Point {
+        x: origin.x + node.place.x,
+        y: origin.y + node.place.y,
+    };
+    let mut idx = 0;
+    while idx < node.children.len() {
+        if node.children[idx].look.fade_across_remount
+            && node.children[idx].sent.group.is_some()
+            && let Some(fade) = node.children[idx].look.fade
+        {
+            let mut hoisted = node.children.remove(idx);
+            shift_hoisted_node(&mut hoisted, here);
+            out.push(departing_entry(hoist_at, fade.spring, hoisted, false));
+            continue;
+        }
+        extract_hoisted_departing(&mut node.children[idx], here, hoist_at, out);
+        idx += 1;
+    }
+    let mut dep_idx = 0;
+    while dep_idx < node.departing.len() {
+        if node.departing[dep_idx].node.look.fade_across_remount
+            && node.departing[dep_idx].node.sent.group.is_some()
+        {
+            let mut dep = node.departing.remove(dep_idx);
+            shift_hoisted_node(&mut dep.node, here);
+            dep.at = hoist_at;
+            out.push(dep);
+            continue;
+        }
+        extract_hoisted_departing(&mut node.departing[dep_idx].node, here, hoist_at, out);
+        dep_idx += 1;
     }
 }
 

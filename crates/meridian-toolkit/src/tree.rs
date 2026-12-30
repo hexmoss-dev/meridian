@@ -202,6 +202,7 @@ pub(crate) struct Sent {
     pub(crate) turned: bool,
     pub(crate) turn_until: Option<Instant>,
     pub(crate) pose_hidden: bool,
+    pub(crate) skip_remount_fade_in: bool,
     pub(crate) pulse: Option<([f32; 4], Option<u32>)>,
     pub(crate) listed: bool,
     pub(crate) drawn_from: Option<DrawnFrom>,
