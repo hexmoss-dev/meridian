@@ -1156,3 +1156,81 @@ fn replacing_desktop_shortcut_with_app_shortcut_binds_after_compositor_reload() 
         ["Activated", "Deactivated"]
     );
 }
+
+#[test]
+fn declined_app_is_not_prompted_again_until_reset_in_settings() {
+    let shortcuts = Shortcuts::start();
+    let first = shortcuts.create(APP);
+    let (code, _) = shortcuts.bind(&first, &[("mute", "Mute", "CTRL+ALT+m")], Some(&["Escape"]));
+    assert_eq!(code, 1);
+    assert_eq!(shortcuts.kept(), [""; 0]);
+    assert_eq!(
+        shortcuts
+            .portal
+            .session
+            .config()
+            .get::<groups::Shortcuts>()
+            .denied_apps,
+        [APP],
+        "declining the prompt must persist app_id in denied_apps"
+    );
+    shortcuts.close(&first);
+
+    // Relaunching the declined app returns Cancelled immediately without prompting.
+    let second = shortcuts.create(APP);
+    let (code2, _) = shortcuts.bind(&second, &[("mute", "Mute", "CTRL+ALT+m")], None);
+    assert_eq!(code2, 1);
+    assert_eq!(shortcuts.portal.dialogs("Shortcuts"), 0);
+    shortcuts.close(&second);
+
+    // Closing a session mid-prompt must not record the app as declined.
+    let other = shortcuts.create(OTHER_APP);
+    let pending = shortcuts.start_bind(&other, &[("note", "New Note", "CTRL+ALT+n")]);
+    shortcuts
+        .portal
+        .session
+        .compositor()
+        .wait_window("Shortcuts");
+    shortcuts.close(&other);
+    let (other_code, _) = response(&pending);
+    assert_eq!(other_code, 2);
+    wait_until("the Shortcuts dialog closed", || {
+        shortcuts.portal.dialogs("Shortcuts") == 0
+    });
+    assert_eq!(
+        shortcuts
+            .portal
+            .session
+            .config()
+            .get::<groups::Shortcuts>()
+            .denied_apps,
+        [APP],
+        "closing a session must not add the app to denied_apps"
+    );
+
+    // Clearing denied_apps (as Settings Reset does) lets the app prompt again.
+    shortcuts
+        .portal
+        .session
+        .config()
+        .update(|kept: &mut groups::Shortcuts| kept.denied_apps.clear())
+        .expect("cleared denied_apps");
+
+    let third = shortcuts.create(APP);
+    let (code3, described) = shortcuts.bind(
+        &third,
+        &[("mute", "Mute", "CTRL+ALT+m")],
+        Some(&["Tab", "space"]),
+    );
+    assert_eq!(code3, 0);
+    assert_eq!(triggers(&described), pairs(&[("mute", "Ctrl+Alt+M")]));
+    assert_eq!(
+        shortcuts
+            .portal
+            .session
+            .config()
+            .get::<groups::Shortcuts>()
+            .denied_apps,
+        [""; 0]
+    );
+}

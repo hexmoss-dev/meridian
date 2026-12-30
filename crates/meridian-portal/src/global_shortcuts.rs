@@ -26,8 +26,8 @@ use zbus::{ObjectPath, OwnedObjectPath};
 
 use self::{
     sync::{
-        SYNC_TIMEOUT, activation_token, open_settings, save_allowed, sync_kept_descriptions,
-        sync_kept_sessions, take_keys,
+        SYNC_TIMEOUT, activation_token, open_settings, save_allowed, save_denied,
+        sync_kept_descriptions, sync_kept_sessions, take_keys,
     },
     triggers::{Asked, SESSION_RESERVED, accelerators_match, asked_of},
 };
@@ -98,6 +98,8 @@ const MAX_SHORTCUTS_PER_APP: usize = 64;
 // Caps queued BindShortcuts tasks per session so repeated calls cannot grow
 // tasks or cancellation channels unboundedly.
 const MAX_PENDING_BINDS: usize = 8;
+// Caps persisted declined app IDs so untrusted callers cannot grow shortcuts.toml unboundedly.
+const MAX_DENIED_APPS: usize = 256;
 // Rate-limits spawning meridian-settings from ConfigureShortcuts.
 const CONFIGURE_COOLDOWN: Duration = Duration::from_secs(2);
 
@@ -106,6 +108,46 @@ type Described = Vec<(String, Properties)>;
 enum Approval {
     Granted(Vec<(String, String)>),
     Refused(Response),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskOutcome {
+    Grant,
+    Deny { persist: bool },
+    Aborted,
+}
+
+fn classify_ask_outcome(granted: Option<bool>, active: bool, app_id: &str) -> AskOutcome {
+    match granted {
+        Some(true) if active => AskOutcome::Grant,
+        Some(false) if active => AskOutcome::Deny {
+            persist: !app_id.is_empty(),
+        },
+        Some(true | false) | None => AskOutcome::Aborted,
+    }
+}
+
+fn is_denied_app(app_id: &str, denied_apps: &[String]) -> bool {
+    !app_id.is_empty() && denied_apps.iter().any(|denied| denied == app_id)
+}
+
+fn changed_descriptions(
+    app_id: &str,
+    asked: &[Asked],
+    kept: &[AppShortcut],
+) -> HashMap<String, String> {
+    asked
+        .iter()
+        .filter(|item| !item.description.is_empty())
+        .filter(|item| {
+            kept.iter().any(|existing| {
+                existing.app_id == app_id
+                    && existing.id == item.id
+                    && existing.description != item.description
+            })
+        })
+        .map(|item| (item.id.clone(), item.description.clone()))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -481,10 +523,15 @@ impl Shortcuts {
         let granted = request
             .unless_closed_or(closed, ask(&session.app_id, &proposed, parent_window))
             .await;
-        match granted {
-            Some(true) if self.is_active(session) => {}
-            Some(false) => return Approval::Refused(Response::Cancelled),
-            Some(true) | None => return Approval::Refused(Response::Other),
+        match classify_ask_outcome(granted, self.is_active(session), &session.app_id) {
+            AskOutcome::Grant => {}
+            AskOutcome::Deny { persist } => {
+                if persist {
+                    save_denied(&session.app_id).await;
+                }
+                return Approval::Refused(Response::Cancelled);
+            }
+            AskOutcome::Aborted => return Approval::Refused(Response::Other),
         }
         if !session.app_id.is_empty() {
             save_allowed(&session.app_id, &proposed).await;
@@ -528,6 +575,12 @@ impl Shortcuts {
         if !self.is_active(session) {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         }
+        if is_denied_app(&session.app_id, &kept.denied_apps) {
+            return Ok(portal::response(
+                Response::Cancelled,
+                portal::Results::new(),
+            ));
+        }
         let remembers = !session.app_id.is_empty();
         let mut chosen: HashMap<String, String> = kept
             .apps
@@ -561,18 +614,7 @@ impl Shortcuts {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         }
         if remembers {
-            let description_updates: HashMap<String, String> = asked
-                .iter()
-                .filter(|item| !item.description.is_empty())
-                .filter(|item| {
-                    kept.apps.iter().any(|existing| {
-                        existing.app_id == session.app_id
-                            && existing.id == item.id
-                            && existing.description != item.description
-                    })
-                })
-                .map(|item| (item.id.clone(), item.description.clone()))
-                .collect();
+            let description_updates = changed_descriptions(&session.app_id, &asked, &kept.apps);
             if !description_updates.is_empty() {
                 sync_kept_descriptions(&session.app_id, description_updates).await;
                 if !self.is_active(session) {
@@ -580,6 +622,19 @@ impl Shortcuts {
                 }
             }
         }
+        Ok(self
+            .commit_bound_shortcuts(&mut request, &wayland, session, asked, chosen)
+            .await)
+    }
+
+    async fn commit_bound_shortcuts(
+        &self,
+        request: &mut Request,
+        wayland: &Wayland,
+        session: &Rc<AppSession>,
+        asked: Vec<Asked>,
+        mut chosen: HashMap<String, String>,
+    ) -> Return {
         let held = asked
             .into_iter()
             .map(|asked| Held {
@@ -594,17 +649,17 @@ impl Shortcuts {
         let synced = request
             .unless_closed_or(
                 closed,
-                meridian_loop::within(SYNC_TIMEOUT, take_keys(&wayland, session, |_| true)),
+                meridian_loop::within(SYNC_TIMEOUT, take_keys(wayland, session, |_| true)),
             )
             .await
             .flatten();
         if synced.is_none() || !self.is_active(session) {
             session.held.borrow_mut().clear();
             wayland.flush();
-            return Ok(portal::response(Response::Other, portal::Results::new()));
+            return portal::response(Response::Other, portal::Results::new());
         }
         session.bound_once.set(true);
-        Ok(portal::response(Response::Success, session.results()))
+        portal::response(Response::Success, session.results())
     }
 
     fn follow_kept(&self) {

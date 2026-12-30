@@ -105,9 +105,12 @@ The Keyboard Shortcuts page adds shortcuts that run a command, each with a name,
 a command run by `/bin/sh`, and the keys.
 
 Apps can ask for shortcuts that work whatever window is in front, through the
-global shortcuts portal. The first time an app asks, Meridian asks you which
-keys to give it; what you chose is listed on the same page, where it can be
-changed or unbound.
+global shortcuts portal. The first time an app asks, Meridian asks whether to
+allow its shortcuts. Allowed shortcuts appear on the Keyboard Shortcuts page,
+where they can be changed, unbound, or removed. If you deny the request,
+Meridian remembers that choice and does not prompt again on later launches; the
+app appears under Apps on the Keyboard Shortcuts page with a Reset button so it
+can ask again.
 
 When an app holds the shortcuts for itself, as virtual machines and remote
 desktops do while they have the keyboard, Super+Escape or Super+Insert takes them back.

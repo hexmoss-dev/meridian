@@ -12,7 +12,7 @@ use meridian_config::{
 };
 use zbus::ObjectPath;
 
-use super::{AppSession, Held, NAME, Proposed, Shortcuts, desktop_conflict};
+use super::{AppSession, Held, MAX_DENIED_APPS, NAME, Proposed, Shortcuts, desktop_conflict};
 use crate::{
     options,
     portal::{Bus, OBJECT_PATH, Properties},
@@ -353,10 +353,35 @@ fn refused_retry_entries(
     )
 }
 
-pub(super) fn apply_saved_shortcuts(apps: &mut Vec<AppShortcut>, updates: &[AppShortcut]) -> bool {
-    let mut changed = false;
+pub(super) fn record_denied_app(denied: &mut Vec<String>, app_id: &str) -> bool {
+    if app_id.is_empty()
+        || denied.len() >= MAX_DENIED_APPS
+        || denied.iter().any(|existing| existing == app_id)
+    {
+        return false;
+    }
+    denied.push(app_id.to_owned());
+    true
+}
+
+pub(super) fn clear_denied_app(denied: &mut Vec<String>, app_id: &str) -> bool {
+    if app_id.is_empty() {
+        return false;
+    }
+    let before = denied.len();
+    denied.retain(|existing| existing != app_id);
+    denied.len() != before
+}
+
+pub(super) fn apply_saved_shortcuts(
+    shortcuts: &mut groups::Shortcuts,
+    app_id: &str,
+    updates: &[AppShortcut],
+) -> bool {
+    let mut changed = clear_denied_app(&mut shortcuts.denied_apps, app_id);
     for entry in updates {
-        if let Some(existing) = apps
+        if let Some(existing) = shortcuts
+            .apps
             .iter_mut()
             .find(|existing| existing.app_id == entry.app_id && existing.id == entry.id)
         {
@@ -365,7 +390,7 @@ pub(super) fn apply_saved_shortcuts(apps: &mut Vec<AppShortcut>, updates: &[AppS
                 changed = true;
             }
         } else {
-            apps.push(entry.clone());
+            shortcuts.apps.push(entry.clone());
             changed = true;
         }
     }
@@ -391,10 +416,11 @@ pub(super) fn apply_kept_descriptions(
 }
 
 pub(super) async fn save_allowed(app_id: &str, proposed: &[Proposed]) {
+    let app_id = app_id.to_owned();
     let allowed: Vec<AppShortcut> = proposed
         .iter()
         .map(|entry| AppShortcut {
-            app_id: app_id.to_owned(),
+            app_id: app_id.clone(),
             id: entry.id.clone(),
             description: entry.description.clone(),
             accelerator: entry.accelerator.clone(),
@@ -402,7 +428,7 @@ pub(super) async fn save_allowed(app_id: &str, proposed: &[Proposed]) {
         .collect();
     let kept = meridian_loop::off_thread(move || {
         Store::desktop().update(|shortcuts: &mut groups::Shortcuts| {
-            apply_saved_shortcuts(&mut shortcuts.apps, &allowed);
+            apply_saved_shortcuts(shortcuts, &app_id, &allowed);
         })
     })
     .await;
@@ -410,6 +436,24 @@ pub(super) async fn save_allowed(app_id: &str, proposed: &[Proposed]) {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => tracing::warn!("cannot keep the shortcuts allowed: {error}"),
         Err(_) => tracing::warn!("saving allowed shortcuts panicked"),
+    }
+}
+
+pub(super) async fn save_denied(app_id: &str) {
+    if app_id.is_empty() {
+        return;
+    }
+    let app_id = app_id.to_owned();
+    let saved = meridian_loop::off_thread(move || {
+        Store::desktop().update(|shortcuts: &mut groups::Shortcuts| {
+            record_denied_app(&mut shortcuts.denied_apps, &app_id);
+        })
+    })
+    .await;
+    match saved {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!("cannot keep declined global shortcuts app: {error}"),
+        Err(_) => tracing::warn!("saving declined global shortcuts app panicked"),
     }
 }
 

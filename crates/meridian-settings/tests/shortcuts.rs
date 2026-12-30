@@ -291,7 +291,8 @@ fn an_apps_shortcut_removed_is_asked_for_again() {
     settings.click_to_open(x, y);
     settings.click_within(&[(Role::Alert, "Remove “Mute”?")], Role::Button, "Remove");
     wait_until("the app's shortcut gone", || {
-        kept(&settings).apps.is_empty()
+        let current = kept(&settings);
+        current.apps.is_empty() && current.denied_apps.is_empty()
     });
 }
 
@@ -304,5 +305,30 @@ fn an_apps_shortcut_replaces_a_desktop_shortcut_atomically() {
     settings.click_on(Role::Button, "Replace");
     wait_until("the app's shortcut took minimize's chord", || {
         kept(&settings).apps == [mute("<Super>h")] && of(&settings, "minimize").is_empty()
+    });
+}
+
+#[test]
+fn a_declined_app_is_shown_and_reset_in_apps_section() {
+    let height = APPS_HEIGHT + 80;
+    let settings = Settings::start(Session::builder().size(1600, height).config(
+        |kept: &mut Shortcuts| {
+            kept.denied_apps = vec![
+                "org.example.Talk".to_owned(),
+                "org.example.Notes".to_owned(),
+            ];
+        },
+    ))
+    .tall(height);
+    settings.open(Page::Shortcuts);
+
+    let (x, y) = settings.place_within(
+        &[APPS, (Role::Panel, "org.example.Talk")],
+        Role::Button,
+        "Reset",
+    );
+    settings.click_to_open(x, y);
+    wait_until("only Talk removed from denied_apps", || {
+        kept(&settings).denied_apps == ["org.example.Notes"]
     });
 }

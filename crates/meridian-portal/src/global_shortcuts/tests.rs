@@ -4,11 +4,11 @@ use meridian_loop::bus::error;
 use crate::portal::{self, Properties};
 
 use super::{
-    CONFIGURE_COOLDOWN, ConflictSource, Held, MAX_SESSIONS, Proposed, allow_configure,
-    propose_shortcuts, question_shortcuts,
+    AskOutcome, CONFIGURE_COOLDOWN, ConflictSource, Held, MAX_DENIED_APPS, MAX_SESSIONS, Proposed,
+    allow_configure, classify_ask_outcome, is_denied_app, propose_shortcuts, question_shortcuts,
     sync::{
-        activation_token, apply_kept_descriptions, apply_saved_shortcuts, refused_retry_ids,
-        settings_command, sync_held_accelerators,
+        activation_token, apply_kept_descriptions, apply_saved_shortcuts, clear_denied_app,
+        record_denied_app, refused_retry_ids, settings_command, sync_held_accelerators,
     },
     triggers::{Asked, accelerator_of, accelerators_match, asked_of},
     validate_create,
@@ -509,9 +509,17 @@ fn saved_and_kept_descriptions_update_without_clobbering_other_apps() {
         description: "Play / Restart".to_owned(),
         accelerator: String::new(),
     }];
-    assert!(apply_saved_shortcuts(&mut apps, &added));
-    assert_eq!(apps.len(), 3);
-    assert_eq!(apps[2].description, "Play / Restart");
+    let mut shortcuts = groups::Shortcuts {
+        apps,
+        ..groups::Shortcuts::default()
+    };
+    assert!(apply_saved_shortcuts(
+        &mut shortcuts,
+        "org.example.Pulse",
+        &added
+    ));
+    assert_eq!(shortcuts.apps.len(), 3);
+    assert_eq!(shortcuts.apps[2].description, "Play / Restart");
 }
 
 #[test]
@@ -550,5 +558,105 @@ fn refused_retry_ids_only_selects_non_conflicting_refused_entries() {
     assert_eq!(
         retry,
         vec![("free-race".to_owned(), "<Control><Alt>c".to_owned())]
+    );
+}
+
+#[test]
+fn is_denied_app_matches_persisted_ids_and_ignores_empty() {
+    let denied = vec![
+        String::new(),
+        "org.example.Talk".to_owned(),
+        "org.example.Notes".to_owned(),
+    ];
+    assert!(is_denied_app("org.example.Talk", &denied));
+    assert!(is_denied_app("org.example.Notes", &denied));
+    assert!(!is_denied_app("org.example.Other", &denied));
+    assert!(!is_denied_app("", &denied));
+}
+
+#[test]
+fn record_denied_app_deduplicates_rejects_empty_and_caps_at_max() {
+    let mut denied = Vec::new();
+    assert!(!record_denied_app(&mut denied, ""));
+    assert_eq!(denied, [""; 0]);
+
+    assert!(record_denied_app(&mut denied, "org.example.App0"));
+    assert!(!record_denied_app(&mut denied, "org.example.App0"));
+    assert_eq!(denied, ["org.example.App0"]);
+
+    for index in 1..MAX_DENIED_APPS {
+        assert!(record_denied_app(
+            &mut denied,
+            &format!("org.example.App{index}")
+        ));
+    }
+    assert_eq!(denied.len(), MAX_DENIED_APPS);
+    assert!(!record_denied_app(&mut denied, "org.example.Overflow"));
+    assert_eq!(denied.len(), MAX_DENIED_APPS);
+}
+
+#[test]
+fn save_allowed_and_clear_denied_app_remove_app_from_denied_apps() {
+    let mut denied = vec![
+        "org.example.Talk".to_owned(),
+        "org.example.Notes".to_owned(),
+        "org.example.Talk".to_owned(),
+    ];
+    assert!(!clear_denied_app(&mut denied, ""));
+    assert!(!clear_denied_app(&mut denied, "org.example.Missing"));
+    assert!(clear_denied_app(&mut denied, "org.example.Talk"));
+    assert_eq!(denied, ["org.example.Notes"]);
+
+    let mut shortcuts = groups::Shortcuts {
+        denied_apps: vec![
+            "org.example.Pulse".to_owned(),
+            "org.example.Other".to_owned(),
+        ],
+        ..groups::Shortcuts::default()
+    };
+    let granted = vec![AppShortcut {
+        app_id: "org.example.Pulse".to_owned(),
+        id: "mute".to_owned(),
+        description: "Mute".to_owned(),
+        accelerator: "<Control><Alt>m".to_owned(),
+    }];
+    assert!(apply_saved_shortcuts(
+        &mut shortcuts,
+        "org.example.Pulse",
+        &granted
+    ));
+    assert_eq!(shortcuts.denied_apps, ["org.example.Other"]);
+    assert_eq!(shortcuts.apps, granted);
+}
+
+#[test]
+fn classify_ask_outcome_persists_only_active_explicit_refusal() {
+    assert_eq!(
+        classify_ask_outcome(Some(true), true, "org.example.Talk"),
+        AskOutcome::Grant
+    );
+    assert_eq!(
+        classify_ask_outcome(Some(true), false, "org.example.Talk"),
+        AskOutcome::Aborted
+    );
+    assert_eq!(
+        classify_ask_outcome(Some(false), true, "org.example.Talk"),
+        AskOutcome::Deny { persist: true }
+    );
+    assert_eq!(
+        classify_ask_outcome(Some(false), true, ""),
+        AskOutcome::Deny { persist: false }
+    );
+    assert_eq!(
+        classify_ask_outcome(Some(false), false, "org.example.Talk"),
+        AskOutcome::Aborted
+    );
+    assert_eq!(
+        classify_ask_outcome(None, true, "org.example.Talk"),
+        AskOutcome::Aborted
+    );
+    assert_eq!(
+        classify_ask_outcome(None, false, "org.example.Talk"),
+        AskOutcome::Aborted
     );
 }
