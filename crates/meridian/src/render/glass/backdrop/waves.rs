@@ -376,16 +376,18 @@ fn try_reuse_clean_atlas(
     if !live || entry.fourcc != fourcc {
         return None;
     }
-    if let (Some(new_within), Some(base_within)) = (area.tracked_within, entry.base_within) {
+    if intra_window
+        && let (Some(new_within), Some(base_within)) = (area.tracked_within, entry.base_within)
+    {
         let intra = IntraArea {
             needed: area.needed,
             base_within,
             new_within,
         };
-        if let Some(id) = reuse_atlas_intra_window(entry, cluster, intra, below, intra_window) {
+        if let Some(id) = reuse_atlas_intra_window(entry, cluster, intra, below) {
             return Some(id);
         }
-        if intra_window && new_within.size != base_within.size {
+        if new_within.size != base_within.size {
             return None;
         }
     }
@@ -406,41 +408,12 @@ fn try_reuse_clean_atlas(
     None
 }
 
-fn reuse_atlas_stretched_behind_window(
-    entry: &mut AtlasGlazed,
-    cluster: &Cluster,
-    area: IntraArea,
-) -> Option<Id> {
-    if !cluster.stretched || !blur_at_least(entry.blur, cluster.blur) {
-        return None;
-    }
-    let sample_bounds = cluster.sample_bounds?;
-    let mapped_valid = map_rect(entry.slot.output_area, area.base_within, area.new_within);
-    let required = sample_bounds
-        .intersection(area.new_within)
-        .unwrap_or(sample_bounds);
-    if !grown(mapped_valid, SCALED_VALID_SLACK).contains_rect(required) {
-        return None;
-    }
-    entry.display_area = Some(map_rect(
-        entry.slot.virtual_area,
-        area.base_within,
-        area.new_within,
-    ));
-    entry.display_content = Some(mapped_valid);
-    Some(entry.atlas_id)
-}
-
 fn reuse_atlas_intra_window(
     entry: &mut AtlasGlazed,
     cluster: &Cluster,
     area: IntraArea,
     below: &[OutputElement],
-    intra_window: bool,
 ) -> Option<Id> {
-    if !intra_window {
-        return reuse_atlas_stretched_behind_window(entry, cluster, area);
-    }
     if area.new_within.size != area.base_within.size {
         if !blur_at_least(entry.blur, cluster.blur)
             || !cluster.stretched

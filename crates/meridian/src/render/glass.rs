@@ -975,17 +975,7 @@ pub fn frosted_from_texture(
         "frosted wallpaper",
         (dims.0.cast_signed(), dims.1.cast_signed()),
     )?;
-    encode(renderer, blurred, &encoded)?;
-    if scrim[3] > 0.0 {
-        let mut frame = renderer.frame(&encoded, dims)?;
-        frame.solid(
-            [[2.0, 0.0], [0.0, 2.0], [-1.0, -1.0]],
-            &[[0.0, 0.0, 1.0, 1.0]],
-            scrim,
-            true,
-        );
-        frame.record()?;
-    }
+    encode(renderer, blurred, &encoded, scrim)?;
     let linear_dims = (
         ((dims.0.cast_signed() + 1) / 2).max(1),
         ((dims.1.cast_signed() + 1) / 2).max(1),
@@ -1009,8 +999,8 @@ pub fn frosted_from_texture(
     Ok((encoded, linear))
 }
 
-/// Draws `blurred`, in light, into `encoded`, encoded again to be drawn as a
-/// picture.
+/// Draws `blurred`, in light, into `encoded`, encoded again with optional
+/// premultiplied `scrim` composited in the same pass.
 ///
 /// # Errors
 /// When the GPU refuses the pass.
@@ -1018,10 +1008,11 @@ fn encode(
     renderer: &mut Renderer,
     blurred: &Texture,
     encoded: &Texture,
+    scrim: [f32; 4],
 ) -> Result<(), VulkanError> {
     let (width, height) = encoded.size();
     let size = Size::<f64, Physical>::from((f64::from(width), f64::from(height)));
-    let params = pane_params(
+    let mut params = pane_params(
         size,
         (0.0, 0.0),
         (size.w, size.h),
@@ -1030,6 +1021,7 @@ fn encode(
         0.0,
         1.0,
     );
+    params.surface_tint = scrim;
     scene::pass(renderer, &glass::SHADER, &params, Some(blurred), encoded)?;
     Ok(())
 }
