@@ -281,6 +281,9 @@ struct Painter<'a> {
     promoted_popups: Vec<WlSurface>,
     placed_glyphs: Vec<text::Placed>,
     defer_glass_corners: bool,
+    stretch_resolution: f64,
+    glass: bool,
+    glass_apps_active_only: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -336,6 +339,9 @@ impl<'a> Painter<'a> {
             promoted_popups: Vec::new(),
             placed_glyphs: Vec::new(),
             defer_glass_corners: false,
+            stretch_resolution: 1.0,
+            glass: false,
+            glass_apps_active_only: false,
         }
     }
 
@@ -591,7 +597,7 @@ impl<'a> Painter<'a> {
             raster: &self.assets.raster,
             shape,
             stretch,
-            stretch_resolution: 1.0,
+            stretch_resolution: self.stretch_resolution,
             display: true,
             defer_glass_corners: self.defer_glass_corners,
         };

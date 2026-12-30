@@ -710,6 +710,32 @@ fn output_unplugged_forgets_wallpaper_textures_and_sdr_capture_panes() {
     state.frame();
     let now = Instant::now();
     populate_sdr_capture_pane(&mut state, &extra, now);
+    let primary_ws = state
+        .shell
+        .workspaces
+        .row(&primary.name())
+        .expect("primary row")
+        .active();
+    let extra_ws = state
+        .shell
+        .workspaces
+        .row(&extra.name())
+        .expect("extra row")
+        .active();
+    state
+        .shell
+        .overview_strip_cache
+        .push(crate::overview::WorkspaceThumbnail::for_test(
+            primary.clone(),
+            primary_ws,
+        ));
+    state
+        .shell
+        .overview_strip_cache
+        .push(crate::overview::WorkspaceThumbnail::for_test(
+            extra.clone(),
+            extra_ws,
+        ));
     assert!(
         gpu_bucket_textures(&state, "wallpaper") > baseline_wallpapers,
         "second output should hold a cached wallpaper texture before unplug"
@@ -728,6 +754,12 @@ fn output_unplugged_forgets_wallpaper_textures_and_sdr_capture_panes() {
         0,
         "unplugging output must drop its sdr_capture_panes entry"
     );
+    assert_eq!(
+        state.shell.overview_strip_cache.len(),
+        1,
+        "unplugging output must prune its overview_strip_cache entries"
+    );
+    assert_eq!(state.shell.overview_strip_cache[0].output, primary);
     drop((held_extra, primary));
 }
 

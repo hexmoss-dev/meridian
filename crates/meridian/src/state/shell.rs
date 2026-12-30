@@ -18,7 +18,7 @@ use crate::{
     lock::Locked,
     night_light::Warmth,
     outputs::Output,
-    overview::Overview,
+    overview::{Overview, WorkspaceThumbnail},
     performance::Performance,
     render::snapshot::Snapshot,
     scratchpad::Scratchpad,
@@ -95,6 +95,8 @@ pub struct Shell {
     pub scratchpad: Scratchpad,
     /// The windows spread out to pick one from, and while they go back.
     pub overview: Option<Overview>,
+    /// Retained workspace strip thumbnails kept across overview close/reopen.
+    pub(crate) overview_strip_cache: Vec<WorkspaceThumbnail>,
     /// The button turning the display held by the rotation lock once.
     pub rotate_button: crate::sensors::rotation::RotateButton,
     /// How far the dock's plate at rest reaches up from the bottom of its
@@ -464,6 +466,7 @@ impl Shell {
         if let Some(overview) = &mut self.overview {
             overview.drop_gpu_caches();
         }
+        self.overview_strip_cache.clear();
         if let Some(switcher) = &mut self.switcher {
             switcher.drop_gpu_caches();
         }
@@ -519,7 +522,9 @@ impl Shell {
     pub fn finish_animations(&mut self, now: Instant) {
         self.closing.retain(|closing| !closing.motion.done(now));
         self.leaving.retain(|leaving| !leaving.motion.done(now));
-        self.overview.take_if(|overview| overview.over(now));
+        if let Some(finished) = self.overview.take_if(|overview| overview.over(now)) {
+            self.overview_strip_cache = finished.strip;
+        }
         if self
             .theme_fade
             .as_ref()

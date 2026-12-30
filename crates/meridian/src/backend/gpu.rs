@@ -531,14 +531,28 @@ fn surface_lamp_warped(shell: &Shell, surface: &WlSurface, now: Instant) -> bool
 }
 
 pub(crate) fn active_gauge_canvases(shell: &Shell, now: Instant) -> Cow<'_, [WlSurface]> {
-    if !shell.windows.iter().any(|window| window.lamp_warping(now)) {
+    let overview_open = shell.overview.is_some();
+    if shell
+        .overview
+        .as_ref()
+        .is_some_and(|overview| overview.animating(now))
+    {
+        return Cow::Owned(Vec::new());
+    }
+    let any_warped = shell.windows.iter().any(|window| window.lamp_warping(now));
+    if !overview_open && !any_warped {
         return Cow::Borrowed(&shell.canvases);
     }
     Cow::Owned(
         shell
             .canvases
             .iter()
-            .filter(|surface| !surface_lamp_warped(shell, surface, now))
+            .filter(|surface| {
+                if overview_open && shell.window_by_surface(&surface_root(surface)).is_some() {
+                    return false;
+                }
+                !any_warped || !surface_lamp_warped(shell, surface, now)
+            })
             .cloned()
             .collect(),
     )

@@ -1,5 +1,23 @@
+mod occlusion;
+
+#[cfg(not(test))]
+use self::occlusion::has_extending_subsurface;
+use self::occlusion::{canvas_glass_cover, cover_region};
+pub(super) use self::occlusion::{
+    frame_covered_by, inscribe_rotated_rect, subtract_behind_window_holes,
+    window_covers_interior_with_glass, within_corners,
+};
+#[cfg(test)]
+pub(super) use self::occlusion::{
+    has_extending_subsurface, intra_backing_covers, window_covers_interior,
+};
+
+// Snaps floating-point spring tails near full opacity so occluded windows
+// behind the settling hero window are culled before the final frame.
+const OPAQUE_ALPHA_SNAP: f32 = 0.995;
+
 use super::{
-    BLACK, DIM, OutputElement, Painter, Place, Posing, conversions, edges, icon,
+    BLACK, DIM, Painter, Place, Posing, conversions, edges, icon,
     rounded::{Radii, RoundedRect, rounded_surface},
     shadow::Cast,
     titlebar,
@@ -141,6 +159,76 @@ impl Painter<'_> {
         }
     }
 
+    fn push_cover_rect(
+        &mut self,
+        rect: Rectangle<f64, Logical>,
+        radius: f64,
+        (rotation, pivot): (f64, Point<f64, Logical>),
+    ) {
+        if rotation.abs() <= 1e-4 {
+            self.covered_frames.push((rect, radius));
+            return;
+        }
+        if let Some(inscribed) = inscribe_rotated_rect(rect, rotation, pivot) {
+            self.covered_frames.push((inscribed, 0.0));
+        }
+    }
+
+    fn record_partial_window_cover(
+        &mut self,
+        (cover_frame, cover_content): (Rectangle<f64, Logical>, Rectangle<f64, Logical>),
+        surfaces_start: usize,
+        glass: &occlusion::CanvasGlassCover,
+        transform: (f64, Point<f64, Logical>),
+    ) {
+        let regions = subtract_behind_window_holes(cover_frame, &glass.behind_holes);
+        for sub in regions {
+            let Some(sub_content) = sub.intersection(cover_content) else {
+                continue;
+            };
+            let covered = window_covers_interior_with_glass(
+                self.place.physical_rect(sub_content),
+                0.0,
+                self.look.simple_corners,
+                &self.elements[surfaces_start..],
+                &glass.intra_opaque,
+            );
+            if covered {
+                self.push_cover_rect(sub, 0.0, transform);
+            }
+        }
+    }
+
+    fn record_unstretched_live_cover(
+        &mut self,
+        framing: &Framing,
+        (cover_frame, cover_content): (Rectangle<f64, Logical>, Rectangle<f64, Logical>),
+        (surfaces_start, radius): (usize, f64),
+        intra_opaque: &[Rectangle<i32, Physical>],
+        transform: (f64, Point<f64, Logical>),
+    ) {
+        let live_rect = Rectangle::new(cover_content.loc, framing.real_content.size.to_f64());
+        let Some(live_content) = cover_content
+            .intersection(live_rect)
+            .filter(|&live| live != cover_content)
+        else {
+            return;
+        };
+        if window_covers_interior_with_glass(
+            self.place.physical_rect(live_content),
+            radius,
+            self.look.simple_corners,
+            &self.elements[surfaces_start..],
+            intra_opaque,
+        ) {
+            let live_frame = Rectangle::new(
+                cover_frame.loc,
+                Size::from((live_content.size.w, live_content.size.h + framing.titlebar)),
+            );
+            self.push_cover_rect(live_frame, framing.radius(), transform);
+        }
+    }
+
     fn record_window_cover(
         &mut self,
         window: &Window,
@@ -148,47 +236,109 @@ impl Painter<'_> {
         surfaces_start: usize,
         in_place: bool,
     ) {
-        if framing.pose.alpha < 1.0 || self.rounded.is_some() || framing.pose.rotation.abs() > 1e-4
-        {
+        if framing.pose.alpha < 1.0 || self.rounded.is_some() {
             return;
         }
         let Some((cover_frame, cover_content)) = cover_region(window, framing, in_place) else {
             return;
         };
-        let radius = framing.radius() * self.place.scale.x;
+        let glazing = self.glass && (!self.glass_apps_active_only || window.activated);
         let elements = &self.elements[surfaces_start..];
-        if window_covers_interior(
+        let glass = canvas_glass_cover(
+            window.wl_surface(),
+            self.place,
+            (self.look.simple_corners, glazing),
+            elements,
+        );
+        let radius = framing.radius() * self.place.scale.x;
+        let pivot = framing.pose.frame.loc + framing.pose.frame.size.downscale(2.0).to_point();
+        let transform = (framing.pose.rotation, pivot);
+        if !glass.behind_holes.is_empty() {
+            self.record_partial_window_cover(
+                (cover_frame, cover_content),
+                surfaces_start,
+                &glass,
+                transform,
+            );
+            return;
+        }
+        if window_covers_interior_with_glass(
             self.place.physical_rect(cover_content),
             radius,
             self.look.simple_corners,
             elements,
+            &glass.intra_opaque,
         ) {
-            self.covered_frames.push((cover_frame, framing.radius()));
+            self.push_cover_rect(cover_frame, framing.radius(), transform);
             return;
         }
         if framing.unstretched {
-            let live_rect = Rectangle::new(cover_content.loc, framing.real_content.size.to_f64());
-            if let Some(live_content) = cover_content.intersection(live_rect)
-                && live_content != cover_content
-                && window_covers_interior(
-                    self.place.physical_rect(live_content),
-                    radius,
-                    self.look.simple_corners,
-                    elements,
-                )
-            {
-                let live_frame = Rectangle::new(
-                    cover_frame.loc,
-                    Size::from((live_content.size.w, live_content.size.h + framing.titlebar)),
-                );
-                self.covered_frames.push((live_frame, framing.radius()));
-            }
+            self.record_unstretched_live_cover(
+                framing,
+                (cover_frame, cover_content),
+                (surfaces_start, radius),
+                &glass.intra_opaque,
+                transform,
+            );
+        }
+    }
+
+    fn emit_bent_lamp(&mut self, window: &Window, along: f64) -> bool {
+        let Some(lamp) = &window.lamp else {
+            return false;
+        };
+        let start = self.elements.len();
+        let layout = lamp.append_elements(
+            self.place,
+            along,
+            self.now,
+            self.target.sdr,
+            &mut self.elements,
+        );
+        if lamp.has_backdrop() {
+            self.pending_lamps.push(super::PendingLamp {
+                window: window.id,
+                range: start..self.elements.len(),
+                layout,
+            });
+        }
+        true
+    }
+
+    fn emit_rounded_frame_chrome(&mut self, window: &Window, framing: &Framing, covered: bool) {
+        // Keep the canvas floor behind this window's own border and shadow so
+        // behind-window glass and gauges read the scene underneath, while
+        // leaving `content_floor` right below the canvas' own elements so
+        // intra-window glass excludes border, shadow, and desktop wallpaper.
+        let floor = crate::canvas::floor_ids(window.wl_surface()).and_then(
+            |(floor_id, content_floor_id)| {
+                let index = self
+                    .elements
+                    .iter()
+                    .rposition(|element| element.id == floor_id)?;
+                let floor = self.elements[index].clone();
+                self.elements[index].id = content_floor_id;
+                Some(floor)
+            },
+        );
+        if !covered {
+            self.border(window, framing);
+            self.outer_rim(window, framing);
+            self.shadow(window, framing);
+        }
+        if let Some(floor) = floor {
+            self.elements.push(floor);
         }
     }
 
     pub(super) fn window(&mut self, window: &mut Window, pose: Pose, dimmed: f32) {
+        let raw_alpha = pose.alpha * window.opacity;
         let pose = Pose {
-            alpha: pose.alpha * window.opacity,
+            alpha: if raw_alpha >= OPAQUE_ALPHA_SNAP {
+                1.0
+            } else {
+                raw_alpha
+            },
             ..pose
         };
         if pose.alpha <= 0.0 {
@@ -200,28 +350,10 @@ impl Painter<'_> {
             self.rotate_elements(window_start..self.elements.len(), pose);
             return;
         }
-        let bent = window.motion.and_then(|motion| motion.bent(self.now));
-        if let (Some(lamp), Some(along)) = (&window.lamp, bent) {
-            let start = self.elements.len();
-            let layout = lamp.append_elements(
-                self.place,
-                along,
-                self.now,
-                self.target.sdr,
-                &mut self.elements,
-            );
-            if lamp.has_backdrop() {
-                self.pending_lamps.push(super::PendingLamp {
-                    window: window.id,
-                    range: start..self.elements.len(),
-                    layout,
-                });
-            }
+        if let Some(along) = window.motion.and_then(|motion| motion.bent(self.now))
+            && self.emit_bent_lamp(window, along)
+        {
             return;
-        }
-        let reshaping = window.motion.and_then(|motion| motion.reshaping(self.now));
-        if let (Some(before), Some(share)) = (&window.reshaped, reshaping) {
-            self.picture(before.element(self.place, pose, share as f32));
         }
         let resizing = window.motion.is_some_and(|motion| motion.is_resize());
         let framing = if resizing {
@@ -232,6 +364,22 @@ impl Painter<'_> {
         let rotated = pose.rotation.abs() > 1e-4;
         let covered =
             !rotated && frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
+        if covered
+            && !has_extending_subsurface(
+                window.wl_surface(),
+                framing.surface_offset,
+                framing.real_content.size,
+            )
+        {
+            self.emit_window_popups(window, &framing);
+            return;
+        }
+        if let (Some(before), Some(share)) = (
+            &window.reshaped,
+            window.motion.and_then(|motion| motion.reshaping(self.now)),
+        ) {
+            self.picture(before.element(self.place, pose, share as f32));
+        }
         if dimmed > 0.0 {
             self.dim(window, &framing, dimmed);
         }
@@ -241,29 +389,7 @@ impl Painter<'_> {
         self.record_window_cover(window, &framing, surfaces_start, in_place);
         // One drawn as a card casts none, as cards do.
         if rounded_frame {
-            // Keep the canvas floor behind this window's own border and shadow
-            // so behind-window glass and gauges read the scene underneath, while
-            // leaving `content_floor` right below the canvas' own elements so
-            // intra-window glass excludes border, shadow, and desktop wallpaper.
-            let floor = crate::canvas::floor_ids(window.wl_surface()).and_then(
-                |(floor_id, content_floor_id)| {
-                    let index = self
-                        .elements
-                        .iter()
-                        .rposition(|element| element.id == floor_id)?;
-                    let floor = self.elements[index].clone();
-                    self.elements[index].id = content_floor_id;
-                    Some(floor)
-                },
-            );
-            if !covered {
-                self.border(window, &framing);
-                self.outer_rim(window, &framing);
-                self.shadow(window, &framing);
-            }
-            if let Some(floor) = floor {
-                self.elements.push(floor);
-            }
+            self.emit_rounded_frame_chrome(window, &framing, covered);
         }
         self.rotate_elements(window_start..self.elements.len(), pose);
     }
@@ -465,6 +591,20 @@ impl Painter<'_> {
         );
     }
 
+    fn emit_window_popups(&mut self, window: &Window, framing: &Framing) {
+        let place = self.place;
+        let posing = window_posing(place, framing);
+        for (popup, offset) in popups_of(window.wl_surface()) {
+            if self.promoted_popups.contains(popup.wl_surface()) {
+                continue;
+            }
+            let origin = (framing.real_content.loc - place.origin + offset)
+                .to_physical_precise_round(place.scale)
+                .to_f64();
+            self.posed_surface_tree(popup.wl_surface(), origin, framing.pose.alpha, posing);
+        }
+    }
+
     fn surfaces(
         &mut self,
         window: &mut Window,
@@ -481,13 +621,7 @@ impl Painter<'_> {
                 .to_f64()
         };
 
-        for (popup, offset) in popups_of(window.wl_surface()) {
-            if self.promoted_popups.contains(popup.wl_surface()) {
-                continue;
-            }
-            let origin = surface_origin(offset);
-            self.posed_surface_tree(popup.wl_surface(), origin, alpha, posing);
-        }
+        self.emit_window_popups(window, framing);
 
         if draw_inner_rim {
             self.inner_rim(window, framing);
@@ -758,174 +892,6 @@ impl Painter<'_> {
         }
         glyphs
     }
-}
-
-pub(super) fn within_corners(
-    shape: Rectangle<f64, Physical>,
-    radius: f64,
-    simple_corners: bool,
-) -> Vec<Rectangle<i32, Physical>> {
-    let (left, top) = (shape.loc.x.ceil() + 1.0, shape.loc.y.ceil() + 1.0);
-    let right = (shape.loc.x + shape.size.w).floor() - 1.0;
-    let bottom = (shape.loc.y + shape.size.h).floor() - 1.0;
-    let shorter = shape.size.w.min(shape.size.h) / 2.0;
-    let radius = radius.clamp(0.0, shorter);
-    let span = if simple_corners || radius >= shorter - 0.01 {
-        radius
-    } else {
-        (radius * f64::from(meridian_style::CONTINUOUS)).min(shorter)
-    };
-    let round = span.ceil();
-    let rect = |left: f64, top: f64, right: f64, bottom: f64| {
-        (right > left && bottom > top).then(|| {
-            Rectangle::new(
-                (left as i32, top as i32).into(),
-                ((right - left) as i32, (bottom - top) as i32).into(),
-            )
-        })
-    };
-    [
-        rect(left + round, top, right - round, bottom),
-        rect(left, top + round, right, bottom - round),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
-pub(super) fn window_covers_interior(
-    content: Rectangle<f64, Physical>,
-    radius: f64,
-    simple_corners: bool,
-    elements: &[OutputElement],
-) -> bool {
-    let uncut = within_corners(content, radius, simple_corners);
-    if uncut.is_empty() {
-        return false;
-    }
-    let opaque = elements
-        .iter()
-        .filter(|element| element.alpha >= 1.0 && element.hole.is_none())
-        .flat_map(|element| {
-            element.area().into_iter().flat_map(move |area| {
-                element
-                    .opaque
-                    .iter()
-                    .filter_map(move |&rect| rect.intersection(area))
-            })
-        });
-    Rectangle::subtract_rects_many(uncut, opaque).is_empty()
-}
-
-fn cover_region(
-    window: &Window,
-    framing: &Framing,
-    in_place: bool,
-) -> Option<(Rectangle<f64, Logical>, Rectangle<f64, Logical>)> {
-    let Some(asked) = window.asked_content().filter(|_| in_place) else {
-        return Some((framing.pose.frame, framing.content));
-    };
-    let content = framing.content.intersection(asked.to_f64())?;
-    // Include the SSD titlebar only when it sits flush over the clipped
-    // content; top-edge shrinks clip a gap below the old titlebar position.
-    let titlebar_flush =
-        framing.titlebar > 0.0 && (content.loc.y - framing.content.loc.y).abs() <= 0.5;
-    let frame = if titlebar_flush {
-        Rectangle::new(
-            Point::from((content.loc.x, framing.pose.frame.loc.y)),
-            Size::from((content.size.w, content.size.h + framing.titlebar)),
-        )
-    } else {
-        content
-    };
-    Some((frame, content))
-}
-
-fn single_frame_covers(
-    lower: Rectangle<f64, Logical>,
-    lower_radius: f64,
-    upper: Rectangle<f64, Logical>,
-    upper_radius: f64,
-) -> bool {
-    const EPS: f64 = 0.5;
-    let l_right = lower.loc.x + lower.size.w;
-    let l_bottom = lower.loc.y + lower.size.h;
-    let u_right = upper.loc.x + upper.size.w;
-    let u_bottom = upper.loc.y + upper.size.h;
-    if upper.loc.x > lower.loc.x + EPS
-        || upper.loc.y > lower.loc.y + EPS
-        || u_right < l_right - EPS
-        || u_bottom < l_bottom - EPS
-    {
-        return false;
-    }
-    if upper_radius <= lower_radius + EPS {
-        return true;
-    }
-    let near_left = lower.loc.x < upper.loc.x + upper_radius - EPS;
-    let near_right = l_right > u_right - upper_radius + EPS;
-    let near_top = lower.loc.y < upper.loc.y + upper_radius - EPS;
-    let near_bottom = l_bottom > u_bottom - upper_radius + EPS;
-    !((near_top || near_bottom) && (near_left || near_right))
-}
-
-fn cover_opaque_rects(
-    upper: Rectangle<f64, Logical>,
-    upper_radius: f64,
-) -> [Option<Rectangle<i32, Logical>>; 2] {
-    const EPS: f64 = 0.5;
-    let left = upper.loc.x.ceil();
-    let top = upper.loc.y.ceil();
-    let right = (upper.loc.x + upper.size.w).floor();
-    let bottom = (upper.loc.y + upper.size.h).floor();
-    let box_i32 = |x0: f64, y0: f64, x1: f64, y1: f64| {
-        (x1 > x0 && y1 > y0).then(|| {
-            Rectangle::new(
-                (x0 as i32, y0 as i32).into(),
-                ((x1 - x0) as i32, (y1 - y0) as i32).into(),
-            )
-        })
-    };
-    if upper_radius <= EPS {
-        return [box_i32(left, top, right, bottom), None];
-    }
-    let shorter = upper.size.w.min(upper.size.h) / 2.0;
-    let round = (upper_radius.clamp(0.0, shorter) * f64::from(meridian_style::CONTINUOUS))
-        .min(shorter)
-        .ceil();
-    [
-        box_i32(left + round, top, right - round, bottom),
-        box_i32(left, top + round, right, bottom - round),
-    ]
-}
-
-pub(super) fn frame_covered_by(
-    lower: Rectangle<f64, Logical>,
-    lower_radius: f64,
-    covers: &[(Rectangle<f64, Logical>, f64)],
-) -> bool {
-    if covers
-        .iter()
-        .any(|&(upper, upper_radius)| single_frame_covers(lower, lower_radius, upper, upper_radius))
-    {
-        return true;
-    }
-    if covers.len() < 2 {
-        return false;
-    }
-    let left = lower.loc.x.floor() as i32;
-    let top = lower.loc.y.floor() as i32;
-    let right = (lower.loc.x + lower.size.w).ceil() as i32;
-    let bottom = (lower.loc.y + lower.size.h).ceil() as i32;
-    if right <= left || bottom <= top {
-        return true;
-    }
-    let target = Rectangle::new((left, top).into(), (right - left, bottom - top).into());
-    let opaque = covers
-        .iter()
-        .flat_map(|&(upper, upper_radius)| cover_opaque_rects(upper, upper_radius))
-        .flatten();
-    Rectangle::subtract_rects_many([target], opaque).is_empty()
 }
 
 fn covers_most(surface: Rectangle<i32, Physical>, content: Rectangle<i32, Physical>) -> bool {

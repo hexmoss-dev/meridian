@@ -215,6 +215,16 @@ impl Overview {
                 .all(|place| place.enter.done(now) && place.lift.done(now))
     }
 
+    /// Unlifted overview card scale relative to `frame`, stable across hover
+    /// lift so stretched canvas resolution does not re-bake on pointer hover.
+    pub fn card_scale(&self, id: WindowId, frame: Rectangle<i32, Logical>) -> Option<f64> {
+        let place = self.places.iter().find(|place| place.id == id)?;
+        Some(
+            (f64::from(place.frame.size.w) / f64::from(frame.size.w.max(1)))
+                .min(f64::from(place.frame.size.h) / f64::from(frame.size.h.max(1))),
+        )
+    }
+
     /// Resting frame of `id` in the spread (with selection lift when selected).
     pub fn resting_frame(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
         let place = self.places.iter().find(|place| place.id == id)?;
@@ -373,14 +383,13 @@ impl State {
             .as_ref()
             .map(|overview| overview.snapshot_reopen_channels(now))
             .unwrap_or_default();
-        self.shell.overview = Some(Overview::new_open(
-            effect,
-            hero,
-            shown,
-            veil,
-            held.then_some(at),
-            reduced,
-        ));
+        let mut opening =
+            Overview::new_open(effect, hero, shown, veil, held.then_some(at), reduced);
+        opening.strip = before
+            .map(|overview| overview.strip)
+            .filter(|strip| !strip.is_empty())
+            .unwrap_or_else(|| std::mem::take(&mut self.shell.overview_strip_cache));
+        self.shell.overview = Some(opening);
         self.lay_out_overview();
         if let Some(overview) = self.shell.overview.as_mut() {
             overview.launch_enter_channels(&prior_places, &prior_strip, (at, velocity), speed, now);
