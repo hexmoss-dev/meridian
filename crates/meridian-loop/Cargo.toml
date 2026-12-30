@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "The main loop of a Meridian session service, and how it answers on D-Bus"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["event-loop", "calloop", "dbus", "async", "meridian"]

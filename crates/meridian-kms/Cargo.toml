@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "The displays of a GPU through kernel mode setting, as the compositor drives them"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 autotests = false

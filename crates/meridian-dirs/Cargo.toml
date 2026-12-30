@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "The user's and the system's base directories, as the XDG base directory specification names them"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["xdg", "directories", "paths", "linux", "meridian"]

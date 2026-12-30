@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "The kind of device Meridian runs on"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["chassis", "device", "linux", "meridian"]

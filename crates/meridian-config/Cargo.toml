@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Meridian's settings as TOML files: typed groups, locked writes, watching"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["config", "toml", "settings", "linux", "meridian"]

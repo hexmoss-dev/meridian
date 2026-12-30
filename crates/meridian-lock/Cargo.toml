@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Locks the Meridian session, by hand, when idle and before sleep"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

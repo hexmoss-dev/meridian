@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Pictures read from files by Meridian's sandboxed picture loader"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["image", "sandbox", "loader", "async", "meridian"]

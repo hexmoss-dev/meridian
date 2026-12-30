@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Shared PipeWire card model, pod, and F32LE audio stream helpers"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["pipewire", "audio", "camera", "linux", "meridian"]

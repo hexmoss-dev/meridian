@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "The emoji there are to pick, and those picked last"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

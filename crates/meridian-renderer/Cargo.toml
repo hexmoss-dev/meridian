@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Draws scenes of rounded rectangles, text, icons, pictures and glass on the GPU through Vulkan"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["vulkan", "renderer", "gpu", "canvas", "meridian"]

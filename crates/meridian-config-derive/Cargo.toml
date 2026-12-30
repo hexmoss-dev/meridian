@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Derives what each key of a Meridian settings group holds, says and allows"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["config", "derive", "proc-macro", "meridian"]

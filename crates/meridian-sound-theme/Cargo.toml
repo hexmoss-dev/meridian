@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Synthesizes Meridian's sound theme from its notes"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

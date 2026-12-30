@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Desktop entries, file types, default apps and launching, as the freedesktop specifications have them"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["freedesktop", "desktop-entry", "mime", "linux", "meridian"]

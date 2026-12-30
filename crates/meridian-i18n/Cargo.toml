@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Fluent message catalogs with POSIX locale lookup and English fallback"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["i18n", "fluent", "localization", "locale", "meridian"]

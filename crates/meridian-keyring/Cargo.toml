@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Keeps the session's passwords and keys, for apps through the Secret Service and for ssh"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 autotests = false

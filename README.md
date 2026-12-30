@@ -10,6 +10,14 @@ remote desktop. The shell, the settings app and the rest are drawn by
 Meridian's own toolkit, through the compositor; X11 apps run through Xwayland,
 which the compositor starts and manages itself.
 
+[Website](https://meridian.hexmoss.org) ·
+[Gallery](https://meridian.hexmoss.org/gallery/) ·
+[Guide](https://meridian.hexmoss.org/docs/) ·
+[Human Interface Guidelines](https://meridian.hexmoss.org/hig/) ·
+[Toolkit Book](https://meridian.hexmoss.org/toolkit-book/)
+
+![Meridian desktop in dark style with the top panel, dock, Settings, and file manager](docs/screenshots/hero-dark.webp)
+
 ## Why another desktop
 
 Many Linux desktops, those built around a standalone compositor above all, are
@@ -171,10 +179,15 @@ added, are never renamed, so what you set survives updates.
 
 ## Documentation
 
-Everything above is covered in more depth in the [documentation](docs/README.md),
-including installation, settings, shortcuts, and writing applets. For working on
-Meridian itself, see [CONTRIBUTING.md](CONTRIBUTING.md); report security problems
-as [SECURITY.md](SECURITY.md) explains instead of in the
+Everything above is covered in more depth in the
+[online guide](https://meridian.hexmoss.org/docs/) (and in
+[docs/](docs/README.md)), alongside the
+[Human Interface Guidelines](https://meridian.hexmoss.org/hig/), the
+[Toolkit Book](https://meridian.hexmoss.org/toolkit-book/), and the
+[gallery](https://meridian.hexmoss.org/gallery/) (screenshots are also stored
+in [docs/screenshots/](docs/screenshots/)). For working on Meridian itself, see
+[CONTRIBUTING.md](CONTRIBUTING.md); report security problems as
+[SECURITY.md](SECURITY.md) explains instead of in the
 [issue tracker](https://github.com/hexmoss-dev/meridian/issues).
 
 ## Credits

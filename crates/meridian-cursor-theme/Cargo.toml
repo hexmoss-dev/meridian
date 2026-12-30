@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Builds Meridian's cursor themes from their SVG sources"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

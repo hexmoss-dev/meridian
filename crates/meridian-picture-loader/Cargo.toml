@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Decodes one picture for Meridian, shut off from everything but its input and output"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["image", "sandbox", "seccomp", "landlock", "meridian"]

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "The nodes of a meridian-canvas-v1 surface, their edits and the tree they make"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["canvas", "scene-graph", "wayland", "gui", "meridian"]

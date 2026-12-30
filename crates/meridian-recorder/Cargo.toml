@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Screen recordings of the Meridian compositor, encoded on the GPU where it can"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

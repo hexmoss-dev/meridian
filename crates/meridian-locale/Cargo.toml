@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "The Meridian session's Fluent message catalog"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

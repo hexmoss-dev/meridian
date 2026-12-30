@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Mobile modems as ModemManager tells of them, for the Meridian shell and settings"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

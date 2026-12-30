@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Whether the network reaches beyond this machine, from the kernel's routing table"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["network", "netlink", "linux", "meridian"]

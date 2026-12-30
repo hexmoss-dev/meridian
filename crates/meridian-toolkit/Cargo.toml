@@ -9,6 +9,7 @@ readme = "README.md"
 keywords = ["gui", "wayland", "toolkit", "vulkan", "meridian"]
 categories = ["gui", "os::linux-apis"]
 include = ["examples/**", "locale/**", "src/**", "LICENSE-MIT", "LICENSE-APACHE", "README.md"]
+homepage.workspace = true
 repository.workspace = true
 autotests = false
 

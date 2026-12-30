@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Files on the user's side: following changes to them and the trash, as the freedesktop specifications have it"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["filesystem", "watch", "trash", "freedesktop", "meridian"]

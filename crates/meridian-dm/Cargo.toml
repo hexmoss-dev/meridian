@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Meridian's display manager: the login screen on the displays, and the session started from it"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

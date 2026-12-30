@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "The GPU through Vulkan, as the compositor and the recorder draw and copy on it"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["vulkan", "gpu", "dmabuf", "graphics", "meridian"]
