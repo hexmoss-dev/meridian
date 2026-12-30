@@ -1074,3 +1074,50 @@ fn crystal_control_matches_frosted_frost_and_keeps_distinct_light_mode_separatio
         assert!(control.depth.blur > 0.0 && control.depth.color[3] > 0.0);
     }
 }
+
+#[test]
+fn for_glass_polarity_fast_path_and_cached_signals_match_direct_values() {
+    for app in [false, true] {
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let base = Style::new(Choices {
+                scheme,
+                glass: true,
+                app,
+                glass_apps: true,
+                accent: 0x0f8b8d,
+                ..Choices::default()
+            });
+            let default_dark_ink = scheme == Scheme::Light;
+            assert_eq!(base.for_glass_polarity(default_dark_ink), base);
+
+            let flipped = base.for_glass_polarity(!default_dark_ink);
+            assert_eq!(flipped.for_glass_polarity(!default_dark_ink), flipped);
+            assert_eq!(flipped.for_glass_polarity(default_dark_ink), base);
+
+            let target_scheme = if default_dark_ink {
+                Scheme::Dark
+            } else {
+                Scheme::Light
+            };
+            assert_eq!(
+                flipped.glass_accent(),
+                crate::glass_accent_signal(0x0f8b8d, target_scheme)
+            );
+            let (dest, succ, warn) = crate::glass_status_signals(target_scheme);
+            assert_eq!(flipped.glass_destructive(), dest);
+            assert_eq!(flipped.glass_success(), succ);
+            assert_eq!(flipped.glass_warning(), warn);
+
+            let expected_accent_bg = alpha(rgb(0x0f8b8d, 1.0), 0.75);
+            let expected_dest_bg = alpha(rgb(crate::status_danger_rgb(scheme), 1.0), 0.75);
+            for tier in [Tier::Card, Tier::Menu] {
+                let shell_glass = flipped.glass(tier);
+                assert_eq!(shell_glass.accent, expected_accent_bg);
+                assert_eq!(shell_glass.destructive, expected_dest_bg);
+                let app_glass = flipped.app_glass_surface(tier);
+                assert_eq!(app_glass.accent, expected_accent_bg);
+                assert_eq!(app_glass.destructive, expected_dest_bg);
+            }
+        }
+    }
+}

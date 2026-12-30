@@ -333,25 +333,28 @@ impl Style {
     /// are `false`.
     #[must_use]
     pub fn for_glass_polarity(&self, dark_ink: bool) -> Self {
-        if !(self.glass || self.glass_apps) {
+        if !(self.glass || self.glass_apps) || dark_ink == self.glass_dark_ink() {
             return *self;
         }
         let theme_dark_ink = matches!(self.scheme, Scheme::Light);
         let glass_dark_ink = (dark_ink != theme_dark_ink).then_some(dark_ink);
-        if !self.glass {
-            return Self {
-                glass_dark_ink,
-                ..*self
-            };
-        }
         let polarity_scheme = if dark_ink {
             Scheme::Light
         } else {
             Scheme::Dark
         };
+        let glass_accent = crate::glass_accent_signal(self.accent_rgb, polarity_scheme);
+        if !self.glass {
+            return Self {
+                glass_dark_ink,
+                glass_accent,
+                ..*self
+            };
+        }
         let (destructive, success, warning) = crate::status_signals(polarity_scheme);
         Self {
             glass_dark_ink,
+            glass_accent,
             accent: crate::accent_signal(self.accent_rgb, polarity_scheme),
             destructive,
             success,
@@ -368,9 +371,10 @@ impl Style {
             Tier::Bar | Tier::Dialog | Tier::Backdrop => self.glass_dark_ink(),
         };
         let (accent_bg, destructive_bg) = if matches!(tier, Tier::Card | Tier::Menu) {
-            let accent = crate::accent_signal(self.accent_rgb, self.scheme);
-            let (destructive, _, _) = crate::status_signals(self.scheme);
-            (accent.background, destructive.background)
+            (
+                rgb(self.accent_rgb, 1.0),
+                rgb(crate::status_danger_rgb(self.scheme), 1.0),
+            )
         } else {
             (self.accent.background, self.destructive.background)
         };
@@ -465,12 +469,11 @@ impl Style {
                 glass
             }
             Tier::Card | Tier::Menu => {
-                let accent = crate::accent_signal(self.accent_rgb, self.scheme);
                 glass.fill = frosted_glass_fill(
                     self.sidebar.background,
                     self.scheme == Scheme::Light,
                     self.glass_apps_clarity,
-                    accent.background,
+                    rgb(self.accent_rgb, 1.0),
                     self.glass_tint,
                 );
                 glass

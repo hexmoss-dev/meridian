@@ -1643,3 +1643,65 @@ fn active_glass_bounds_excludes_standard_app_windows_and_locked_scopes() {
         );
     }
 }
+
+#[test]
+fn nested_glass_scopes_propagate_and_override_without_losing_surface_polarity() {
+    use crate::{WidgetLook, column, paint};
+
+    let dark_shell = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    // Flipped surface style (dark shell over bright backdrop -> light ink polarity).
+    let flipped_surface = dark_shell.for_glass_polarity(true);
+    let scheme_accent = dark_shell.glass_accent().color;
+    let flipped_accent = flipped_surface.glass_accent().color;
+    assert_ne!(scheme_accent, flipped_accent);
+
+    // Build a Tier::Card (GlassScope::Scheme) containing:
+    // 1. A nested descendant inheriting GlassScope::Scheme without setting its own scope.
+    // 2. A nested descendant explicitly switching back to GlassScope::Adaptive.
+    // 3. A nested Tier::Menu card inside a Scroll container.
+    let inherited_leaf: View<()> = empty().background(paint::ACCENT_TEXT);
+    let mut adaptive_leaf: View<()> = empty().background(paint::ACCENT_TEXT);
+    adaptive_leaf.look_mut().glass_scope = Some(crate::view::GlassScope::Adaptive);
+    let nested_menu: View<()> = column![empty().background(paint::ACCENT_TEXT)]
+        .part(Tier::Menu)
+        .into();
+    let card: View<()> = column![
+        column![inherited_leaf],
+        adaptive_leaf,
+        crate::scroll(crate::Axis::Down, nested_menu),
+    ]
+    .part(Tier::Card)
+    .into();
+
+    let root = layout(card, &flipped_surface, (400, 300));
+    let inherited_node = &root.children[0].children[0];
+    assert_eq!(
+        inherited_node.look.fill,
+        Some(crate::view::Fill::Paint(crate::view::Paint::Color(
+            scheme_accent
+        ))),
+        "descendants inside Tier::Card must inherit Scheme-anchored glass polarity"
+    );
+
+    let adaptive_node = &root.children[1];
+    assert_eq!(
+        adaptive_node.look.fill,
+        Some(crate::view::Fill::Paint(crate::view::Paint::Color(
+            flipped_accent
+        ))),
+        "explicit GlassScope::Adaptive inside Tier::Card must recover surface polarity"
+    );
+
+    let scrolled_menu_leaf = &root.children[2].children[0].children[0];
+    assert_eq!(
+        scrolled_menu_leaf.look.fill,
+        Some(crate::view::Fill::Paint(crate::view::Paint::Color(
+            scheme_accent
+        ))),
+        "nested Tier::Menu inside Scroll must retain Scheme-anchored glass polarity"
+    );
+}

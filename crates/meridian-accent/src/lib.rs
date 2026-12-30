@@ -149,7 +149,10 @@ pub fn lightness(color: u32) -> f32 {
 /// channels sRGB cannot show clipped, unless clipping moves the lightness
 /// as well, when it has as much of its chroma as sRGB holds there.
 pub fn at_lightness(color: u32, lightness: f32) -> u32 {
-    let lab = Oklab::of(color);
+    at_lightness_lab(Oklab::of(color), lightness)
+}
+
+fn at_lightness_lab(lab: Oklab, lightness: f32) -> u32 {
     let clipped = Oklab {
         l: lightness,
         ..lab
@@ -224,15 +227,36 @@ pub fn app_icon_tones(color: u32) -> IconTones {
 /// `color` darkened in Oklab as little as white text on it needs to read
 /// at `contrast` to 1; `color` itself where it already does.
 pub fn under_white(color: u32, contrast: f32) -> u32 {
-    let reads = |color: u32| 1.05 / (luminance(channels(color)) + 0.05) >= contrast;
+    let reads = |candidate: u32| 1.05 / (luminance(channels(candidate)) + 0.05) >= contrast;
     if reads(color) {
         return color;
     }
-    let lightness = Oklab::of(color).l;
-    (1..=500)
-        .map(|step| at_lightness(color, lightness - step as f32 * 0.002))
+    let lab = Oklab::of(color);
+    let candidate = |step: u32| at_lightness_lab(lab, lab.l - step as f32 * 0.002);
+    let mut lo = 1_u32;
+    let mut hi = 500_u32;
+    let mut found = None;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let darker = candidate(mid);
+        if reads(darker) {
+            found = Some((mid, darker));
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let Some((best_step, best_color)) = found else {
+        return 0;
+    };
+    // `at_lightness_lab` switches between clipped sRGB (within 0.01 Oklab L,
+    // ~5 steps) and chroma-scaled `in_gamut`, which can create a brief contrast
+    // dip across the seam; scan the narrow lookback band for the earliest hit.
+    let start = best_step.saturating_sub(16).max(1);
+    (start..best_step)
+        .map(candidate)
         .find(|&darker| reads(darker))
-        .unwrap_or(0)
+        .unwrap_or(best_color)
 }
 
 /// An accent for the dark style or the light one from a picture's pixels,
