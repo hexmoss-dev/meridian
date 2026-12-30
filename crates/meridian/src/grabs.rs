@@ -5,6 +5,8 @@ use wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
 use crate::{
     cursor::CursorIcon,
     geometry::{Logical, Point, Rectangle, Size},
+    outputs::Output,
+    shell::output_area,
     state::State,
     window::WindowId,
 };
@@ -72,6 +74,11 @@ impl Edges {
             grabbed.h
         };
         (width.max(1), height.max(1)).into()
+    }
+
+    /// Whether resizing along these edges moves the frame's top edge.
+    pub const fn moves_top(self) -> bool {
+        self.top || (self.centred && self.bottom)
     }
 
     /// Where a frame of `size` goes, the edges opposite the dragged ones
@@ -160,7 +167,64 @@ pub struct ResizeGrab {
     pub neighbours: Vec<Following>,
 }
 
+/// The point one logical pixel above `area`'s top edge at horizontal position
+/// `x`, clamped into `area`'s horizontal span.
+pub(crate) fn top_seam_probe(x: f64, area: Rectangle<i32, Logical>) -> Point<f64, Logical> {
+    let bounds = area.to_f64();
+    let (left, top) = (bounds.loc.x, bounds.loc.y);
+    let right = left + bounds.size.w;
+    let probe_x = x.clamp(left, (right - 1.0).max(left));
+    (probe_x, top - 1.0).into()
+}
+
+/// The lowest `y` a floating window's top edge may reach on `area` at
+/// horizontal position `x`, or `None` when another output sits directly
+/// above that top edge.
+pub(crate) fn outer_top_limit(
+    x: f64,
+    area: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+    open: impl Fn(Point<f64, Logical>) -> bool,
+) -> Option<i32> {
+    (!open(top_seam_probe(x, area))).then_some(usable.loc.y)
+}
+
 impl State {
+    pub(crate) fn output_containing(&self, point: Point<f64, Logical>) -> Option<&Output> {
+        self.shell
+            .outputs
+            .iter()
+            .find(|output| output_area(output).to_f64().contains(point))
+    }
+
+    pub(crate) fn floating_top_limit(
+        &self,
+        probe: Point<f64, Logical>,
+        fallback: Point<f64, Logical>,
+    ) -> Option<i32> {
+        let mut output = self
+            .output_containing(probe)
+            .cloned()
+            .or_else(|| self.output_at(fallback))?;
+        for _ in 0..self.shell.outputs.len() {
+            let area = output_area(&output);
+            let Some(above) = self.output_containing(top_seam_probe(probe.x, area)) else {
+                return Some(crate::layers::usable_area(&output).loc.y);
+            };
+            if probe.y >= f64::from(area.loc.y) {
+                return None;
+            }
+            output = above.clone();
+        }
+        None
+    }
+
+    pub(crate) fn clamp_floating_top(&self, grabbed: Rectangle<i32, Logical>, top: i32) -> i32 {
+        let center = crate::window::center(grabbed);
+        self.floating_top_limit((center.x, f64::from(top)).into(), center)
+            .map_or(top, |min_top| top.max(min_top))
+    }
+
     pub(crate) fn resize_held(&mut self, grab: &ResizeGrab, location: Point<f64, Logical>) {
         let mut delta = (location - grab.start).to_i32_round();
         if !grab.neighbours.is_empty() {
@@ -171,11 +235,40 @@ impl State {
             );
         }
         delta = self.clamp_tile_resize_delta(grab, delta);
+        delta = self.clamp_floating_resize_delta(grab, delta);
         self.resize_later(grab.window, grab.edges.resized(grab.grabbed.size, delta));
         for &(neighbour, edges, grabbed) in &grab.neighbours {
             self.resize_later(neighbour, edges.resized(grabbed.size, delta));
         }
         self.queue_frame();
+    }
+
+    fn clamp_floating_resize_delta(
+        &self,
+        grab: &ResizeGrab,
+        mut delta: Point<i32, Logical>,
+    ) -> Point<i32, Logical> {
+        if !grab.edges.moves_top() {
+            return delta;
+        }
+        let Some(window) = self.shell.window(grab.window) else {
+            return delta;
+        };
+        if window.fitted() {
+            return delta;
+        }
+        let raw_size = grab.edges.resized(grab.grabbed.size, delta);
+        let raw_top = grab.edges.anchored(grab.grabbed, raw_size).y;
+        let clamped_top = self.clamp_floating_top(grab.grabbed, raw_top);
+        if clamped_top == raw_top {
+            return delta;
+        }
+        if grab.edges.top {
+            delta.y = delta.y.max(clamped_top.saturating_sub(grab.grabbed.loc.y));
+        } else if grab.edges.centred && grab.edges.bottom {
+            delta.y = delta.y.min(grab.grabbed.loc.y.saturating_sub(clamped_top));
+        }
+        delta
     }
 
     fn clamp_tile_resize_delta(

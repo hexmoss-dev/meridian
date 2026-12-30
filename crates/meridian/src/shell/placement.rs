@@ -163,24 +163,39 @@ impl State {
     }
 
     pub(super) fn keep_resize_anchor(&mut self, id: WindowId) {
-        let Some(window) = self.shell.window_mut(id) else {
+        let Some((edges, grabbed, size, fitted, settled, expired)) =
+            self.shell.window(id).and_then(|window| {
+                let (edges, grabbed) = window.resize_anchor?;
+                Some((
+                    edges,
+                    grabbed,
+                    window.frame().size,
+                    window.fitted(),
+                    window.resize_settled(),
+                    window.resize_expired(Instant::now()),
+                ))
+            })
+        else {
             return;
         };
-        let Some((edges, grabbed)) = window.resize_anchor else {
-            return;
-        };
-        if window.resize_settled() {
-            window.location = edges.anchored(grabbed, window.frame().size);
-            window.resize_anchor = None;
-            window.resize_ended = None;
+        if !settled && expired {
+            if let Some(window) = self.shell.window_mut(id) {
+                window.resize_anchor = None;
+                window.resize_ended = None;
+            }
             return;
         }
-        if window.resize_expired(Instant::now()) {
-            window.resize_anchor = None;
-            window.resize_ended = None;
-            return;
+        let mut location = edges.anchored(grabbed, size);
+        if !fitted && edges.moves_top() {
+            location.y = self.clamp_floating_top(grabbed, location.y);
         }
-        window.location = edges.anchored(grabbed, window.frame().size);
+        if let Some(window) = self.shell.window_mut(id) {
+            window.location = location;
+            if settled {
+                window.resize_anchor = None;
+                window.resize_ended = None;
+            }
+        }
     }
 
     pub(super) fn keep_opened(&mut self, id: WindowId) {

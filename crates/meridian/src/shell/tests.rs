@@ -15,14 +15,22 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
-        wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_registry::WlRegistry, wl_shm::WlShm,
-        wl_shm_pool::WlShmPool, wl_surface::WlSurface as ClientSurface,
+        wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_output::WlOutput,
+        wl_registry::WlRegistry, wl_shm::WlShm, wl_shm_pool::WlShmPool,
+        wl_surface::WlSurface as ClientSurface,
     },
 };
-use wayland_protocols::xdg::shell::client::{
-    xdg_surface::{self, XdgSurface},
-    xdg_toplevel::{self, XdgToplevel},
-    xdg_wm_base::{self, XdgWmBase},
+use wayland_protocols::xdg::{
+    dialog::v1::client::{xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1},
+    shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::{self, XdgToplevel},
+        xdg_wm_base::{self, XdgWmBase},
+    },
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer as LayerKind, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor as LayerAnchor, ZwlrLayerSurfaceV1},
 };
 use wayland_server::protocol::wl_surface::WlSurface;
 
@@ -55,6 +63,7 @@ enum ClientCmd {
 #[derive(Default)]
 struct ClientHarness {
     configures: usize,
+    bars_configured: usize,
 }
 
 macro_rules! ignore_harness_dispatch {
@@ -74,7 +83,33 @@ macro_rules! ignore_harness_dispatch {
     };
 }
 
-ignore_harness_dispatch!(WlCompositor, WlShm, WlShmPool, WlBuffer, ClientSurface);
+ignore_harness_dispatch!(
+    WlCompositor,
+    WlOutput,
+    WlShm,
+    WlShmPool,
+    WlBuffer,
+    ClientSurface,
+    XdgWmDialogV1,
+    XdgDialogV1,
+    ZwlrLayerShellV1,
+);
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientHarness {
+    fn event(
+        state: &mut Self,
+        surface: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+            surface.ack_configure(serial);
+            state.bars_configured += 1;
+        }
+    }
+}
 
 impl Dispatch<WlRegistry, GlobalListContents> for ClientHarness {
     fn event(
@@ -150,6 +185,25 @@ fn shm_buffer(
         (),
     );
     (pool, buffer)
+}
+
+pub(crate) fn headless_state_stacked(
+    outputs: usize,
+    size: (i32, i32),
+) -> (EventLoop<'static, State>, State) {
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs },
+        output_size: Some(Size::from(size)),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    let state = State::new(&config, &mut event_loop, false).expect("headless state");
+    for (index, output) in state.shell.outputs.iter().enumerate() {
+        let y = i32::try_from(index).expect("output index") * size.1;
+        output.change_current_state(None, None, None, Some((0, y).into()));
+    }
+    (event_loop, state)
 }
 
 pub(crate) fn headless_state(
@@ -243,6 +297,7 @@ impl WindowClientCtx {
 fn run_window_client(
     client_end: UnixStream,
     spec: WindowSpec,
+    modal: bool,
     ready_tx: &mpsc::Sender<()>,
     cmd_rx: &mpsc::Receiver<ClientCmd>,
     ack_tx: &mpsc::Sender<()>,
@@ -250,6 +305,8 @@ fn run_window_client(
     let conn = Connection::from_socket(client_end).expect("wayland connection");
     let (globals, queue) = registry_queue_init::<ClientHarness>(&conn).expect("registry");
     let qh = queue.handle();
+    let dialogs: Option<XdgWmDialogV1> =
+        modal.then(|| globals.bind(&qh, 1..=1, ()).expect("dialog"));
     let mut ctx = WindowClientCtx {
         compositor: globals.bind(&qh, 1..=6, ()).expect("wl_compositor"),
         shm: globals.bind(&qh, 1..=1, ()).expect("wl_shm"),
@@ -263,6 +320,11 @@ fn run_window_client(
     let surface = ctx.compositor.create_surface(&ctx.qh, ());
     let xdg_surface = ctx.wm_base.get_xdg_surface(&surface, &ctx.qh, ());
     let toplevel = xdg_surface.get_toplevel(&ctx.qh, ());
+    let _dialog = dialogs.as_ref().map(|wm| {
+        let dialog = wm.get_xdg_dialog(&toplevel, &ctx.qh, ());
+        dialog.set_modal();
+        dialog
+    });
     if !spec.app_id.is_empty() {
         toplevel.set_app_id(spec.app_id.to_owned());
     }
@@ -316,11 +378,126 @@ fn run_window_client(
     }
 }
 
+fn create_top_bars(
+    globals: &wayland_client::globals::GlobalList,
+    qh: &QueueHandle<ClientHarness>,
+    height: i32,
+) -> (Vec<WlOutput>, Vec<(ClientSurface, ZwlrLayerSurfaceV1)>) {
+    let compositor: WlCompositor = globals.bind(qh, 1..=6, ()).expect("wl_compositor");
+    let layers: ZwlrLayerShellV1 = globals.bind(qh, 1..=4, ()).expect("layer_shell");
+    let outputs: Vec<WlOutput> = globals
+        .contents()
+        .clone_list()
+        .into_iter()
+        .filter(|global| global.interface == "wl_output")
+        .map(|global| {
+            globals
+                .registry()
+                .bind(global.name, global.version.min(4), qh, ())
+        })
+        .collect();
+    let bars = outputs
+        .iter()
+        .map(|output| {
+            let surf = compositor.create_surface(qh, ());
+            let bar = layers.get_layer_surface(
+                &surf,
+                Some(output),
+                LayerKind::Top,
+                "panel".to_owned(),
+                qh,
+                (),
+            );
+            bar.set_anchor(LayerAnchor::Top | LayerAnchor::Left | LayerAnchor::Right);
+            bar.set_size(0, height.cast_unsigned());
+            bar.set_exclusive_zone(height);
+            surf.commit();
+            (surf, bar)
+        })
+        .collect();
+    (outputs, bars)
+}
+
+fn run_top_bars_client(
+    client_end: UnixStream,
+    size: (i32, i32),
+    ready_tx: &mpsc::Sender<()>,
+    cmd_rx: &mpsc::Receiver<ClientCmd>,
+    ack_tx: &mpsc::Sender<()>,
+) {
+    let conn = Connection::from_socket(client_end).expect("wayland connection");
+    let (globals, mut queue) = registry_queue_init::<ClientHarness>(&conn).expect("registry");
+    let qh = queue.handle();
+    let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+    let (outputs, bars) = create_top_bars(&globals, &qh, size.1);
+    let mut harness = ClientHarness::default();
+    while harness.bars_configured < bars.len() {
+        queue
+            .blocking_dispatch(&mut harness)
+            .expect("bar configure");
+    }
+    let mut bufs = Vec::with_capacity(bars.len());
+    for (surf, _) in &bars {
+        let (pool, buf) = shm_buffer(&shm, size, &qh);
+        surf.attach(Some(&buf), 0, 0);
+        surf.commit();
+        bufs.push((pool, buf));
+    }
+    queue.roundtrip(&mut harness).expect("bars mapped");
+    ready_tx.send(()).expect("ready");
+    let _ = cmd_rx.recv();
+    for (surf, bar) in bars {
+        bar.destroy();
+        surf.destroy();
+    }
+    drop((bufs, outputs));
+    let _ = queue.roundtrip(&mut harness);
+    let _ = ack_tx.send(());
+}
+
 impl TestClient {
+    pub(crate) fn spawn_top_bars(
+        event_loop: &mut EventLoop<'static, State>,
+        state: &mut State,
+        size: (i32, i32),
+    ) -> Self {
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (ack_tx, ack_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            run_top_bars_client(client_end, size, &ready_tx, &cmd_rx, &ack_tx);
+        });
+        drive(event_loop, state, &ready_rx);
+        Self {
+            cmd_tx,
+            ack_rx,
+            handle: Some(handle),
+        }
+    }
+
     pub(crate) fn spawn_window(
         event_loop: &mut EventLoop<'static, State>,
         state: &mut State,
         spec: WindowSpec,
+    ) -> (Self, WindowId) {
+        Self::spawn_window_with(event_loop, state, spec, false)
+    }
+
+    pub(crate) fn spawn_modal_window(
+        event_loop: &mut EventLoop<'static, State>,
+        state: &mut State,
+        spec: WindowSpec,
+    ) -> (Self, WindowId) {
+        Self::spawn_window_with(event_loop, state, spec, true)
+    }
+
+    fn spawn_window_with(
+        event_loop: &mut EventLoop<'static, State>,
+        state: &mut State,
+        spec: WindowSpec,
+        modal: bool,
     ) -> (Self, WindowId) {
         let before: Vec<WindowId> = state.shell.windows.iter().map(|window| window.id).collect();
         let (server_end, client_end) = UnixStream::pair().expect("socket pair");
@@ -330,7 +507,7 @@ impl TestClient {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (ack_tx, ack_rx) = mpsc::channel();
         let handle = std::thread::spawn(move || {
-            run_window_client(client_end, spec, &ready_tx, &cmd_rx, &ack_tx);
+            run_window_client(client_end, spec, modal, &ready_tx, &cmd_rx, &ack_tx);
         });
 
         drive(event_loop, state, &ready_rx);

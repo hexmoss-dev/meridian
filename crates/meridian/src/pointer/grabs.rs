@@ -4,7 +4,7 @@ use wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
 
 use crate::{
     geometry::{Logical, Point, Rectangle},
-    grabs::{Edges, Following, MoveGrab, ResizeGrab},
+    grabs::{Edges, Following, MoveGrab, ResizeGrab, outer_top_limit},
     outputs::Output,
     seat::pointer::PointerGrab,
     serial::Serial,
@@ -430,13 +430,8 @@ impl State {
         let Some(frame) = self.shell.window(id).map(Window::target_frame) else {
             return to;
         };
-        let on = |point: Point<f64, Logical>| {
-            self.shell
-                .outputs
-                .iter()
-                .find(|output| output_area(output).to_f64().contains(point))
-        };
-        let output = on(location)
+        let output = self
+            .output_containing(location)
             .cloned()
             .or_else(|| self.output_at(crate::window::center(frame)));
         let Some(output) = output else {
@@ -449,7 +444,7 @@ impl State {
             output_area(&output),
             crate::layers::usable_area(&output),
             by_touch,
-            |beyond| on(beyond).is_some(),
+            |beyond| self.output_containing(beyond).is_some(),
         )
     }
 
@@ -615,17 +610,17 @@ pub(crate) fn clamp_drag(
     by_touch: bool,
     open: impl Fn(Point<f64, Logical>) -> bool,
 ) -> Point<i32, Logical> {
-    let bounds = area.to_f64();
-    let (left, top) = (bounds.loc.x, bounds.loc.y);
-    let (right, bottom) = (left + bounds.size.w, top + bounds.size.h);
-    let probe_x = location.x.clamp(left, (right - 1.0).max(left));
     let mut clamped = to;
-    if !open((probe_x, top - 1.0).into()) {
-        clamped.y = clamped.y.max(usable.loc.y);
+    if let Some(min_top) = outer_top_limit(location.x, area, usable, &open) {
+        clamped.y = clamped.y.max(min_top);
     }
     if !by_touch {
         return clamped;
     }
+    let bounds = area.to_f64();
+    let (left, top) = (bounds.loc.x, bounds.loc.y);
+    let (right, bottom) = (left + bounds.size.w, top + bounds.size.h);
+    let probe_x = location.x.clamp(left, (right - 1.0).max(left));
     let probe_y = location.y.clamp(top, (bottom - 1.0).max(top));
     let strip = MIN_VISIBLE_STRIP.min(width.max(1)).min(area.size.w.max(1));
     if !open((left - 1.0, probe_y).into()) {
