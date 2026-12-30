@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.11.0
+Version:        0.11.1
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -708,6 +708,13 @@ done
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.11.1-1
+- Open the Connectivity Shelf on a top-edge touch swipe, keep its width fixed and suppress it during Overview, move device pairing into Settings with device-kind icons across Settings and Control Center, auto-connect paired LAN peers over non-bridge interfaces, stop the config watcher from busy-spinning, enforce single-attempt pairing codes without burning attempts on malformed handshakes, and cap pending inbound handshakes per IP address
+- Keep light ink over mid-tone transparent backdrops and re-seed floating glass polarity on Light and Dark scheme switches, avoid null-buffer glass commits on session lock surfaces, recover stale TTY SELinux labels and close PAM sessions cleanly on SIGTERM in meridian-dm, and reuse scoped glass styles and cached signals
+- Keep behind-window glass live during Overview, minimize, and restore motion, keep Depth Peel workspace and scratchpad transitions opaque without ghosting, clear stale Overview title pills and theme fades, map Overview touch scrubs proportionally across travel, preserve rotation on deferred rounded corners and glass tints in meridian-renderer, and clamp window switcher titles to the switcher width
+- Animate panel applet card heights inside fixed popup frames, prevent dock jumps while Control Center closes, show muted per-application audio streams, pin popup edges and scroll positions on inline submenus while aligning global menu popovers to the button start, jump level sliders directly on touch taps and drags, emit carousel page turns immediately, bound the on-screen keyboard clipboard page to keyboard dimensions, and confirm before removing keyboard shortcuts in Settings
+- Prevent video and Now Playing timelines from drifting while paused or buffering, show the track OSD when switching tracks while paused, keep pre-paused media paused after Bluetooth calls while guarding stray AVRCP play-pause bursts, and document Connectivity, 0.11 defaults, motion helpers, and website links across the User Guide, HIG, and Toolkit Book
+
 * Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.11.0-1
 - Add desktop-wide motion presets (Depth Peel, Magnetic Fan, and Stack Lift) across Overview, windows, workspaces, launcher, overlays, dock, banners, and the Connectivity Shelf, with rotated quad and glass rendering, resting cache retention, occlusion culling, folded overview dim, and stretched glass reuse
 - Add meridian-connect for LAN device pairing, encrypted file and clipboard sharing, a top-center Connectivity Shelf with Control Center toggle and dock transfer bridging, and a unified Connectivity page with two-level subpage navigation across Settings
