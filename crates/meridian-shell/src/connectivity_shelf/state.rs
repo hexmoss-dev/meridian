@@ -293,6 +293,15 @@ impl ShelfStateMachine {
         transition
     }
 
+    pub(crate) fn touch_interacted(&mut self) -> ShelfTransition {
+        let mut transition = ShelfTransition::default();
+        if self.open && self.auto_hide_grace.is_some() && !self.plate_hovered {
+            self.auto_hide_grace = None;
+            transition.timers.push(ShelfTimer::CancelHideGrace);
+        }
+        transition
+    }
+
     pub(crate) fn set_plate_drag_over(&mut self, over: bool) -> ShelfTransition {
         let mut transition = ShelfTransition::default();
         self.drag_over_plate = over;

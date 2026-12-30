@@ -75,6 +75,7 @@ pub(super) fn build_populated_grid(
         .grid_homogeneous(true, false);
     scroll(Axis::Down, grid_view)
         .max_content_size(GRID_MAX_HEIGHT)
+        .on_scrolled(Message::PlateScrolled)
         .into()
 }
 

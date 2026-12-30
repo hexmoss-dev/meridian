@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use meridian_loop::bus::{Properties, owned};
@@ -25,6 +25,7 @@ use super::{
         ShelfSuppression, ShelfTimer, in_top_center_drag, in_top_center_edge,
     },
     tiles::{TileViewState, build_transfer_tile},
+    touch_interaction_transition,
     transfers_bridge::{
         CancelDispatch, INTERNAL_SENDER, active_dock_transfers, install as install_dock_bridge,
         route_cancel, sync_into_dock,
@@ -575,6 +576,84 @@ fn queued_and_mid_hover_incoming_activity_use_incoming_hide_grace() {
             .timers
             .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
     );
+}
+
+#[test]
+fn touch_interaction_pins_auto_shown_unhovered_shelf_and_ignores_noop_states() {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    assert_eq!(machine.touch_interacted().timers, Vec::new());
+
+    let incoming = machine.incoming_activity();
+    assert!(
+        incoming
+            .timers
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
+    );
+    let pinned = machine.touch_interacted();
+    assert!(!pinned.changed && !pinned.opened);
+    assert_eq!(pinned.timers, vec![ShelfTimer::CancelHideGrace]);
+    assert_eq!(machine.touch_interacted().timers, Vec::new());
+    assert_manual_shelf_never_auto_hides(&mut machine);
+    machine.close();
+    assert!(!machine.is_open());
+
+    machine.sensor_hover(true);
+    let hovered = machine.dwell_elapsed();
+    assert!(
+        hovered
+            .timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+    let hover_pinned = machine.touch_interacted();
+    assert_eq!(hover_pinned.timers, vec![ShelfTimer::CancelHideGrace]);
+    let late = machine.hide_grace_elapsed();
+    assert!(!late.changed && machine.is_open());
+    let suppressed = machine.set_suppression(ShelfSuppression {
+        overview: true,
+        ..ShelfSuppression::default()
+    });
+    assert!(suppressed.changed && !machine.is_open());
+}
+
+#[test]
+fn hovered_pointer_interaction_preserves_auto_hide_grace_until_pointer_leaves() {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    machine.sensor_hover(true);
+    let opened = machine.dwell_elapsed();
+    assert!(
+        opened
+            .timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+
+    let entered = machine.set_plate_hovered(true);
+    assert!(entered.timers.contains(&ShelfTimer::CancelHideGrace));
+    let pointer_click = machine.touch_interacted();
+    assert!(!pointer_click.changed && pointer_click.timers.is_empty());
+
+    let left = machine.set_plate_hovered(false);
+    assert!(
+        left.timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+    let closed = machine.hide_grace_elapsed();
+    assert!(closed.changed && !machine.is_open());
+
+    let incoming = machine.incoming_activity();
+    assert!(
+        incoming
+            .timers
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
+    );
+    machine.set_plate_hovered(true);
+    assert_eq!(machine.touch_interacted().timers, Vec::new());
+    let left_incoming = machine.set_plate_hovered(false);
+    assert!(
+        left_incoming
+            .timers
+            .contains(&ShelfTimer::HideGrace(INCOMING_AUTO_HIDE_GRACE))
+    );
+    assert!(machine.hide_grace_elapsed().changed && !machine.is_open());
 }
 
 #[test]
@@ -1845,6 +1924,288 @@ fn shelf_top_strip_omits_title_and_shows_close_and_conditional_clear() {
     with_finished.press(&clear);
     with_finished.press(&close);
     assert_eq!(with_finished.with(|s| (s.cleared, s.closed)), (1, 1));
+}
+
+struct ShelfInteractionHarness {
+    snapshot: ConnectSnapshot,
+    dismissed: HashSet<String>,
+    messages: Vec<Message>,
+}
+
+impl meridian_toolkit::surface::Component for ShelfInteractionHarness {
+    type Message = Message;
+
+    fn update(&mut self, msg: Message) {
+        self.messages.push(msg);
+    }
+
+    fn view(
+        &self,
+        _: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<Message>> {
+        use meridian_toolkit::{Align, WidgetLayout};
+        let state = ShelfCardState {
+            snapshot: &self.snapshot,
+            dismissed: &self.dismissed,
+            drag_target: None,
+            hovered_device: None,
+            hovered_tile: None,
+            open_menu: None,
+        };
+        let card = build_shelf_card(&state, SHELF_WIDTH, meridian_motion::MotionStyle::DepthPeel)
+            .align(Align::Start, Align::Start);
+        vec![meridian_toolkit::surface::window(
+            "shelf-interaction",
+            meridian_toolkit::surface::WindowOptions::default(),
+            card,
+        )]
+    }
+}
+
+fn scrollable_shelf_snapshot() -> ConnectSnapshot {
+    let transfers = (0..10)
+        .map(|idx| {
+            sample_transfer(
+                &format!("t-{idx}"),
+                &format!("file-{idx}.pdf"),
+                TransferState::Done,
+                vec![PathBuf::from(format!("/tmp/file-{idx}.pdf"))],
+            )
+        })
+        .collect();
+    ConnectSnapshot {
+        enabled: true,
+        available: true,
+        locked: false,
+        devices: make_long_devices(6),
+        transfers,
+    }
+}
+
+fn touch_drag(
+    driver: &mut meridian_toolkit::testing::Driver<ShelfInteractionHarness>,
+    id: i32,
+    from: (f32, f32),
+    to: (f32, f32),
+) {
+    let start = Instant::now();
+    let mid = (
+        from.0 + (to.0 - from.0) * 0.4,
+        from.1 + (to.1 - from.1) * 0.4,
+    );
+    driver.touch_down(id, from.0, from.1, start);
+    driver.touch_move(id, mid.0, mid.1, start + Duration::from_millis(16));
+    driver.touch_move(id, to.0, to.1, start + Duration::from_millis(32));
+    driver.touch_up(id, start + Duration::from_millis(48));
+}
+
+fn feed_into_auto_shown_machine(messages: &[Message]) -> ShelfStateMachine {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    machine.incoming_activity();
+    for msg in messages {
+        if matches!(msg, Message::Close) {
+            machine.close();
+        } else {
+            let _ = touch_interaction_transition(&mut machine, msg);
+        }
+    }
+    machine
+}
+
+fn new_interaction_driver() -> meridian_toolkit::testing::Driver<ShelfInteractionHarness> {
+    meridian_toolkit::testing::Driver::with_size(640.0, 420.0, |_| ShelfInteractionHarness {
+        snapshot: scrollable_shelf_snapshot(),
+        dismissed: HashSet::new(),
+        messages: Vec::new(),
+    })
+}
+
+fn take_messages_since(
+    driver: &meridian_toolkit::testing::Driver<ShelfInteractionHarness>,
+    start: usize,
+) -> Vec<Message> {
+    driver.with(|s| s.messages[start..].to_vec())
+}
+
+#[test]
+fn shelf_card_pins_on_touch_without_pinning_on_initial_layout() {
+    let mut driver = new_interaction_driver();
+    let initial = driver.with(|s| s.messages.clone());
+    assert!(
+        !initial
+            .iter()
+            .any(|msg| matches!(msg, Message::PlateInteracted)),
+        "initial layout must not emit PlateInteracted"
+    );
+    let mut after_initial = feed_into_auto_shown_machine(&initial);
+    after_initial.hide_grace_elapsed();
+    assert!(
+        !after_initial.is_open(),
+        "initial scroll layout callback must not pin an auto-shown shelf"
+    );
+
+    let card = driver
+        .drawn_background_of_key("shelf-card")
+        .expect("drawn shelf card")
+        .rect;
+    let before = driver.with(|s| s.messages.len());
+    let now = Instant::now();
+    driver.touch_down(
+        1,
+        card.x + card.width * 0.5,
+        card.y + card.height - 6.0,
+        now,
+    );
+    driver.touch_up(1, now + Duration::from_millis(20));
+    let touch_msgs = take_messages_since(&driver, before);
+    assert!(
+        touch_msgs
+            .iter()
+            .any(|msg| matches!(msg, Message::PlateInteracted))
+    );
+    let mut after_touch = feed_into_auto_shown_machine(&touch_msgs);
+    after_touch.hide_grace_elapsed();
+    assert!(after_touch.is_open());
+}
+
+#[test]
+fn shelf_scroll_containers_emit_positive_scroll_and_pin_auto_shown_shelf() {
+    let mut driver = new_interaction_driver();
+
+    let before_pills = driver.with(|s| s.messages.len());
+    driver.scroll_in("Very-Long-Tablet-Device-Name-0", 48.0);
+    let pill_msgs = take_messages_since(&driver, before_pills);
+    assert!(
+        pill_msgs
+            .iter()
+            .any(|msg| matches!(msg, Message::PlateScrolled(offset) if *offset > 0.0)),
+        "horizontal device strip scroll must emit positive PlateScrolled"
+    );
+    let mut after_pill_scroll = feed_into_auto_shown_machine(&pill_msgs);
+    after_pill_scroll.hide_grace_elapsed();
+    assert!(after_pill_scroll.is_open());
+
+    let before_grid = driver.with(|s| s.messages.len());
+    driver.scroll_in("file-0.pdf", 48.0);
+    let grid_msgs = take_messages_since(&driver, before_grid);
+    assert!(
+        grid_msgs
+            .iter()
+            .any(|msg| matches!(msg, Message::PlateScrolled(offset) if *offset > 0.0)),
+        "vertical transfer grid scroll must emit positive PlateScrolled"
+    );
+    let mut after_grid_scroll = feed_into_auto_shown_machine(&grid_msgs);
+    after_grid_scroll.hide_grace_elapsed();
+    assert!(after_grid_scroll.is_open());
+
+    let tile = driver
+        .drawn_background_of_key(("transfer-tile", "t-0".to_owned()))
+        .expect("drawn first transfer tile")
+        .rect;
+    let before_grid_touch = driver.with(|s| s.messages.len());
+    let grid_start = (tile.x + tile.width * 0.5, tile.y + tile.height * 0.5);
+    touch_drag(
+        &mut driver,
+        2,
+        grid_start,
+        (grid_start.0, grid_start.1 - 60.0),
+    );
+    let grid_touch_msgs = take_messages_since(&driver, before_grid_touch);
+    assert!(
+        !grid_touch_msgs
+            .iter()
+            .any(|msg| matches!(msg, Message::Close)),
+        "scrolling transfer grid upward must not trigger top-strip dismissal"
+    );
+}
+
+#[test]
+fn shelf_top_strip_upward_swipe_closes_while_other_drags_do_not() {
+    let mut driver = new_interaction_driver();
+    let pill = driver
+        .drawn_background_of_key(("device", "dev-0".to_owned()))
+        .expect("drawn first device pill")
+        .rect;
+    let start = (pill.x + pill.width * 0.6, pill.y + pill.height * 0.5);
+
+    let before_horiz = driver.with(|s| s.messages.len());
+    touch_drag(&mut driver, 1, start, (start.0 - 80.0, start.1));
+    let horiz_msgs = take_messages_since(&driver, before_horiz);
+    assert!(
+        !horiz_msgs.iter().any(|msg| matches!(msg, Message::Close)),
+        "horizontal device strip drag must not dismiss shelf"
+    );
+    assert!(
+        horiz_msgs
+            .iter()
+            .any(|msg| matches!(msg, Message::PlateScrolled(offset) if *offset > 0.0)),
+        "horizontal touch drag must still scroll device pills"
+    );
+
+    let before_non_dismiss = driver.with(|s| s.messages.len());
+    touch_drag(&mut driver, 2, start, (start.0, start.1 - 16.0));
+    touch_drag(&mut driver, 3, start, (start.0, start.1 + 40.0));
+    let non_dismiss = take_messages_since(&driver, before_non_dismiss);
+    assert!(
+        !non_dismiss.iter().any(|msg| matches!(msg, Message::Close)),
+        "short upward or downward top strip drag must not close shelf"
+    );
+
+    let before_up = driver.with(|s| s.messages.len());
+    touch_drag(&mut driver, 4, start, (start.0, start.1 - 40.0));
+    let up_msgs = take_messages_since(&driver, before_up);
+    assert_eq!(
+        up_msgs
+            .iter()
+            .filter(|msg| matches!(msg, Message::Close))
+            .count(),
+        1,
+        "upward swipe past threshold on top strip must emit Close once"
+    );
+}
+
+#[test]
+fn shelf_top_strip_buttons_work_cleanly_after_touch_pin_interaction() {
+    let mut driver = new_interaction_driver();
+    let clear = meridian_locale::tr!("connectivity-shelf-clear-finished");
+    let before_clear = driver.with(|s| s.messages.len());
+    driver.press(&clear);
+    let clear_msgs = take_messages_since(&driver, before_clear);
+    assert!(
+        clear_msgs
+            .iter()
+            .any(|msg| matches!(msg, Message::ClearFinished))
+    );
+
+    let card = driver
+        .drawn_background_of_key("shelf-card")
+        .expect("drawn shelf card")
+        .rect;
+    let pill = driver
+        .drawn_background_of_key(("device", "dev-0".to_owned()))
+        .expect("drawn first device pill")
+        .rect;
+    let before_close_tap = driver.with(|s| s.messages.len());
+    let now = Instant::now();
+    let close_at = (card.x + card.width - 24.0, pill.y + pill.height * 0.5);
+    driver.touch_down(5, close_at.0, close_at.1, now);
+    driver.touch_up(5, now + Duration::from_millis(20));
+    let close_msgs = take_messages_since(&driver, before_close_tap);
+    let interacted_pos = close_msgs
+        .iter()
+        .position(|msg| matches!(msg, Message::PlateInteracted));
+    let close_pos = close_msgs
+        .iter()
+        .position(|msg| matches!(msg, Message::Close));
+    assert!(
+        matches!((interacted_pos, close_pos), (Some(i), Some(c)) if i < c),
+        "touching Close must emit PlateInteracted on down followed by Close on up"
+    );
+    let after_close = feed_into_auto_shown_machine(&close_msgs);
+    assert!(
+        !after_close.is_open(),
+        "Close must still close shelf after PlateInteracted fires on touch down"
+    );
 }
 
 fn parse_connectivity_keys(path: &Path) -> BTreeMap<String, BTreeSet<String>> {

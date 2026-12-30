@@ -4,9 +4,9 @@ use std::collections::HashSet;
 
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, Axis, DragData, DropEvent, DropPhase, Font, Insets, Keystroke, Keysym, Paint, Side,
-    Spring, View, Weight, Widget, WidgetInput, WidgetLayout, WidgetLook, button, column, empty,
-    icon, icon_button, label, overlay, paint, row, scroll,
+    Align, Axis, Drag, DragData, DragPhase, DropEvent, DropPhase, Font, Insets, Keystroke, Keysym,
+    Paint, Side, Spring, View, Weight, Widget, WidgetInput, WidgetLayout, WidgetLook, button,
+    column, empty, icon, icon_button, label, overlay, paint, row, scroll,
     style::{DIM, Tier},
     surface::{Anchor, KeyboardInteractivity, Layer, LayerOptions, Surface, WidgetMaterial, layer},
 };
@@ -39,6 +39,7 @@ const SHADOW_ROOM: Insets = Insets {
 const TOP_STRIP_HEIGHT: f32 = 32.0;
 const PILL_HEIGHT: f32 = 28.0;
 const EMPTY_DROP_HEIGHT: f32 = TILE_HEIGHT;
+const SWIPE_DISMISS_DISTANCE: f32 = 28.0;
 
 pub(super) struct ShelfCardState<'a> {
     pub(super) snapshot: &'a ConnectSnapshot,
@@ -123,6 +124,7 @@ pub(super) fn build_shelf_card(
             .radius(SHELF_RADIUS)
             .part(Tier::Card)
             .on_hover(Message::PlateHover)
+            .on_press_within(|_, _| Message::PlateInteracted)
             .on_key(plate_escape)
             .input_region()
             .key("shelf-card"),
@@ -158,6 +160,7 @@ fn device_pills_strip(state: &ShelfCardState<'_>) -> View<Message> {
         row(pills).spacing(7.0).align(Align::Start, Align::Center),
     )
     .hide_scrollbar()
+    .on_scrolled(Message::PlateScrolled)
     .min_size(0.0, PILL_HEIGHT)
     .max_height(PILL_HEIGHT)
     .align(Align::Fill, Align::Center)
@@ -375,7 +378,19 @@ pub(super) fn build_top_strip(pills: View<Message>, has_finished: bool) -> View<
     .min_size(0.0, TOP_STRIP_HEIGHT)
     .max_height(TOP_STRIP_HEIGHT)
     .align(Align::Fill, Align::Center)
+    .on_drag_along(Axis::Down, top_strip_drag)
     .into()
+}
+
+fn top_strip_drag(drag: Drag) -> Message {
+    if drag.phase == DragPhase::Ended
+        && drag.dy <= -SWIPE_DISMISS_DISTANCE
+        && drag.dy.abs() > drag.dx.abs()
+    {
+        Message::Close
+    } else {
+        Message::PlateInteracted
+    }
 }
 
 fn divider() -> View<Message> {
