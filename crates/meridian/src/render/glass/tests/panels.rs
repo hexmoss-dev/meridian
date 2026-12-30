@@ -1028,3 +1028,425 @@ fn ink_free_scratchpad_and_snap_preview_use_clear_contrast_while_cards_match_sch
     assert_eq!(snap.glass.contrast, Contrast::Clear);
     assert_eq!(perf.glass.contrast, Contrast::Light);
 }
+
+fn frosted_test_output(name: &str, size: (i32, i32)) -> crate::outputs::Output {
+    use crate::{
+        geometry::Transform,
+        outputs::{Mode, Output, PhysicalProperties, Subpixel},
+    };
+
+    let output = Output::new(
+        name.to_owned(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: String::new(),
+            model: String::new(),
+            serial_number: String::new(),
+        },
+    );
+    let mode = Mode {
+        size: size.into(),
+        refresh: 60_000,
+    };
+    output.add_mode(mode);
+    output.set_preferred(mode);
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Normal),
+        Some(1.0),
+        Some((0, 0).into()),
+    );
+    output
+}
+
+fn zoomed_frosted_element(
+    encoded: &Texture,
+    whole: Rectangle<i32, Physical>,
+    scale: f64,
+) -> OutputElement {
+    use crate::geometry::{Size, Transform};
+
+    let (fw, fh) = encoded.size();
+    let src_w = f64::from(fw) / scale;
+    let src_h = f64::from(fh) / scale;
+    let mut element = OutputElement::new(
+        Id::new(),
+        whole,
+        Draw::Texture(Sampled {
+            image: encoded.clone(),
+            src: Rectangle::new(
+                ((f64::from(fw) - src_w) * 0.5, (f64::from(fh) - src_h) * 0.5).into(),
+                Size::from((src_w, src_h)),
+            ),
+            transform: Transform::Normal,
+            content: None,
+        }),
+    );
+    element.opaque = vec![whole];
+    element
+}
+
+fn dock_glass_found(dock_rect: Rectangle<i32, Physical>) -> Found {
+    Found {
+        index: 0,
+        behind: 1,
+        skip_below: 0,
+        behind_end: None,
+        behind_window: false,
+        glass: Glass {
+            shapes: Vec::new(),
+            contrast: Contrast::Dark,
+            frost: 3,
+            bends: true,
+        },
+        placed: vec![Placed {
+            rect: dock_rect.to_f64(),
+            radii: [18.0; 4],
+            opacity: 1.0,
+            fade: 0.0,
+            scale: 1.0,
+            at_edge: [false; 4],
+        }],
+        room: None,
+        within: None,
+        clip: None,
+        app: false,
+        content_stamp: None,
+        surface_alpha: 1.0,
+        stretched: false,
+        resizing: false,
+        min_backdrop: None,
+    }
+}
+
+#[test]
+fn dock_over_zoomed_frosted_overview_wallpaper_reuses_frosted_backdrop_without_blur() {
+    use crate::{scene::Input, settings::Wallpaper};
+
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((800, 500).into());
+    let output = frosted_test_output("FROSTED-DOCK", (800, 500));
+    let uploaded = wallpaper::Uploaded::default();
+    let wp = Wallpaper {
+        primary: [0.6, 0.7, 0.8, 1.0],
+        ..Wallpaper::default()
+    };
+    let bounds = Rectangle::from_size((800, 500).into());
+    let _ = wallpaper::elements(&mut renderer, &uploaded, &output, &wp, None, bounds, None)
+        .expect("paint wallpaper");
+
+    let dark_scrim = crate::overview::backdrop_color(true);
+    assert!(
+        wallpaper::warm_frosted(&mut renderer, &output, Some(dark_scrim)).expect("warm dark frost")
+    );
+    let dark_frosted = wallpaper::painted_info(&renderer, &output)
+        .expect("dark painted info")
+        .frosted
+        .expect("dark frosted present");
+    let sample_box = Rectangle::new((100, 100).into(), (4, 4).into());
+    let dark_px = render_region_rgba(
+        &mut renderer,
+        "dark-frosted-scrim",
+        whole,
+        sample_box,
+        vec![OutputElement::new(
+            Id::new(),
+            whole,
+            Draw::Texture(crate::render::whole(&dark_frosted.encoded)),
+        )],
+    );
+
+    let dock_rect = Rectangle::new((200, 420).into(), (400, 60).into());
+    let mut elements = vec![
+        OutputElement::new(Id::new(), dock_rect, Draw::Solid([0.0; 4])),
+        zoomed_frosted_element(&dark_frosted.encoded, whole, 1.03),
+    ];
+    let mut panes = Panes::default();
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 1.0),
+        vec![dock_glass_found(dock_rect)],
+        ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+        (None, Some(&output)),
+        &mut panes,
+        &mut elements,
+    );
+    assert!(
+        panes.surfaces.is_empty() && panes.atlas_surfaces.is_empty(),
+        "dock over opaque zoomed frosted wallpaper must allocate zero per-pane blur passes"
+    );
+    assert!(elements.iter().any(|el| {
+        matches!(
+            &el.draw,
+            Draw::Effect {
+                input: Input::Texture(sampled),
+                ..
+            } if sampled.image.same(&dark_frosted.linear)
+        )
+    }));
+
+    let light_scrim = crate::overview::backdrop_color(false);
+    assert!(
+        wallpaper::warm_frosted(&mut renderer, &output, Some(light_scrim))
+            .expect("warm light frost")
+    );
+    let light_frosted = wallpaper::painted_info(&renderer, &output)
+        .expect("light painted info")
+        .frosted
+        .expect("light frosted present");
+    let light_px = render_region_rgba(
+        &mut renderer,
+        "light-frosted-scrim",
+        whole,
+        sample_box,
+        vec![OutputElement::new(
+            Id::new(),
+            whole,
+            Draw::Texture(crate::render::whole(&light_frosted.encoded)),
+        )],
+    );
+    assert!(
+        light_px[0] > dark_px[0] + 40,
+        "light scrim must bake brighter than dark scrim: light={light_px:?} dark={dark_px:?}"
+    );
+}
+
+#[test]
+fn magnified_dock_over_wallpaper_pyramid_invalidates_baked_pane_on_clarity_change() {
+    use crate::settings::{Shading, Wallpaper};
+
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((800, 500).into());
+    let output = frosted_test_output("PYRAMID-MAG-DOCK", (800, 500));
+    let uploaded = wallpaper::Uploaded::default();
+    let wp = Wallpaper {
+        primary: [0.95, 0.95, 0.95, 1.0],
+        secondary: [0.05, 0.05, 0.10, 1.0],
+        shading: Shading::Vertical,
+        ..Wallpaper::default()
+    };
+    let bounds = Rectangle::from_size((800, 500).into());
+    let _ = wallpaper::elements(&mut renderer, &uploaded, &output, &wp, None, bounds, None)
+        .expect("paint wallpaper");
+    let info = wallpaper::painted_info(&renderer, &output).expect("painted info");
+    let dock_id = Id::new();
+    let dock_rect = Rectangle::new((200, 420).into(), (400, 60).into());
+    let loupe = crate::scene::View::normalized((200.0, 250.0).into(), 2.0, whole.size);
+    let mut panes = Panes::default();
+
+    let mut render_frame = |clarity: f64| {
+        let mut sharp_el = zoomed_frosted_element(&info.texture, whole, 1.0);
+        sharp_el.id = info.desktop;
+        let mut elements = vec![
+            OutputElement::new(dock_id, dock_rect, Draw::Solid([0.0; 4])),
+            sharp_el,
+        ];
+        let mut found = dock_glass_found(dock_rect);
+        found.glass.frost = 4;
+        found.glass.contrast = Contrast::Clear;
+        let optics = GlassOptics {
+            shell: Optics { clarity },
+            app: Optics::default(),
+        };
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![found],
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            (loupe, Some(&output)),
+            &mut panes,
+            &mut elements,
+        );
+        let baked = panes.slots[&dock_id].baked[0]
+            .as_ref()
+            .expect("magnified dock pane baked");
+        baked.history.count()
+    };
+
+    let count_low = render_frame(0.0);
+    assert_eq!(wallpaper::upsampled_cache_len(&output), 1);
+    let count_mid = render_frame(0.35);
+    assert_eq!(
+        wallpaper::upsampled_cache_len(&output),
+        1,
+        "clarity change within the same pyramid tier must reuse the upsampled texture in place"
+    );
+    assert!(
+        count_mid > count_low,
+        "magnified baked dock pane must re-bake when wallpaper pyramid updates in place: low={count_low} mid={count_mid}"
+    );
+}
+
+fn stretched_sidebar_pair_scene(
+    ids: [Id; 8],
+    scale: f64,
+    stretched: bool,
+    left_top_color: [f32; 4],
+) -> (Vec<Found>, Vec<OutputElement>) {
+    let [
+        left_sb,
+        left_floor,
+        right_sb,
+        right_floor,
+        upper_left,
+        lower_left,
+        upper_right,
+        lower_right,
+    ] = ids;
+    let left_win = Rectangle::new(
+        (0, 40).into(),
+        (
+            (720.0 * scale).round() as i32,
+            (560.0 * scale).round() as i32,
+        )
+            .into(),
+    );
+    let left_sidebar = Rectangle::new(
+        left_win.loc,
+        ((220.0 * scale).round() as i32, left_win.size.h).into(),
+    );
+    let right_win = Rectangle::new(
+        (
+            (160.0 + (1.0 - scale) * 520.0).round() as i32,
+            (60.0 + (1.0 - scale) * 90.0).round() as i32,
+        )
+            .into(),
+        (
+            (720.0 * scale).round() as i32,
+            (560.0 * scale).round() as i32,
+        )
+            .into(),
+    );
+    let right_sidebar = Rectangle::new(
+        right_win.loc,
+        ((220.0 * scale).round() as i32, right_win.size.h).into(),
+    );
+    let elements = vec![
+        OutputElement::new(
+            left_sb,
+            Rectangle::new(left_sidebar.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        OutputElement::new(left_floor, left_win, Draw::Solid([0.14, 0.16, 0.19, 1.0])),
+        OutputElement::new(
+            right_sb,
+            Rectangle::new(right_sidebar.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        OutputElement::new(right_floor, right_win, Draw::Solid([0.14, 0.16, 0.19, 1.0])),
+        OutputElement::new(
+            upper_left,
+            Rectangle::new((0, 0).into(), (800, 300).into()),
+            Draw::Solid(left_top_color),
+        ),
+        OutputElement::new(
+            lower_left,
+            Rectangle::new((0, 300).into(), (800, 600).into()),
+            Draw::Solid([0.22, 0.25, 0.65, 1.0]),
+        ),
+        OutputElement::new(
+            upper_right,
+            Rectangle::new((800, 0).into(), (800, 300).into()),
+            Draw::Solid([0.75, 0.45, 0.15, 1.0]),
+        ),
+        OutputElement::new(
+            lower_right,
+            Rectangle::new((800, 300).into(), (800, 600).into()),
+            Draw::Solid([0.15, 0.35, 0.85, 1.0]),
+        ),
+    ];
+    let mut left_found = behind_window_found(0, 2, left_sidebar, scale);
+    left_found.within = Some(left_win);
+    left_found.stretched = stretched;
+    let mut right_found = behind_window_found(2, 4, right_sidebar, scale);
+    right_found.within = Some(right_win);
+    right_found.stretched = stretched;
+    (vec![left_found, right_found], elements)
+}
+
+#[test]
+fn stretched_behind_window_app_sidebar_reuses_backdrop_across_overview_scales_and_refreshes_at_rest()
+ {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((1600, 900).into());
+    let optics = GlassOptics::default();
+    let ids: [Id; 8] = std::array::from_fn(|_| Id::new());
+    let [left_sb, _, right_sb, ..] = ids;
+    let mut panes = Panes::default();
+
+    let run = |renderer: &mut Renderer,
+               panes: &mut Panes,
+               scale: f64,
+               stretched: bool,
+               left_color: [f32; 4]| {
+        let (found, mut elements) = stretched_sidebar_pair_scene(ids, scale, stretched, left_color);
+        glaze_all(
+            renderer,
+            (&Target::SDR, whole, 1.0),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            (None, None),
+            panes,
+            &mut elements,
+        );
+    };
+
+    // Warm desktop 1.0x frame before entering Overview.
+    run(
+        &mut renderer,
+        &mut panes,
+        1.0,
+        false,
+        [0.85, 0.2, 0.15, 1.0],
+    );
+    assert!(
+        panes.surfaces.contains_key(&left_sb) && panes.surfaces.contains_key(&right_sb),
+        "overlapping behind_window windows start with separate backdrops"
+    );
+    assert!(!panes.surfaces[&left_sb].backdrop.is_solid());
+    assert!(!panes.surfaces[&right_sb].backdrop.is_solid());
+    let left_id = panes.surfaces[&left_sb].id;
+    let left_count = panes.surfaces[&left_sb].backdrop.history.count();
+    let right_count = panes.surfaces[&right_sb].backdrop.history.count();
+
+    for scale in [0.90_f64, 0.72, 0.48, 0.72] {
+        run(
+            &mut renderer,
+            &mut panes,
+            scale,
+            true,
+            [0.85, 0.2, 0.15, 1.0],
+        );
+        assert!(
+            panes.surfaces.contains_key(&left_sb) && panes.surfaces.contains_key(&right_sb),
+            "scale {scale}: stretched overview behind_window cards must not coalesce"
+        );
+        assert_eq!(panes.surfaces[&left_sb].id, left_id);
+        assert_eq!(
+            panes.surfaces[&left_sb].backdrop.history.count(),
+            left_count,
+            "scale {scale}: flush-left stretched behind_window sidebar must skip re-blur mid-flight"
+        );
+        assert_eq!(
+            panes.surfaces[&right_sb].backdrop.history.count(),
+            right_count,
+            "scale {scale}: moving stretched behind_window sidebar must skip re-blur mid-flight"
+        );
+    }
+
+    run(&mut renderer, &mut panes, 1.0, false, [0.1, 0.8, 0.2, 1.0]);
+    let glazed_left = panes
+        .surfaces
+        .get(&left_sb)
+        .expect("left_sb remains anchored when overlapping right_win at rest");
+    assert_eq!(glazed_left.id, left_id);
+    assert!(
+        glazed_left.backdrop.history.count() > left_count,
+        "settling at 1.0x must resume live behind-window blur"
+    );
+    assert!(
+        glazed_left.display_area.is_none(),
+        "settling at 1.0x must clear stretched display_area"
+    );
+}

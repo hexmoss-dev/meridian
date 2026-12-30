@@ -937,6 +937,7 @@ pub(super) struct BackdropView<'a> {
     pub(super) blur: Texture,
     pub(super) blur_history: &'a Rc<History>,
     pub(super) blur_count: u64,
+    pub(super) blur_spec: u64,
     pub(super) behind: (&'a Texture, &'a Rc<History>),
 }
 
@@ -953,6 +954,7 @@ impl<'a> BackdropView<'a> {
             blur: backdrop.blurred().clone(),
             blur_history: &backdrop.history,
             blur_count: backdrop.history.count(),
+            blur_spec: 0,
             behind: backdrop.behind(),
         }
     }
@@ -970,6 +972,7 @@ impl<'a> BackdropView<'a> {
             blur: atlas.blurred().clone(),
             blur_history: atlas.history(),
             blur_count: atlas.history().count(),
+            blur_spec: 0,
             behind: atlas.behind(),
         }
     }
@@ -980,14 +983,15 @@ pub(super) fn wallpaper_view(
     area: Rectangle<i32, Physical>,
     (halvings, spread): (u32, f32),
 ) -> BackdropView<'_> {
-    let blur_count = (u64::from(halvings) << 32) | u64::from(spread.to_bits());
+    let blur_spec = (u64::from(halvings) << 32) | u64::from(spread.to_bits());
     BackdropView {
         id: wp.id,
         area,
         content_area: area,
         blur: wp.blur.clone(),
         blur_history: &wp.history,
-        blur_count,
+        blur_count: wp.history.count(),
+        blur_spec,
         behind: (&wp.sharp, &wp.history),
     }
 }

@@ -27,6 +27,9 @@ struct Covered {
 // Cards targeting at most half their resting size bake stretched canvases at
 // half resolution, keeping Overview cards sharp while quartering VRAM.
 const HALF_RES_CARD_SCALE: f64 = 0.55;
+// Snaps frosted overview veil opacity near 1.0 so the backdrop turns opaque
+// early and lets dock/bar glass sample the pre-frosted wallpaper directly.
+const FROST_OPAQUE_SNAP: f32 = 0.995;
 
 type WallpaperTexture = Option<(Id, Texture)>;
 
@@ -244,11 +247,12 @@ impl Painter<'_> {
         output: &Output,
         shell: &Shell,
         bounds: Rectangle<i32, Logical>,
+        scrim: [f32; 4],
     ) -> (WallpaperTexture, WallpaperTexture) {
         let backing = wallpaper::backing(
             self.renderer,
             &self.assets.wallpaper,
-            shell.desktop.glass,
+            shell.desktop.glass.then_some(scrim),
             output,
             &shell.wallpaper.look,
             shell.wallpaper.picture.as_ref(),
@@ -287,30 +291,34 @@ impl Painter<'_> {
             return;
         }
         let physical_area = Rectangle::from_size(self.place.output_size(output));
-        let (sharp, frosted) = self.load_overview_wallpaper(output, shell, bounds);
-        if backdrop.dim_alpha > 0.0 {
-            let scrim = overview::backdrop_color(self.look.shell_is_dark());
+        let scrim = overview::backdrop_color(self.look.shell_is_dark());
+        let (sharp, frosted) = self.load_overview_wallpaper(output, shell, bounds, scrim);
+        let mut covered_by_frosted = false;
+        if let Some((_, texture)) = frosted {
+            let alpha = if backdrop.blur_alpha >= FROST_OPAQUE_SNAP {
+                1.0
+            } else {
+                backdrop.blur_alpha
+            };
+            if alpha > 0.0 {
+                let mut element = Element::new(
+                    overview.dim,
+                    physical_area,
+                    Draw::Texture(zoomed_sample(&texture, backdrop.wallpaper_scale)),
+                );
+                element.alpha = alpha;
+                if alpha >= 1.0 {
+                    element.opaque = vec![physical_area];
+                    covered_by_frosted = true;
+                }
+                self.picture(element);
+            }
+        } else if backdrop.dim_alpha > 0.0 {
             self.solid(
                 overview.dim,
                 physical_area,
                 scrim.map(|c| c * backdrop.dim_alpha),
             );
-        }
-        let mut covered_by_frosted = false;
-        if let Some((id, texture)) = frosted
-            && backdrop.blur_alpha > 0.0
-        {
-            let mut element = Element::new(
-                id,
-                physical_area,
-                Draw::Texture(zoomed_sample(&texture, backdrop.wallpaper_scale)),
-            );
-            element.alpha = backdrop.blur_alpha;
-            if backdrop.blur_alpha >= 1.0 {
-                element.opaque = vec![physical_area];
-                covered_by_frosted = true;
-            }
-            self.picture(element);
         }
         if zoomed
             && !covered_by_frosted

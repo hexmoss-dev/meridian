@@ -74,8 +74,10 @@ fn warm_frosted_blurs_once_reuses_in_backing_and_clears_when_off() {
     output.set_preferred(mode);
     output.change_current_state(Some(mode), Some(Transform::Normal), None, None);
 
-    assert!(!needs_frosted(&renderer, &output, true));
-    assert!(!warm_frosted(&mut renderer, &output, true).expect("unpainted warm"));
+    let dark_scrim = crate::overview::backdrop_color(true);
+    let light_scrim = crate::overview::backdrop_color(false);
+    assert!(!needs_frosted(&renderer, &output, Some(dark_scrim)));
+    assert!(!warm_frosted(&mut renderer, &output, Some(dark_scrim)).expect("unpainted warm"));
 
     let uploaded = Uploaded::default();
     let wallpaper = Wallpaper::default();
@@ -91,18 +93,30 @@ fn warm_frosted_blurs_once_reuses_in_backing_and_clears_when_off() {
     )
     .expect("paint wallpaper");
     assert_eq!(painted_elements.len(), 1);
-    assert!(needs_frosted(&renderer, &output, true));
+    assert!(needs_frosted(&renderer, &output, Some(dark_scrim)));
 
-    assert!(warm_frosted(&mut renderer, &output, true).expect("first warm"));
+    assert!(warm_frosted(&mut renderer, &output, Some(dark_scrim)).expect("first warm"));
     renderer.flush().expect("flush warmed blur");
     assert!(has_pyramid(&output));
-    assert!(!needs_frosted(&renderer, &output, true));
-    assert!(!warm_frosted(&mut renderer, &output, true).expect("second warm idempotent"));
+    assert!(!needs_frosted(&renderer, &output, Some(dark_scrim)));
+    assert!(
+        !warm_frosted(&mut renderer, &output, Some(dark_scrim)).expect("second warm idempotent")
+    );
+    let info = painted_info(&renderer, &output).expect("painted info after warm");
+    let dark_frosted = info.frosted.expect("frosted wallpaper in painted_info");
+
+    // Switching overview scrim (dark -> light) invalidates and re-bakes frosted.
+    assert!(needs_frosted(&renderer, &output, Some(light_scrim)));
+    assert!(warm_frosted(&mut renderer, &output, Some(light_scrim)).expect("light scrim re-warm"));
+    renderer.flush().expect("flush light scrim blur");
+    let light_info = painted_info(&renderer, &output).expect("painted info after light warm");
+    let light_frosted = light_info.frosted.expect("light frosted present");
+    assert_ne!(light_frosted.id, dark_frosted.id);
 
     let warmed = backing(
         &mut renderer,
         &uploaded,
-        true,
+        Some(light_scrim),
         &output,
         &wallpaper,
         None,
@@ -112,10 +126,11 @@ fn warm_frosted_blurs_once_reuses_in_backing_and_clears_when_off() {
     .expect("backing after warm")
     .expect("backing present");
     let frosted_id = warmed.frosted.expect("frosted texture present").0;
+    assert_eq!(frosted_id, light_frosted.id);
     let repeated = backing(
         &mut renderer,
         &uploaded,
-        true,
+        Some(light_scrim),
         &output,
         &wallpaper,
         None,
@@ -126,12 +141,12 @@ fn warm_frosted_blurs_once_reuses_in_backing_and_clears_when_off() {
     .expect("backing present");
     assert_eq!(repeated.frosted.expect("frosted kept").0, frosted_id);
 
-    assert!(needs_frosted(&renderer, &output, false));
-    assert!(!warm_frosted(&mut renderer, &output, false).expect("clear blur"));
+    assert!(needs_frosted(&renderer, &output, None));
+    assert!(!warm_frosted(&mut renderer, &output, None).expect("clear blur"));
     assert!(!has_pyramid(&output));
-    assert!(!needs_frosted(&renderer, &output, false));
-    assert!(needs_frosted(&renderer, &output, true));
-    assert!(warm_frosted(&mut renderer, &output, true).expect("re-warm after clear"));
+    assert!(!needs_frosted(&renderer, &output, None));
+    assert!(needs_frosted(&renderer, &output, Some(dark_scrim)));
+    assert!(warm_frosted(&mut renderer, &output, Some(dark_scrim)).expect("re-warm after clear"));
     assert!(has_pyramid(&output));
     renderer.flush().expect("flush re-warmed blur");
 

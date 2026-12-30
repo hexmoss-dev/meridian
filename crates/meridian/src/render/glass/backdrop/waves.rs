@@ -12,7 +12,8 @@ use meridian_vulkan::Renderer;
 use super::{
     ClusterArea, SCALED_VALID_SLACK, WallpaperBackdrop, WallpaperCtx, cluster_update_within,
     log_glass_err, map_rect, prepare_cluster_backdrop, prepare_intra_below,
-    shift_intra_window_backdrop, try_wallpaper_backdrop, under_glass_stamp, uniform_solid_below,
+    shift_intra_window_backdrop, tracked_within, try_wallpaper_backdrop, under_glass_stamp,
+    uniform_solid_below,
 };
 use crate::{
     geometry::{Physical, Point, Rectangle},
@@ -319,7 +320,7 @@ fn is_clean_standalone(
     below: &[OutputElement],
     (clear, fourcc, intra_window, now): ([f32; 4], DrmFourcc, bool, Instant),
 ) -> bool {
-    if shift_intra_window_backdrop(panes, cluster, area, (fourcc, now), below) {
+    if shift_intra_window_backdrop(panes, cluster, area, (fourcc, intra_window, now), below) {
         return true;
     }
     let Some(glazed) = panes.surfaces.get_mut(&cluster.anchor) else {
@@ -350,9 +351,14 @@ fn is_clean_standalone(
     };
     let update_within =
         cluster_update_within(area.needed, area.whole, glazed.backdrop.area, intra_window);
-    glazed
+    if glazed
         .backdrop
         .is_unchanged(below, update_within, update_clear)
+    {
+        glazed.display_area = None;
+        return true;
+    }
+    false
 }
 
 fn try_reuse_clean_atlas(
@@ -376,10 +382,10 @@ fn try_reuse_clean_atlas(
             base_within,
             new_within,
         };
-        if let Some(id) = reuse_atlas_intra_window(entry, cluster, intra, below) {
+        if let Some(id) = reuse_atlas_intra_window(entry, cluster, intra, below, intra_window) {
             return Some(id);
         }
-        if new_within.size != base_within.size {
+        if intra_window && new_within.size != base_within.size {
             return None;
         }
     }
@@ -400,12 +406,41 @@ fn try_reuse_clean_atlas(
     None
 }
 
+fn reuse_atlas_stretched_behind_window(
+    entry: &mut AtlasGlazed,
+    cluster: &Cluster,
+    area: IntraArea,
+) -> Option<Id> {
+    if !cluster.stretched || !blur_at_least(entry.blur, cluster.blur) {
+        return None;
+    }
+    let sample_bounds = cluster.sample_bounds?;
+    let mapped_valid = map_rect(entry.slot.output_area, area.base_within, area.new_within);
+    let required = sample_bounds
+        .intersection(area.new_within)
+        .unwrap_or(sample_bounds);
+    if !grown(mapped_valid, SCALED_VALID_SLACK).contains_rect(required) {
+        return None;
+    }
+    entry.display_area = Some(map_rect(
+        entry.slot.virtual_area,
+        area.base_within,
+        area.new_within,
+    ));
+    entry.display_content = Some(mapped_valid);
+    Some(entry.atlas_id)
+}
+
 fn reuse_atlas_intra_window(
     entry: &mut AtlasGlazed,
     cluster: &Cluster,
     area: IntraArea,
     below: &[OutputElement],
+    intra_window: bool,
 ) -> Option<Id> {
+    if !intra_window {
+        return reuse_atlas_stretched_behind_window(entry, cluster, area);
+    }
     if area.new_within.size != area.base_within.size {
         if !blur_at_least(entry.blur, cluster.blur)
             || !cluster.stretched
@@ -594,7 +629,7 @@ fn classify_one_cluster(
     let area = ClusterArea {
         needed,
         whole,
-        tracked_within: intra_window.then_some(cluster.within).flatten(),
+        tracked_within: tracked_within(cluster, intra_window),
     };
     let update_clear = if intra_window { [0.0; 4] } else { ctx.clear };
     let captured_below = prepare_intra_below(below, intra_window, cluster.surface_alpha);
@@ -792,7 +827,7 @@ fn record_atlas_slots(
                 fourcc: item.fourcc,
                 last_elements: snapshot_below(below, slot.output_area),
                 last_clear: item.update_clear.map(f32::to_bits),
-                base_within: item.intra_window.then_some(cluster.within).flatten(),
+                base_within: tracked_within(cluster, item.intra_window),
                 display_area: None,
                 display_content: None,
                 last_stamp: item.intra_window.then_some(cluster.content_stamp).flatten(),

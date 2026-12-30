@@ -247,7 +247,7 @@ fn build_pane_emits_single_texture_glass_and_tracks_blur_in_bake_key() {
     let key_for = |blur_rev| {
         BakeKey::of(
             area,
-            (backdrop_id, area, blur_rev),
+            (backdrop_id, area, blur_rev, 0),
             DrmFourcc::Abgr8888,
             &shape,
             &frosted_glass,
@@ -811,7 +811,7 @@ fn overview_card_element(
     let backing = wallpaper::backing(
         renderer,
         &uploaded,
-        true,
+        Some(crate::overview::backdrop_color(true)),
         output,
         &wp,
         None,
