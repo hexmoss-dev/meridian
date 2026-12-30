@@ -904,3 +904,163 @@ fn unmapped_maximized_and_aside_window_remaps_with_valid_configure_and_visible()
     let _ = cmd_tx.send(());
     client.join().expect("client finished");
 }
+
+fn stacking_order(state: &State) -> Vec<WindowId> {
+    state
+        .shell
+        .windows
+        .iter()
+        .filter(|window| window.mapped)
+        .map(|window| window.id)
+        .collect()
+}
+
+fn pos_in(order: &[WindowId], id: WindowId) -> usize {
+    order.iter().position(|&window| window == id).expect("id")
+}
+
+fn window_by_app_id(state: &State, app_id: &str) -> WindowId {
+    state
+        .shell
+        .windows
+        .iter()
+        .find(|window| window.app_id() == app_id)
+        .unwrap_or_else(|| panic!("window {app_id}"))
+        .id
+}
+
+fn dialog_spec(
+    app_id: &'static str,
+    size: (i32, i32),
+    parent: Option<usize>,
+    modal: bool,
+) -> crate::outputs::tests::TestWindowSpec {
+    crate::outputs::tests::TestWindowSpec {
+        app_id,
+        size,
+        parent,
+        modal,
+        ..crate::outputs::tests::TestWindowSpec::default()
+    }
+}
+
+#[test]
+fn focusing_sibling_dialog_raises_parent_with_focused_sibling_topmost() {
+    use crate::outputs::tests::{MappedHarness, headless_state_with};
+
+    let (mut event_loop, mut state) = headless_state_with(1, (1000, 800), false);
+    let (_client, _) = MappedHarness::spawn(
+        &mut state,
+        &mut event_loop,
+        vec![
+            dialog_spec("root", (400, 300), None, false),
+            dialog_spec("dialog-1", (200, 140), Some(0), false),
+            dialog_spec("dialog-2", (200, 140), Some(0), false),
+            dialog_spec("grandchild-1", (120, 90), Some(1), false),
+            dialog_spec("other", (400, 300), None, false),
+        ],
+    );
+    let root = window_by_app_id(&state, "root");
+    let c1 = window_by_app_id(&state, "dialog-1");
+    let c2 = window_by_app_id(&state, "dialog-2");
+    let g1 = window_by_app_id(&state, "grandchild-1");
+    let other = window_by_app_id(&state, "other");
+
+    state.focus(Some(other));
+    assert_eq!(stacking_order(&state).last(), Some(&other));
+
+    state.focus(Some(c1));
+    assert_eq!(state.focused(), Some(c1));
+    assert_eq!(stacking_order(&state), vec![other, root, c2, c1, g1]);
+
+    state.focus(Some(other));
+    state.focus(Some(c2));
+    assert_eq!(state.focused(), Some(c2));
+    assert_eq!(stacking_order(&state), vec![other, root, c1, g1, c2]);
+
+    state.focus(Some(other));
+    state.focus(Some(g1));
+    assert_eq!(state.focused(), Some(g1));
+    assert_eq!(stacking_order(&state), vec![other, root, c2, c1, g1]);
+}
+
+#[test]
+fn focusing_nested_modal_chain_raises_all_ancestors_in_order() {
+    use crate::outputs::tests::{MappedHarness, headless_state_with};
+
+    let (mut event_loop, mut state) = headless_state_with(1, (1000, 800), false);
+    let (_client, _) = MappedHarness::spawn(
+        &mut state,
+        &mut event_loop,
+        vec![
+            dialog_spec("root", (400, 300), None, false),
+            dialog_spec("modal-1", (260, 200), Some(0), true),
+            dialog_spec("modal-2", (140, 100), Some(1), true),
+            dialog_spec("other", (400, 300), None, false),
+            dialog_spec("pinned", (200, 150), None, false),
+        ],
+    );
+    let root = window_by_app_id(&state, "root");
+    let d1 = window_by_app_id(&state, "modal-1");
+    let d2 = window_by_app_id(&state, "modal-2");
+    let other = window_by_app_id(&state, "other");
+    let pinned = window_by_app_id(&state, "pinned");
+    state.set_above(pinned, true);
+
+    for target in [root, d1, d2] {
+        state.focus(Some(other));
+        assert_eq!(stacking_order(&state), vec![root, d1, d2, other, pinned]);
+        state.focus(Some(target));
+        assert_eq!(state.focused(), Some(d2));
+        assert_eq!(stacking_order(&state), vec![other, root, d1, d2, pinned]);
+    }
+
+    state.raise(WindowId(99_999));
+    assert_eq!(stacking_order(&state), vec![other, root, d1, d2, pinned]);
+}
+
+#[test]
+fn raise_stays_within_workspace_for_detached_child() {
+    use crate::outputs::tests::{MappedHarness, headless_state_with};
+
+    let (mut event_loop, mut state) = headless_state_with(1, (1000, 800), false);
+    let (_client, _) = MappedHarness::spawn(
+        &mut state,
+        &mut event_loop,
+        vec![
+            dialog_spec("parent", (400, 300), None, false),
+            dialog_spec("ws0-other", (400, 300), None, false),
+            dialog_spec("child", (200, 140), Some(0), false),
+            dialog_spec("ws1-other", (400, 300), None, false),
+        ],
+    );
+    let parent = window_by_app_id(&state, "parent");
+    let ws0_other = window_by_app_id(&state, "ws0-other");
+    let child = window_by_app_id(&state, "child");
+    let ws1_other = window_by_app_id(&state, "ws1-other");
+
+    state.focus(Some(ws0_other));
+    state.move_to_workspace(child, 1);
+    state.move_to_workspace(ws1_other, 1);
+
+    let before = stacking_order(&state);
+    assert!(pos_in(&before, parent) < pos_in(&before, ws0_other));
+    assert!(pos_in(&before, child) < pos_in(&before, ws1_other));
+
+    state.focus(Some(child));
+    let after_child = stacking_order(&state);
+    assert!(pos_in(&after_child, ws1_other) < pos_in(&after_child, child));
+    assert!(
+        pos_in(&after_child, parent) < pos_in(&after_child, ws0_other),
+        "raising detached child on workspace 1 must not reorder parent on workspace 0"
+    );
+
+    state.focus(Some(ws1_other));
+    state.focus(Some(parent));
+    let after_parent = stacking_order(&state);
+    assert!(pos_in(&after_parent, ws0_other) < pos_in(&after_parent, parent));
+    assert!(
+        pos_in(&after_parent, child) < pos_in(&after_parent, ws1_other),
+        "raising parent on workspace 0 must not reorder detached child on workspace 1"
+    );
+}

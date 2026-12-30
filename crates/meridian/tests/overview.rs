@@ -2902,6 +2902,133 @@ fn the_pointer_over_a_parent_picks_its_modal_dialog() {
     assert!(close_to(shown, [0xF0, 0xF0, 0xF0]), "{shown:?}");
 }
 
+fn overview_shown(session: &Session) -> Shown {
+    match session.request(Request::Overview(None)) {
+        Response::Overview {
+            active,
+            selected,
+            places,
+        } => Shown {
+            active,
+            selected,
+            places,
+        },
+        other => panic!("overview: {other:?}"),
+    }
+}
+
+fn overview_open_and_pick(session: &Session, target: impl FnOnce(&[Place]) -> (i32, i32)) {
+    session.key("Super_L", KeyAction::Tap);
+    wait_until(|| overview_shown(session).active, "the overview open");
+    session.settle();
+    let places = overview_shown(session).places;
+    let (x, y) = target(&places);
+    session.click(x, y);
+    wait_until(|| !overview_shown(session).active, "the overview closed");
+    session.settle();
+}
+
+fn place_of(places: &[Place], id: WindowId) -> Place {
+    *places
+        .iter()
+        .find(|place| place.id == id)
+        .expect("place for window")
+}
+
+fn dimmed_color(color: [u8; 3], under: [u8; 3]) -> bool {
+    color
+        .iter()
+        .zip(under)
+        .all(|(&channel, base)| channel.abs_diff((f64::from(base) * 0.7).round() as u8) <= 8)
+}
+
+fn assert_modal_family_above(
+    session: &Session,
+    ids: (WindowId, WindowId, WindowId),
+    points: ((i32, i32), (i32, i32)),
+    context: &str,
+) {
+    let (other, parent, dialog) = ids;
+    let (parent_edge, dialog_mid) = points;
+    assert!(session.window(dialog).focused, "{context}: dialog focused");
+    let stack: Vec<WindowId> = session
+        .windows()
+        .into_iter()
+        .map(|window| window.id)
+        .collect();
+    assert_eq!(stack, vec![other, parent, dialog], "{context}: stack order");
+    let shot = session.screenshot();
+    let edge = shot.pixel(parent_edge.0, parent_edge.1);
+    assert!(
+        dimmed_color(edge, rgb(0xFF_0000)),
+        "{context}: parent must be visible above other, saw {edge:02x?}"
+    );
+    let mid = shot.pixel(dialog_mid.0, dialog_mid.1);
+    assert!(
+        close_to(mid, [0xF0, 0xF0, 0xF0]),
+        "{context}: modal dialog must stay visible on top, saw {mid:02x?}"
+    );
+}
+
+#[test]
+fn refocusing_a_modal_parent_or_dialog_raises_both_above_other_windows() {
+    let session = Session::start();
+    let (_other_client, other_window) = session.open_window(
+        Solid::new("other", 0x00_00FF)
+            .size(400, 300)
+            .decorations(Decorations::Server),
+    );
+    let _parent_client = session.open(
+        Solid::new("parent", 0xFF_0000)
+            .size(400, 300)
+            .decorations(Decorations::Server)
+            .with_modal_child(),
+    );
+    session.wait_count(3);
+    session.settle();
+    let windows = session.windows();
+    let parent = windows
+        .iter()
+        .find(|w| w.app_id == "parent" && w.parent == 0)
+        .expect("the parent")
+        .id;
+    let dialog = windows
+        .iter()
+        .find(|w| w.parent == parent.0)
+        .expect("the dialog")
+        .id;
+    let ids = (other_window.id, parent, dialog);
+
+    session.move_window(ids.0, 180, 140);
+    session.move_window(parent, 180, 140);
+    session.settle();
+    let (p_info, d_info) = (session.window(parent), session.window(dialog));
+    let parent_edge = (p_info.x + 20, p_info.y + p_info.height / 2);
+    let points = (parent_edge, d_info.center());
+    assert_modal_family_above(&session, ids, points, "initial");
+
+    let focus_other = || {
+        overview_open_and_pick(&session, |places| place_of(places, ids.0).center());
+        assert!(session.window(ids.0).focused);
+        assert!(close_to(
+            session.screenshot().pixel(parent_edge.0, parent_edge.1),
+            rgb(0x00_00FF)
+        ));
+    };
+
+    focus_other();
+    overview_open_and_pick(&session, |places| {
+        let (under, over) = (place_of(places, parent), place_of(places, dialog));
+        assert!(over.x > under.x + 4, "{over:?} over {under:?}");
+        (under.x + (over.x - under.x) / 2, under.y + under.height / 2)
+    });
+    assert_modal_family_above(&session, ids, points, "refocus parent via overview");
+
+    focus_other();
+    overview_open_and_pick(&session, |places| place_of(places, dialog).center());
+    assert_modal_family_above(&session, ids, points, "refocus dialog via overview");
+}
+
 #[test]
 fn a_window_dropped_on_the_picture_of_a_card_at_the_side_grows_in_its_place_in_that_card() {
     let overview = with_blue_next_door(|config| {

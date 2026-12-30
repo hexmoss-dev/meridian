@@ -8,8 +8,8 @@ use crate::{
     control::WindowChange,
     layers::{self, KeyboardInteractivity},
     state::State,
-    window::WindowId,
-    workspaces::SCRATCHPAD,
+    window::{Window, WindowId},
+    workspaces::{Row, SCRATCHPAD, WorkspaceId},
 };
 
 pub(super) fn signal_kill(pid: i32, avoid_pid: Option<i32>) {
@@ -237,33 +237,88 @@ impl State {
     }
 
     pub(crate) fn raise(&mut self, id: WindowId) {
+        let Some(workspace) = self.raise_workspace(id) else {
+            return;
+        };
+        let chain = self.ancestor_chain(id, workspace);
+        let Some(&root) = chain.first() else {
+            return;
+        };
         let mut raised = Vec::new();
-        self.stack_family(id, &mut raised);
+        self.stack_family(root, workspace, &chain, &mut raised);
         let windows = std::mem::take(&mut self.shell.windows);
         let (mut family, rest): (Vec<_>, Vec<_>) = windows
             .into_iter()
             .partition(|window| raised.contains(&window.id));
-        family.sort_by_key(|window| raised.iter().position(|&id| id == window.id));
+        family.sort_by_key(|window| raised.iter().position(|&member| member == window.id));
         self.shell.windows = rest;
         self.shell.windows.extend(family);
         self.keep_above_on_top();
     }
 
-    fn stack_family(&self, id: WindowId, stacked: &mut Vec<WindowId>) {
+    fn raise_workspace(&self, id: WindowId) -> Option<WorkspaceId> {
+        let window = self.shell.window(id)?;
+        if window.sticky {
+            return self
+                .row_of_window(id)
+                .map(Row::active)
+                .filter(|&ws| !self.shell.workspaces.is_stream(ws))
+                .or(Some(window.workspace));
+        }
+        Some(window.workspace)
+    }
+
+    fn ancestor_chain(&self, id: WindowId, workspace: WorkspaceId) -> Vec<WindowId> {
+        let mut chain = vec![id];
+        let mut current = id;
+        // Bounded, should parents ever be set in a loop.
+        for _ in 0..self.shell.windows.len() {
+            let Some(parent) = self
+                .shell
+                .window(current)
+                .and_then(Window::parent)
+                .and_then(|surface| self.shell.window_by_surface(&surface))
+                .filter(|parent| {
+                    parent.mapped
+                        && !chain.contains(&parent.id)
+                        && self.shell.workspaces.holds(parent, workspace)
+                })
+                .map(|parent| parent.id)
+            else {
+                break;
+            };
+            chain.push(parent);
+            current = parent;
+        }
+        chain.reverse();
+        chain
+    }
+
+    fn stack_family(
+        &self,
+        id: WindowId,
+        workspace: WorkspaceId,
+        branch: &[WindowId],
+        stacked: &mut Vec<WindowId>,
+    ) {
         let Some(window) = self.shell.window(id).filter(|_| !stacked.contains(&id)) else {
             return;
         };
         stacked.push(id);
         let surface = window.wl_surface();
-        let children: Vec<WindowId> = self
+        let (focused_branch, other_children): (Vec<WindowId>, Vec<WindowId>) = self
             .shell
             .windows
             .iter()
-            .filter(|child| child.parent().as_ref() == Some(surface))
+            .filter(|child| {
+                child.mapped
+                    && child.parent().as_ref() == Some(surface)
+                    && self.shell.workspaces.holds(child, workspace)
+            })
             .map(|child| child.id)
-            .collect();
-        for child in children {
-            self.stack_family(child, stacked);
+            .partition(|child| branch.contains(child));
+        for child in other_children.into_iter().chain(focused_branch) {
+            self.stack_family(child, workspace, branch, stacked);
         }
     }
 
