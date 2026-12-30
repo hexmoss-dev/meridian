@@ -32,6 +32,12 @@ them.
   bar, the name of what it sets inside it. The volume's symbol mutes it, HDR's
   symbol switches it off or opens its displays page, and an arrow at the end
   opens the outputs, apps, or HDR displays page.
+- The Connectivity tile is placed automatically on default layouts (or once
+  Connectivity is enabled). Pressing its icon toggles Connectivity on or off;
+  pressing the tile body opens its subpage listing online paired peers with
+  actions to open the top-center Connectivity Shelf (a frosted glass drop target
+  and transfer tray revealed on top-center drags, hover dwell, incoming items,
+  or from this page) or open Settings > Connectivity.
 
 The tiles show on pages of {{#include shell-values.txt:card-rows}} rows,
 turned by a sideways swipe, the wheel or a touchpad. The card always opens

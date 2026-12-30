@@ -51,8 +51,10 @@ action buttons, with tinted glass tones for suggested and destructive actions)
 sits on physical crystal glass when App Glass is on ([Glass and
 depth](glass.md)), while menus, popovers, tooltips, toasts, banners, and narrow
 slide-over drawers sit on theme-toned frosted glass anchored to the sidebar
-tone with a 1 px hairline rim; all fall back to solid surfaces with a hairline
-round them when App Glass is off. Ordinary inline buttons, search fields,
+tone with a double-hairline rim (1 logical px dark outer outline and 1 logical
+px vertical-gradient inner highlight); all fall back to solid surfaces carrying
+the same double-hairline rim on floating menus and cards (`Tier::Menu` and
+`Tier::Card`) when App Glass is off. Ordinary inline buttons, search fields,
 dropdown triggers, and spin buttons on flat opaque pages stay flat or tinted
 controls without glass. A wide sidebar, list panel, or info sidebar docks flush
 full-height against the window's edge with a 1 px inner divider, using subdued

@@ -25,8 +25,9 @@ top keeps read-only elements: the title and a few actions.
 ## Calm and quick
 
 Things move on springs that carry the speed they have into where they go
-next, never bouncing past their end. A change is shown as it happens, and an
-action answers the press immediately. Meridian runs on
+next, settling without bounce in the default Depth Peel and Stack Lift styles
+(with Magnetic Fan available for lightly underdamped motion). A change is shown
+as it happens, and an action answers the press immediately. Meridian runs on
 slow phones as well as fast desktops, so an app does only the work that
 changes what is on screen.
 

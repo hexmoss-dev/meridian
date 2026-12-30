@@ -5,7 +5,7 @@ the workspaces, the global menu, privacy indicators, the tray, the
 keyboard layout, standalone status applets (Network, Bluetooth, Volume,
 and Battery), the Control Center, Notification Center, and anything else
 placed there. Each display has a layout of its own, in three lanes,
-start, middle and end, arranged on the Panel page in Settings, by
+start, middle and end, arranged under Settings > Panel > Applets, by
 dragging or from each applet's menu, so it can be arranged by keyboard
 as well.
 
@@ -69,9 +69,21 @@ panel stays non-focusable so keyboard focus remains in the app window.
 When horizontal room runs low, trailing top-level menus move into an
 overflow button while the bold app name remains visible. If the focused
 window does not export a menu bar, the applet shows the bold app name with
-window actions (New Window and Quit). On an empty desktop, the applet shows
-nothing. Focused Window remains available in Settings as an optional
-standalone applet.
+window actions (New Window and Quit). On an empty desktop and while Overview is
+active, the applet hides. Focused Window remains available in Settings as an
+optional standalone applet.
+
+## Status applets and the tray
+
+Standalone status applets (Network, Bluetooth, Volume, and Battery) open compact
+frosted cards directly from the panel. The Volume applet shows output devices,
+per-app streams labeled with localized desktop app names, and, when input
+hardware is present, a microphone volume slider, mute toggle, and Sound Input
+selector. In the Tray applet, monochrome raster and pixmap icons are tinted to
+match panel ink while colored status badges stay untinted so they stay readable
+on light and dark panels alike. Connectivity adds no permanent top-bar icon; its
+interactions live on the top-center Connectivity Shelf, in the Control Center,
+and in the dock's Transfers applet.
 
 ## What is on
 

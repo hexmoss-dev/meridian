@@ -72,8 +72,9 @@ tiles mount directly over the frosted frame as physical crystal controls
 (`frost` 3, `behind_window = true`), coalescing parent frame and mounted
 controls into one shared blur pyramid with no double blur.
 
-Inside apps, glass is controlled by **App Glass** under Appearance (on by
-default, gated by the master Glass switch). Alongside the floating crystal
+Inside apps, glass is controlled by **App Glass** under Settings > Appearance >
+Glass (on by default, gated by the master Glass switch). Alongside the floating
+crystal
 chrome and theme-toned frosted overlays above, docked scrolled top header bands
 render a flat window-matched frost (`frost` 3, opacity 68% to 52% light, 70% to
 54% dark) directly behind lifted crystal toolbar pills in one shared backdrop
@@ -100,8 +101,9 @@ memory immediately, and skips client glass allocations. Turning off App Glass
 alone keeps the shell on glass while making app floating chrome, sidebars, and
 overlays solid. Enabling **Active Window Only** under App Glass (off by
 default) keeps app glass on the focused window and renders unfocused windows
-solid to save GPU work on slower devices. Covered desktop windows cull their
-glass backdrops, borders, and shadows, while Overview keeps live glass on every
+solid to save GPU work on slower devices. Covered desktop windows skip surface
+traversal and cull their glass backdrops, borders, and shadows, while Overview
+keeps live glass on every
 visible window card and on its selection rings, title pills, close buttons,
 workspace strip ring, and remote stream chips from the first frame, and Magic
 Lamp preserves frosted desktop glass inside sidebars throughout minimize, dock
@@ -228,9 +230,11 @@ casts the rest:
 
 {{#include values.txt:shadows}}
 
-A window's corners are {{#include values.txt:window-radius}} round. Its
-shadow is two blurred copies of its shape, grown and blurred by these, with a
-sharp line one pixel wide round it that keeps its edge clear on a light
-background:
+A window's corners are {{#include values.txt:window-radius}} round. Framed
+rounded windows carry an opt-out window border (on by default at 1 px with
+neutral style-matched colors under Settings > Appearance > Window Borders,
+omitted on fullscreen and square windows) alongside a dedicated 1 logical px
+outer rim drawn by the compositor and a baked drop shadow of two blurred copies
+of the window's shape so edges stay crisp on light and dark backgrounds:
 
 {{#include values.txt:window-shadow}}
