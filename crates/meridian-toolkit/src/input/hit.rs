@@ -10,8 +10,8 @@ use meridian_canvas::NodeId;
 #[cfg(test)]
 pub(crate) use self::lookup::keyed_center;
 pub(super) use self::lookup::{
-    carries_target, drawn_over, holder, node_of, scrollable_vertical_ancestor, scrolled, scroller,
-    scroller_matching,
+    ancestor_matching, carries_target, drawn_over, holder, node_of, scrollable_vertical_ancestor,
+    scrolled, scroller, scroller_matching,
 };
 pub(crate) use self::lookup::{drawn_at, find, find_mut, holding_indexed, id_of, solid, unlaid};
 #[cfg(test)]
@@ -313,20 +313,33 @@ pub(super) fn unoccluded_deepest<M>(
     .then_some(target)
 }
 
-pub(super) fn occludes_pointer<M>(node: &Node<M>) -> bool {
+fn takes_interactive_input<M>(node: &Node<M>) -> bool {
     takes_text_pointer(node)
         || node.handlers.get().is_some_and(|h| {
             h.gestures()
                 || h.touch.is_some()
                 || h.secondary.is_some()
                 || h.context_menu.is_some()
-                || h.middle.is_some()
-                || h.pointer.is_some()
-                || h.hover.is_some()
                 || h.link.is_some()
                 || h.run.as_deref().is_some_and(|r| r.link.is_some())
         })
         || matches!(&node.shown, Shown::RichText(rich) if rich.has_link_handler())
+}
+
+pub(super) fn occludes_pointer<M>(node: &Node<M>) -> bool {
+    takes_interactive_input(node)
+        || node
+            .handlers
+            .get()
+            .is_some_and(|h| h.middle.is_some() || h.pointer.is_some() || h.hover.is_some())
+}
+
+pub(super) fn occludes_touch<M>(node: &Node<M>) -> bool {
+    takes_interactive_input(node)
+        || node
+            .handlers
+            .get()
+            .is_some_and(|h| h.finger_menu.is_some() || h.segmented_scrub)
 }
 
 pub(super) fn cursor<M>(root: &Node<M>, at: (f32, f32)) -> Cursor {

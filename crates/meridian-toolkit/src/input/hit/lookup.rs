@@ -385,7 +385,7 @@ fn scroller_dfs<M>(
     (true, own)
 }
 
-fn ancestor_matching<M>(
+pub(in crate::input) fn ancestor_matching<M>(
     node: &Node<M>,
     id: NodeId,
     matches: &impl Fn(&Node<M>) -> bool,
