@@ -936,3 +936,303 @@ fn rotated_rounded_texture_and_solid_interior_fast_path_match_unsplit_with_zero_
         }
     }
 }
+
+#[test]
+fn rotated_interior_opaque_recognizes_inscribed_opaque_and_rejects_partial_coverage() {
+    let quad = rect(100, 80, 400, 300);
+    let interior = rect(102, 82, 396, 296);
+    let rot = Rotation::new(2.5_f32.to_radians(), Point::from((300.0, 230.0)));
+    let full_inscribed = rot.inscribe(quad).expect("full inscribed");
+    assert!(
+        super::rotated::rotated_interior_opaque(&[full_inscribed], interior, rot),
+        "opaque quad covering interior before rotation must enable opaque interior draw"
+    );
+
+    let half = rect(100, 80, 200, 300);
+    let half_inscribed = rot.inscribe(half).expect("half inscribed");
+    assert!(
+        !super::rotated::rotated_interior_opaque(&[half_inscribed], interior, rot),
+        "partially opaque quad must keep blending enabled"
+    );
+    assert!(!super::rotated::rotated_interior_opaque(&[], interior, rot));
+}
+
+#[test]
+fn rotated_split_matches_across_fragmented_occlusion_rects() {
+    let mut gpu = gpu();
+    gpu.renderer
+        .register(&rounded_texture::SHADER)
+        .expect("rounded_texture registered");
+    let quad = rect(6, 4, 52, 40);
+    let rot = Rotation::new(2.5_f32.to_radians(), Point::from((32.0, 24.0)));
+    let bg = solid(Id::new(), rect(0, 0, 64, 48), [0.0, 0.0, 1.0, 1.0]);
+    let tex = gpu
+        .renderer
+        .create_texture(ABGR, (52, 40), "red-split")
+        .expect("texture");
+    draw_into(
+        &mut gpu.renderer,
+        &tex,
+        vec![solid(Id::new(), rect(0, 0, 52, 40), [1.0, 0.0, 0.0, 1.0])],
+        Size::from((52, 40)),
+        Transform::Normal,
+        [1.0, 0.0, 0.0, 1.0],
+    )
+    .expect("fill red");
+    let mut lower = crate::rounded::rounded_surface(
+        Element::new(
+            Id::new(),
+            quad,
+            Draw::Texture(Sampled {
+                image: tex,
+                src: Rectangle::from_size((52.0, 40.0).into()),
+                transform: Transform::Normal,
+                content: None,
+            }),
+        ),
+        quad.to_f64(),
+        crate::rounded::Radii::all(6.0),
+        false,
+        false,
+        None,
+    );
+    lower.opaque = vec![rect(12, 10, 40, 28)];
+    lower.set_rotation(rot);
+    // Punch an opaque box right out of the middle so `lower` fragments into 4 scissor rects.
+    let mut hole_maker = solid(Id::new(), rect(24, 16, 16, 16), [0.0, 1.0, 0.0, 1.0]);
+    hole_maker.opaque = vec![rect(24, 16, 16, 16)];
+    let mut tracker = Tracker::default();
+    gpu.frame(&mut tracker, &[hole_maker, lower, bg], 0);
+    let pixels = gpu.pixels();
+    let pixels = pixels.as_slice();
+    assert_eq!(at(pixels, 32, 24), [0, 255, 0, 255]);
+    assert_eq!(at(pixels, 16, 24), [255, 0, 0, 255]);
+    assert_eq!(at(pixels, 48, 24), [255, 0, 0, 255]);
+    assert_eq!(at(pixels, 32, 12), [255, 0, 0, 255]);
+    assert_eq!(at(pixels, 32, 36), [255, 0, 0, 255]);
+}
+
+#[test]
+fn rounded_rotated_opaque_abgr_surface_uses_unblended_interior() {
+    let mut gpu = gpu();
+    let tex = gpu
+        .renderer
+        .create_texture(ABGR, (400, 300), "rounded-opaque-abgr")
+        .expect("texture");
+    let dst = rect(100, 80, 400, 300);
+    let rot = Rotation::new(2.5_f32.to_radians(), Point::from((300.0, 230.0)));
+    for (shape, simple_corners) in [
+        (dst.to_f64(), false),
+        (dst.to_f64(), true),
+        (
+            Rectangle::new((100.3, 80.4).into(), (399.2, 299.1).into()),
+            false,
+        ),
+    ] {
+        let mut el = Element::new(
+            Id::new(),
+            dst,
+            Draw::Texture(Sampled {
+                image: tex.clone(),
+                src: Rectangle::from_size((400.0, 300.0).into()),
+                transform: Transform::Normal,
+                content: None,
+            }),
+        );
+        el.opaque = vec![dst];
+        el = crate::rounded::rounded_surface(
+            el,
+            shape,
+            Radii::all(12.0),
+            false,
+            simple_corners,
+            None,
+        );
+        el.set_rotation(rot);
+        assert_eq!(
+            super::rotated::split_texture_blend_interior(&el, rot),
+            Some(false),
+            "opaque rounded ABGR surface (shape={shape:?}, simple={simple_corners}) must draw interior unblended"
+        );
+    }
+}
+
+#[test]
+fn coalesce_rotated_rects_merges_slivers_within_damage_without_excess_overdraw() {
+    let full = [rect(0, 0, 2560, 1600)];
+
+    // 1) Compact cluster of 6 occlusion slivers collapses to 1 rect.
+    let slivers = [
+        rect(100, 100, 300, 40),
+        rect(100, 140, 80, 60),
+        rect(320, 140, 80, 60),
+        rect(100, 200, 60, 80),
+        rect(340, 200, 60, 80),
+        rect(100, 280, 300, 40),
+    ];
+    assert_eq!(
+        super::rotated::coalesce_rotated_rects(&slivers, &full, None, true),
+        vec![rect(100, 100, 300, 220)]
+    );
+
+    // 2) Opposite-edge clusters around a >1.5 Mpx covered center stay as 2 groups.
+    let split_edges = [
+        rect(0, 0, 600, 40),
+        rect(620, 0, 600, 40),
+        rect(1240, 0, 600, 40),
+        rect(2200, 400, 200, 300),
+        rect(2200, 720, 200, 300),
+        rect(2200, 1040, 200, 300),
+    ];
+    let merged_edges = super::rotated::coalesce_rotated_rects(&split_edges, &full, None, true);
+    assert_eq!(
+        merged_edges.len(),
+        2,
+        "opposite edge clusters must not merge across huge covered middle: {merged_edges:?}"
+    );
+
+    // 3) Disjoint partial-damage rects never merge across the undamaged gap.
+    let partial_damage = [rect(100, 100, 120, 200), rect(260, 100, 120, 200)];
+    let partial_slivers = [
+        rect(100, 100, 120, 60),
+        rect(100, 180, 120, 60),
+        rect(260, 100, 120, 60),
+        rect(260, 180, 120, 60),
+    ];
+    let mut partial =
+        super::rotated::coalesce_rotated_rects(&partial_slivers, &partial_damage, None, true);
+    partial.sort_by_key(|r| r.loc.x);
+    assert_eq!(
+        partial,
+        vec![rect(100, 100, 120, 140), rect(260, 100, 120, 140)]
+    );
+
+    // 4) Screen clip constrains merged output; magnified view (use_damage=false) skips coalescing.
+    let clip = Some(rect(120, 100, 240, 220));
+    assert_eq!(
+        super::rotated::coalesce_rotated_rects(&slivers, &full, clip, true),
+        vec![rect(120, 100, 240, 220)]
+    );
+    assert_eq!(
+        super::rotated::coalesce_rotated_rects(&slivers, &full, None, false).len(),
+        slivers.len()
+    );
+}
+
+#[test]
+fn coalesce_rotated_rects_keeps_output_rects_pairwise_disjoint() {
+    let full = [rect(0, 0, 2560, 1600)];
+    let slivers = [
+        rect(0, 0, 100, 100),
+        rect(100, 100, 100, 100),
+        rect(150, 0, 2000, 50),
+    ];
+    let merged = super::rotated::coalesce_rotated_rects(&slivers, &full, None, true);
+    for i in 0..merged.len() {
+        for j in (i + 1)..merged.len() {
+            assert!(
+                !merged[i].overlaps(merged[j]),
+                "coalesced scissors must stay pairwise disjoint to avoid double blending: {merged:?}"
+            );
+        }
+    }
+    assert!(
+        Rectangle::subtract_rects_many(slivers, merged).is_empty(),
+        "coalesced scissors must cover all input slivers"
+    );
+}
+
+#[test]
+fn rotated_coalesced_draws_preserve_undamaged_gap_under_partial_damage() {
+    let mut gpu = gpu();
+    gpu.renderer
+        .register(&rounded_texture::SHADER)
+        .expect("rounded_texture registered");
+    let quad = rect(4, 4, 56, 40);
+    let rot = Rotation::new(2.5_f32.to_radians(), Point::from((32.0, 24.0)));
+    let tex = gpu
+        .renderer
+        .create_texture(ABGR, (56, 40), "red-partial")
+        .expect("texture");
+    draw_into(
+        &mut gpu.renderer,
+        &tex,
+        vec![solid(Id::new(), rect(0, 0, 56, 40), [1.0, 0.0, 0.0, 1.0])],
+        Size::from((56, 40)),
+        Transform::Normal,
+        [1.0, 0.0, 0.0, 1.0],
+    )
+    .expect("fill red");
+    let mut card = Element::new(
+        Id::new(),
+        quad,
+        Draw::Texture(Sampled {
+            image: tex,
+            src: Rectangle::from_size((56.0, 40.0).into()),
+            transform: Transform::Normal,
+            content: None,
+        }),
+    );
+    card.opaque = vec![quad];
+    card =
+        crate::rounded::rounded_surface(card, quad.to_f64(), Radii::all(6.0), false, false, None);
+    card.set_rotation(rot);
+    let bg = solid(Id::new(), rect(0, 0, SIZE.0, SIZE.1), [0.0, 0.0, 1.0, 1.0]);
+    let left_id = Id::new();
+    let right_id = Id::new();
+    let mut left_box = solid(left_id, rect(8, 12, 8, 24), [0.0, 1.0, 0.0, 1.0]);
+    left_box.opaque = vec![left_box.geometry];
+    let mut right_box = solid(right_id, rect(48, 12, 8, 24), [0.0, 1.0, 0.0, 1.0]);
+    right_box.opaque = vec![right_box.geometry];
+
+    let mut tracker = Tracker::default();
+    gpu.frame(
+        &mut tracker,
+        &[
+            left_box.clone(),
+            right_box.clone(),
+            card.clone(),
+            bg.clone(),
+        ],
+        0,
+    );
+    // Paint a sentinel magenta pixel in the undamaged middle of `card`.
+    let mut paint = gpu
+        .renderer
+        .frame(&gpu.target, (SIZE.0 as u32, SIZE.1 as u32))
+        .expect("sentinel frame");
+    paint.solid(
+        affine(projection(Size::from(SIZE), Transform::Normal)),
+        &[[30.0, 22.0, 4.0, 4.0]],
+        [1.0, 0.0, 1.0, 1.0],
+        false,
+    );
+    paint.finish().expect("sentinel finish");
+
+    // Move only the two outer boxes slightly so `drawn.damage` has 2 disjoint
+    // strips on left and right, leaving the middle sentinel undamaged.
+    let mut left_moved = solid(left_id, rect(10, 12, 8, 24), [0.0, 1.0, 0.0, 1.0]);
+    left_moved.opaque = vec![left_moved.geometry];
+    let mut right_moved = solid(right_id, rect(46, 12, 8, 24), [0.0, 1.0, 0.0, 1.0]);
+    right_moved.opaque = vec![right_moved.geometry];
+    gpu.frame(&mut tracker, &[left_moved, right_moved, card, bg], 1);
+
+    let pixels = gpu.pixels();
+    assert_eq!(
+        at(&pixels, 32, 24),
+        [255, 0, 255, 255],
+        "coalescing must never draw across an undamaged gap"
+    );
+    assert_eq!(
+        at(&pixels, 9, 24),
+        [255, 0, 0, 255],
+        "exposed left strip redrawn"
+    );
+    assert_eq!(
+        at(&pixels, 55, 24),
+        [255, 0, 0, 255],
+        "exposed right strip redrawn"
+    );
+    assert_eq!(at(&pixels, 14, 24), [0, 255, 0, 255], "moved left box");
+    assert_eq!(at(&pixels, 50, 24), [0, 255, 0, 255], "moved right box");
+}
