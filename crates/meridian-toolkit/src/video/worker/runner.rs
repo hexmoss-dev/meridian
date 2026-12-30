@@ -33,14 +33,71 @@ enum TakeOutcome {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AudioClockSample {
+    Active(Duration),
+    Holding(Duration),
+    Inactive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ClockStep {
+    pub(super) position: Duration,
+    pub(super) resync_audio_to: Option<Duration>,
+}
+
+pub(super) fn reconcile_audio_clock(
+    audio_clock_synced: &mut bool,
+    clock: &mut meridian_media::clock::PlaybackClock,
+    sample: AudioClockSample,
+    now: Instant,
+) -> ClockStep {
+    match sample {
+        AudioClockSample::Active(pos) => {
+            if !*audio_clock_synced {
+                let wall = clock.position(now);
+                *audio_clock_synced = true;
+                if wall.abs_diff(pos) > AUDIO_RESYNC_THRESHOLD {
+                    return ClockStep {
+                        position: wall,
+                        resync_audio_to: Some(wall),
+                    };
+                }
+            }
+            clock.seek(pos, now);
+            ClockStep {
+                position: pos,
+                resync_audio_to: None,
+            }
+        }
+        AudioClockSample::Holding(pos) if *audio_clock_synced => {
+            clock.seek(pos, now);
+            ClockStep {
+                position: pos,
+                resync_audio_to: None,
+            }
+        }
+        AudioClockSample::Holding(_) | AudioClockSample::Inactive => {
+            *audio_clock_synced = false;
+            ClockStep {
+                position: clock.position(now),
+                resync_audio_to: None,
+            }
+        }
+    }
+}
+
 pub(in crate::video) trait PlaybackBackend {
     fn duration(&self) -> Duration;
     fn decoder(&self) -> Option<&dyn Decoder>;
     fn decoder_mut(&mut self) -> Option<&mut (dyn Decoder + '_)>;
     fn has_more_video(&self) -> bool;
     fn audio_at_eof(&self) -> bool;
+    fn is_buffered_stream(&self) -> bool {
+        false
+    }
     fn resync_audio_to(&mut self, _wall: Duration) {}
-    fn update_buffering(&mut self, _core: &PlaybackCore) {}
+    fn update_buffering(&mut self, _core: &mut PlaybackCore) {}
     fn pump_audio(&mut self, core: &mut PlaybackCore);
     fn feed_next_video(&mut self, core: &mut PlaybackCore) -> FeedOutcome;
     fn seek_backend(
@@ -111,7 +168,7 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
     fn event_loop(&mut self) {
         while !self.core.stopped && self.core.is_active() && self.core.pusher.is_connected() {
             self.reclaim_released();
-            self.backend.update_buffering(&self.core);
+            self.backend.update_buffering(&mut self.core);
             if !self.core.playing {
                 if !self.wait_while_paused() {
                     return;
@@ -147,11 +204,13 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
         }
     }
 
-    fn step_playing(&mut self) -> bool {
+    pub(in crate::video) fn step_playing(&mut self) -> bool {
         if !self.core.is_active() {
             self.core.stopped = true;
             return false;
         }
+        let before_io = Instant::now();
+        let clock_before_io = self.current_clock_position(before_io);
         self.backend.pump_audio(&mut self.core);
         if self.core.pending_frame.is_none() {
             self.core.pending_frame = self.decode_next_frame();
@@ -159,10 +218,15 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
                 return false;
             }
         }
+        self.reanchor_after_io_stall(before_io, clock_before_io);
         let Some((slot, pts_us)) = self.core.pending_frame else {
             self.handle_missing_frame();
             return true;
         };
+        self.backend.update_buffering(&mut self.core);
+        if self.core.buffering_frozen {
+            return self.wait_for_command(SLEEP_SLICE);
+        }
         let target_pts = Duration::from_micros(pts_us);
         let now_clock = self.master_clock();
         if target_pts > now_clock.saturating_add(Duration::from_millis(2)) {
@@ -187,6 +251,23 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             self.core.signal();
         }
         true
+    }
+
+    fn reanchor_after_io_stall(&mut self, before_io: Instant, clock_before_io: Duration) {
+        if !self.core.playing || !self.backend.is_buffered_stream() {
+            return;
+        }
+        if self.core.audio_clock_synced
+            && matches!(
+                self.sample_audio_clock(),
+                AudioClockSample::Active(_) | AudioClockSample::Holding(_)
+            )
+        {
+            return;
+        }
+        if before_io.elapsed() > LATE_DROP_THRESHOLD {
+            self.core.clock.seek(clock_before_io, Instant::now());
+        }
     }
 
     fn handle_missing_frame(&mut self) {
@@ -305,13 +386,24 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
     }
 
     fn cmd_pause(&mut self) {
+        if !self.core.playing {
+            if self.core.is_active() {
+                self.core.shared.playing.store(false, Ordering::Release);
+            }
+            if let Some(output) = &self.core.audio_output {
+                output.set_paused(true);
+            }
+            return;
+        }
         let now = Instant::now();
-        let pos = self.master_clock();
+        let pos = self.current_clock_position(now);
         self.core.clock.seek(pos, now);
         self.core.clock.pause(now);
         self.core.playing = false;
+        self.core.buffering_frozen = false;
         if self.core.is_active() {
             self.core.shared.playing.store(false, Ordering::Release);
+            self.core.set_position(pos);
         }
         if let Some(output) = &self.core.audio_output {
             output.set_paused(true);
@@ -332,7 +424,12 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             return false;
         }
         self.core.playing = true;
-        self.core.clock.play(Instant::now());
+        if self.core.shared.buffering.load(Ordering::Acquire) {
+            self.core.buffering_frozen = true;
+        } else {
+            self.core.buffering_frozen = false;
+            self.core.clock.play(Instant::now());
+        }
         self.core.shared.ended.store(false, Ordering::Release);
         self.core.shared.stopped.store(false, Ordering::Release);
         self.core.shared.playing.store(true, Ordering::Release);
@@ -416,37 +513,68 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
                 output.set_paused(true);
             }
         }
-        if let Some((slot, pts)) = shown {
+        let landed = if let Some((slot, pts)) = shown {
             self.push_slot(slot);
-            self.core.set_position(pts);
+            pts
         } else {
-            self.core.set_position(clamped);
+            clamped
+        };
+        self.core.clock.seek(landed, Instant::now());
+        if let Some(output) = &self.core.audio_output {
+            output.reset(landed);
         }
+        self.core.set_position(landed);
         self.core.finish_scrub(scrub_gen);
         self.core.signal();
     }
 
+    fn sample_audio_clock(&self) -> AudioClockSample {
+        let audio_eof = self.backend.audio_at_eof();
+        let Some(output) = &self.core.audio_output else {
+            return AudioClockSample::Inactive;
+        };
+        if audio_eof && output.queued_duration().is_zero() {
+            return AudioClockSample::Inactive;
+        }
+        if output.is_clock_active() {
+            AudioClockSample::Active(output.position())
+        } else if output.is_clock_holding() {
+            AudioClockSample::Holding(output.position())
+        } else {
+            AudioClockSample::Inactive
+        }
+    }
+
+    fn current_clock_position(&self, now: Instant) -> Duration {
+        match self.sample_audio_clock() {
+            AudioClockSample::Active(pos) | AudioClockSample::Holding(pos)
+                if self.core.audio_clock_synced =>
+            {
+                pos
+            }
+            _ => self.core.clock.position(now),
+        }
+    }
+
     fn master_clock(&mut self) -> Duration {
         let now = Instant::now();
-        let audio_eof = self.backend.audio_at_eof();
-        if let Some(output) = &self.core.audio_output
-            && output.is_clock_active()
-            && !(audio_eof && output.queued_duration().is_zero())
-        {
-            let pos = output.position();
-            let wall = self.core.clock.position(now);
-            if wall.abs_diff(pos) > AUDIO_RESYNC_THRESHOLD {
-                self.backend.resync_audio_to(wall);
-                if let Some(decoder) = &mut self.core.audio_decoder {
-                    decoder.reset();
-                }
-                output.reset(wall);
-                return wall;
+        let sample = self.sample_audio_clock();
+        let step = reconcile_audio_clock(
+            &mut self.core.audio_clock_synced,
+            &mut self.core.clock,
+            sample,
+            now,
+        );
+        if let Some(wall) = step.resync_audio_to {
+            self.backend.resync_audio_to(wall);
+            if let Some(decoder) = &mut self.core.audio_decoder {
+                decoder.reset();
             }
-            self.core.clock.seek(pos, now);
-            return pos;
+            if let Some(output) = &self.core.audio_output {
+                output.reset(wall);
+            }
         }
-        self.core.clock.position(now)
+        step.position
     }
 
     pub(in crate::video) fn has_queued_seek(&self) -> bool {

@@ -92,6 +92,8 @@ pub(super) struct PlaybackCore {
     pub(super) playing: bool,
     pub(super) stopped: bool,
     pub(super) eof_flushed: bool,
+    pub(super) audio_clock_synced: bool,
+    pub(super) buffering_frozen: bool,
     pub(super) clock: PlaybackClock,
     pub(super) last_notify: Instant,
     pub(super) pcm_buf: Vec<f32>,
@@ -133,6 +135,8 @@ impl PlaybackCore {
             playing: false,
             stopped: false,
             eof_flushed: false,
+            audio_clock_synced: false,
+            buffering_frozen: false,
             clock,
             last_notify: now,
             pcm_buf: Vec::new(),
@@ -163,9 +167,24 @@ impl PlaybackCore {
         }
     }
 
-    pub(super) fn set_buffering(&self, buffering: bool, buffered: Duration) {
-        if self.is_active() {
-            self.shared.set_buffering(buffering, buffered);
+    pub(super) fn set_buffering(&mut self, buffering: bool, buffered: Duration) {
+        if !self.is_active() {
+            return;
+        }
+        self.shared.set_buffering(buffering, buffered);
+        let now = Instant::now();
+        if buffering {
+            if self.playing && !self.buffering_frozen {
+                let pos = self.clock.position(now);
+                self.clock.seek(pos, now);
+                self.clock.pause(now);
+                self.buffering_frozen = true;
+            }
+        } else if self.buffering_frozen {
+            self.buffering_frozen = false;
+            if self.playing {
+                self.clock.play(now);
+            }
         }
     }
 
@@ -251,6 +270,7 @@ impl PlaybackCore {
         let volume = output.volume();
         let speed = output.rate();
         self.audio_output = None;
+        self.audio_clock_synced = false;
         match AudioOutput::start(&self.media_name, rate, channels, !self.playing) {
             Ok(reopened) => {
                 reopened.set_muted(muted);
@@ -278,6 +298,7 @@ impl PlaybackCore {
     ) {
         self.audio_decoder = decoder;
         self.audio_output = output;
+        self.audio_clock_synced = false;
         if let Some(audio_dec) = &mut self.audio_decoder {
             audio_dec.reset();
         }
@@ -437,7 +458,15 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
         }
     }
 
-    fn update_buffering(&mut self, core: &PlaybackCore) {
+    fn is_buffered_stream(&self) -> bool {
+        #[cfg(feature = "streaming")]
+        if self.companion_audio.is_some() {
+            return true;
+        }
+        self.stream.buffering_snapshot(Duration::ZERO).is_some()
+    }
+
+    fn update_buffering(&mut self, core: &mut PlaybackCore) {
         let dur = self.index.duration();
         let primary = self.stream.buffering_snapshot(dur);
         #[cfg(feature = "streaming")]

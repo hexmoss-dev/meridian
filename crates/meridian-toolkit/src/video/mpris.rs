@@ -218,6 +218,14 @@ impl MprisState {
         map
     }
 
+    fn effective_rate_bits(&self) -> u32 {
+        if self.context.shared.buffering.load(Ordering::Acquire) {
+            0.0f32.to_bits()
+        } else {
+            self.context.shared.rate_bits.load(Ordering::Acquire)
+        }
+    }
+
     fn snapshot(&self) -> MprisSnapshot {
         let metadata_gen = self
             .context
@@ -234,7 +242,7 @@ impl MprisState {
             .is_some();
         MprisSnapshot {
             status: self.playback_status(),
-            rate_bits: self.context.shared.rate_bits.load(Ordering::Acquire),
+            rate_bits: self.effective_rate_bits(),
             volume_bits: self.context.shared.volume_bits.load(Ordering::Acquire),
             can_seek: duration_ms > 0,
             can_raise,
@@ -418,7 +426,7 @@ impl PlayerIface {
 
     #[zbus(property)]
     fn rate(&self) -> f64 {
-        f64::from(self.state.context.shared.rate())
+        f64::from(f32::from_bits(self.state.effective_rate_bits()))
     }
 
     #[zbus(property)]

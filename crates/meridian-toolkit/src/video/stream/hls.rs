@@ -316,7 +316,7 @@ impl HlsBackend {
         false
     }
 
-    fn record_hls_error(&self, core: &PlaybackCore, error: &HlsError) {
+    fn record_hls_error(&self, core: &mut PlaybackCore, error: &HlsError) {
         tracing::warn!("HLS playback error: {error}");
         core.set_buffering(false, self.buffered_until);
         core.set_error(error.to_string());
@@ -369,6 +369,10 @@ impl PlaybackBackend for HlsBackend {
         self.audio_queue.is_empty() && self.segments_done
     }
 
+    fn is_buffered_stream(&self) -> bool {
+        true
+    }
+
     fn resync_audio_to(&mut self, wall: Duration) {
         self.audio_drop_before =
             resync_hls_audio_queue(&mut self.audio_queue, self.audio_stream.as_mut(), wall);
@@ -377,16 +381,21 @@ impl PlaybackBackend for HlsBackend {
     fn pump_audio(&mut self, core: &mut PlaybackCore) {
         if self.audio_queue.is_empty()
             && let Some(audio_stream) = &mut self.audio_stream
-            && let Ok(Some(seg)) = audio_stream.next_segment()
-            && let Ok(demuxed) = seg.demux()
-            && let Some(audio) = demuxed.audio
         {
-            Self::ensure_audio_output(core, &audio.track, None);
-            enqueue_filtered_audio(
-                &mut self.audio_queue,
-                &mut self.audio_drop_before,
-                audio.packets,
-            );
+            core.set_buffering(true, self.buffered_until);
+            let fetched = audio_stream.next_segment();
+            core.set_buffering(false, self.buffered_until);
+            if let Ok(Some(seg)) = fetched
+                && let Ok(demuxed) = seg.demux()
+                && let Some(audio) = demuxed.audio
+            {
+                Self::ensure_audio_output(core, &audio.track, None);
+                enqueue_filtered_audio(
+                    &mut self.audio_queue,
+                    &mut self.audio_drop_before,
+                    audio.packets,
+                );
+            }
         }
         while core.audio_needs_samples() {
             let Some(packet) = self.audio_queue.pop_front() else {
@@ -444,6 +453,7 @@ impl PlaybackBackend for HlsBackend {
         self.audio_queue.clear();
         core.audio_decoder = None;
         core.audio_output = None;
+        core.audio_clock_synced = false;
         (self.audio_stream, self.audio_drop_before) =
             open_rendition_at(&self.stream, &self.renditions, track_idx, pos);
         if core.is_active() {
