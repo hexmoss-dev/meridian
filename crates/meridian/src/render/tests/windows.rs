@@ -1806,3 +1806,315 @@ fn entering_overview_clears_active_theme_fade_snapshot() {
     drop((state, event_loop));
     client.join().expect("client");
 }
+
+struct CanvasTestClient {
+    size: (u32, u32),
+    surface: Option<WlSurface>,
+    canvas: Option<meridian_protocols::canvas::client::meridian_canvas_v1::MeridianCanvasV1>,
+    committed: bool,
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for CanvasTestClient {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(CanvasTestClient: ignore WlCompositor);
+wayland_client::delegate_noop!(CanvasTestClient: ignore WlSurface);
+wayland_client::delegate_noop!(CanvasTestClient: ignore XdgToplevel);
+wayland_client::delegate_noop!(
+    CanvasTestClient: ignore meridian_protocols::canvas::client::meridian_canvas_manager_v1::MeridianCanvasManagerV1
+);
+wayland_client::delegate_noop!(
+    CanvasTestClient: ignore meridian_protocols::canvas::client::meridian_canvas_v1::MeridianCanvasV1
+);
+
+impl Dispatch<XdgWmBase, ()> for CanvasTestClient {
+    fn event(
+        _: &mut Self,
+        wm: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for CanvasTestClient {
+    fn event(
+        client: &mut Self,
+        xdg_surface: &XdgSurface,
+        event: xdg_surface::Event,
+        (): &(),
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            xdg_surface.ack_configure(serial);
+            if !client.committed
+                && let (Some(surface), Some(canvas)) = (&client.surface, &client.canvas)
+            {
+                canvas.edit(two_panel_canvas_edits(client.size.0, client.size.1));
+                surface.commit();
+                let _ = conn.flush();
+                client.committed = true;
+            }
+        }
+    }
+}
+
+fn two_panel_canvas_edits(width: u32, height: u32) -> Vec<u8> {
+    use meridian_canvas::{Edit, Group, NodeData, NodeId, Rect, Rectangle as Filled};
+
+    let id = |n| NodeId(std::num::NonZeroU32::new(n).expect("non-zero node id"));
+    let half_w = width as f32 * 0.5;
+    let full_h = height as f32;
+    let panel = |x: f32, color: [f32; 4]| {
+        NodeData::Rectangle(Filled {
+            rect: Rect {
+                x,
+                y: 0.0,
+                width: half_w,
+                height: full_h,
+            },
+            radii: [0.0; 4],
+            color,
+            bottom: None,
+            border: None,
+        })
+    };
+    let edits = [
+        Edit::Size { width, height },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: panel(0.0, [0.9, 0.2, 0.2, 1.0]),
+        },
+        Edit::Node {
+            id: id(3),
+            node: panel(half_w, [0.2, 0.3, 0.9, 1.0]),
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2), id(3)],
+        },
+        Edit::Root(Some(id(1))),
+    ];
+    let mut bytes = Vec::new();
+    for edit in edits {
+        edit.write(&mut bytes);
+    }
+    bytes
+}
+
+fn spawn_canvas_window(
+    state: &mut State,
+    event_loop: &mut EventLoop<'static, State>,
+    size: (u32, u32),
+) -> (WindowId, thread::JoinHandle<()>) {
+    use meridian_protocols::canvas::client::meridian_canvas_manager_v1::MeridianCanvasManagerV1;
+
+    let before = state.shell.windows.len();
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let handle = thread::spawn(move || {
+        let conn = Connection::from_socket(client_end).expect("connection");
+        let (globals, mut queue) = registry_queue_init::<CanvasTestClient>(&conn).expect("reg");
+        let qh = queue.handle();
+        let compositor: WlCompositor = globals.bind(&qh, 4..=6, ()).expect("wl_compositor");
+        let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
+        let manager: MeridianCanvasManagerV1 = globals
+            .bind(&qh, 1..=18, ())
+            .expect("meridian_canvas_manager_v1");
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg.get_toplevel(&qh, ());
+        let canvas = manager.get_canvas(&surface, &qh, ());
+        surface.commit();
+        let _ = conn.flush();
+        let mut data = CanvasTestClient {
+            size,
+            surface: Some(surface),
+            canvas: Some(canvas),
+            committed: false,
+        };
+        while queue.blocking_dispatch(&mut data).is_ok() {}
+        drop((toplevel, xdg, wm_base, manager));
+    });
+    turn_until(state, event_loop, |state| {
+        state.shell.windows.len() > before && state.shell.windows[before].mapped
+    });
+    (state.shell.windows[before].id, handle)
+}
+
+fn canvas_backing_texture_size(
+    elements: &[OutputElement],
+    window: &crate::window::Window,
+) -> (u32, u32) {
+    let inner_pos = elements
+        .iter()
+        .position(|el| el.id == window.ids.inner_rim)
+        .expect("window inner_rim emitted");
+    let outer_pos = elements
+        .iter()
+        .position(|el| el.id == window.ids.outer_rim)
+        .expect("window outer_rim emitted");
+    elements[inner_pos + 1..outer_pos]
+        .iter()
+        .rev()
+        .filter(|el| !window.ids.buttons.contains(&el.id))
+        .find_map(|el| match &el.draw {
+            Draw::Texture(sampled)
+            | Draw::Effect {
+                input: scene::Input::Texture(sampled),
+                ..
+            } => Some(sampled.image.size()),
+            _ => None,
+        })
+        .expect("stretched canvas texture emitted")
+}
+
+fn spawn_half_res_overview_scene() -> (
+    EventLoop<'static, State>,
+    State,
+    Output,
+    WindowId,
+    Vec<thread::JoinHandle<()>>,
+) {
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.animations.enabled = true;
+    state.shell.desktop.animations.speed = 1.0;
+
+    let (canvas_id, canvas_client) = spawn_canvas_window(&mut state, &mut event_loop, (800, 600));
+    let mut clients = vec![canvas_client];
+    for idx in 0..5 {
+        let (_, client) = spawn_window(
+            &mut state,
+            &mut event_loop,
+            (800, 600),
+            &format!("Other {idx}"),
+        );
+        clients.push(client);
+    }
+    for window in &mut state.shell.windows {
+        window.motion = None;
+    }
+    state.focus(Some(canvas_id));
+    (event_loop, state, output, canvas_id, clients)
+}
+
+fn assert_canvas_backing_size(
+    state: &mut State,
+    output: &Output,
+    canvas_id: WindowId,
+    at: Instant,
+    expected: (u32, u32),
+    label: &str,
+) {
+    let els = paint_elements(state, output, at);
+    let actual = canvas_backing_texture_size(&els, state.shell.window(canvas_id).expect("canvas"));
+    assert_eq!(actual, expected, "{label}");
+}
+
+fn assert_exit_tail_full_resolution(
+    state: &mut State,
+    output: &Output,
+    canvas_id: WindowId,
+    real: Rectangle<i32, Logical>,
+    exit_start: Instant,
+) {
+    for ms in [150, 300] {
+        let at = exit_start + Duration::from_millis(ms);
+        let overview = state.shell.overview.as_ref().expect("overview closing");
+        assert!(!overview.over(at), "overview still settling at +{ms}ms");
+        let win = state.shell.window(canvas_id).expect("canvas");
+        let pose = overview.pose(canvas_id, at, win.pose(at)).expect("pose");
+        assert!(
+            pose.frame.size.w / f64::from(real.size.w) > 0.55
+                && pose.frame.size.w < f64::from(real.size.w) - 0.5,
+            "exit +{ms}ms pose must be expanding above 0.55x: {:?}",
+            pose.frame.size
+        );
+        assert_canvas_backing_size(
+            state,
+            output,
+            canvas_id,
+            at,
+            (800, 600),
+            &format!("exit +{ms}ms must render full resolution"),
+        );
+    }
+}
+
+#[test]
+fn overview_exit_restores_full_resolution_for_half_res_canvas_cards() {
+    let (event_loop, mut state, output, canvas_id, clients) = spawn_half_res_overview_scene();
+    let real = state.shell.window(canvas_id).expect("canvas").frame();
+
+    state.open_overview();
+    let card_scale = state
+        .shell
+        .overview
+        .as_ref()
+        .and_then(|o| o.card_scale(canvas_id, real))
+        .expect("card scale");
+    assert!(card_scale <= 0.55, "expected half-res card: {card_scale}");
+
+    let open_start = Instant::now();
+    for ms in [160, 400] {
+        assert_canvas_backing_size(
+            &mut state,
+            &output,
+            canvas_id,
+            open_start + Duration::from_millis(ms),
+            (400, 300),
+            &format!("enter +{ms}ms must bake half resolution"),
+        );
+    }
+
+    // Advance to fully spread before closing so exit channels launch from p = 1.0.
+    state.overview_hold(1.0);
+    state.close_overview(Some(canvas_id));
+    let exit_start = Instant::now();
+    assert_exit_tail_full_resolution(&mut state, &output, canvas_id, real, exit_start);
+
+    state
+        .shell
+        .finish_animations(exit_start + Duration::from_secs(3));
+    assert!(state.shell.overview.is_none());
+
+    state.open_overview();
+    for (hold, expected, label) in [
+        (0.15, (800, 600), "scrubbing above 0.55x renders full res"),
+        (0.98, (400, 300), "scrubbing below 0.55x keeps half res"),
+    ] {
+        state.overview_hold(hold);
+        assert_canvas_backing_size(
+            &mut state,
+            &output,
+            canvas_id,
+            Instant::now(),
+            expected,
+            label,
+        );
+    }
+
+    drop((state, event_loop));
+    for client in clients {
+        client.join().expect("client");
+    }
+}

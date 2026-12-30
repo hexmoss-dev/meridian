@@ -130,6 +130,11 @@ impl Overview {
         }
     }
 
+    /// Whether an interactive gesture is scrubbing the overview.
+    pub fn scrubbing(&self) -> bool {
+        self.held.is_some()
+    }
+
     pub(super) fn place_channels(&self, place: &Place, now: Instant) -> (f64, f64) {
         if let Some(u) = self.held {
             if self.reduced {

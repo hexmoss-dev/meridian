@@ -840,3 +840,85 @@ fn scrub_release_clamps_excess_velocity_across_presets() {
         }
     }
 }
+
+fn scaled_test_pose(real: Rectangle<i32, Logical>, sx: f64, sy: f64) -> Pose {
+    Pose::at(
+        Rectangle::new(
+            real.loc,
+            (
+                (f64::from(real.size.w) * sx).round() as i32,
+                (f64::from(real.size.h) * sy).round() as i32,
+            )
+                .into(),
+        ),
+        true,
+    )
+}
+
+#[test]
+fn spread_stretch_resolution_tracks_enter_scrub_and_exit_pose_scale() {
+    use crate::render::spread_stretch_resolution;
+
+    let (mut overview, desktop) = staged_overview(MotionStyle::DepthPeel, Instant::now());
+    let id = WindowId(2);
+    let real = desktop[1].frame.to_i32_round();
+    let cases = [
+        (true, None, 1.0, 1.0, 0.5, "enter keeps 0.5x"),
+        (true, None, 0.57, 0.57, 0.5, "hover lift stays 0.5x"),
+        (true, Some(0.2), 0.90, 0.90, 1.0, "scrub > 0.55x"),
+        (true, Some(0.2), 0.60, 0.50, 1.0, "scrub 1 axis > 0.55x"),
+        (true, Some(0.9), 0.53, 0.53, 0.5, "scrub <= 0.55x"),
+        (false, None, 0.53, 0.53, 0.5, "early exit <= 0.55x"),
+        (false, None, 0.60, 0.60, 1.0, "exit > 0.55x"),
+        (false, None, 0.98, 0.98, 1.0, "exit tail near rest"),
+    ];
+    for (active, held, sx, sy, want, label) in cases {
+        overview.active = active;
+        overview.held = held;
+        assert_eq!(overview.scrubbing(), held.is_some());
+        let got = spread_stretch_resolution(&overview, id, real, scaled_test_pose(real, sx, sy));
+        assert_eq!(got.to_bits(), f64::to_bits(want), "{label}: got {got}");
+    }
+}
+
+#[test]
+fn spread_stretch_resolution_guards_large_unknown_and_empty_frames() {
+    use crate::render::spread_stretch_resolution;
+
+    let now = Instant::now();
+    let (mut overview, desktop) = staged_overview(MotionStyle::DepthPeel, now);
+    let id = WindowId(2);
+    let real = desktop[1].frame.to_i32_round();
+    let small_pose = scaled_test_pose(real, 0.40, 0.40);
+    let assert_res = |got: f64, want: f64, label: &str| {
+        assert_eq!(got.to_bits(), want.to_bits(), "{label}: got {got}");
+    };
+
+    assert_res(
+        spread_stretch_resolution(&overview, WindowId(999), real, small_pose),
+        1.0,
+        "unknown window uses 1.0x",
+    );
+
+    overview.places[1].frame.size = (700, 500).into();
+    assert_res(
+        spread_stretch_resolution(&overview, id, real, small_pose),
+        1.0,
+        "card_scale > 0.55 stays 1.0x on enter",
+    );
+    overview.active = false;
+    assert_res(
+        spread_stretch_resolution(&overview, id, real, small_pose),
+        1.0,
+        "card_scale > 0.55 stays 1.0x on exit",
+    );
+
+    overview.active = true;
+    overview.places[1].frame.size = (0, 0).into();
+    let zero_real = Rectangle::new((0, 0).into(), (0, 0).into());
+    assert_res(
+        spread_stretch_resolution(&overview, id, zero_real, small_pose),
+        1.0,
+        "zero-size real frame uses 1.0x",
+    );
+}
