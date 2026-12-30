@@ -1,5 +1,6 @@
 mod chrome;
 mod global_menu;
+mod header_band;
 mod shortcuts;
 mod sidebar_width;
 mod toolbar_relocation;

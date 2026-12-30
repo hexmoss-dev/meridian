@@ -377,6 +377,8 @@ pub(crate) struct Look {
     pub(crate) arrival: Option<Arrival>,
     pub(crate) folds: bool,
     pub(crate) fade: Option<FadeTransition>,
+    pub(crate) fade_reversible: bool,
+    pub(crate) fade_across_remount: bool,
     pub(crate) fade_on_load: Option<Spring>,
     pub(crate) held: Option<Point>,
 }
@@ -483,6 +485,8 @@ impl Look {
         attention: 0,
         folds: false,
         fade: None,
+        fade_reversible: false,
+        fade_across_remount: false,
         fade_on_load: None,
         arrival: None,
         held: None,

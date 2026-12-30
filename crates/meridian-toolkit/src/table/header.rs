@@ -90,9 +90,17 @@ fn header_cell<M: 'static>(
 }
 
 #[track_caller]
-fn table_header_backdrop<M>(background: Option<meridian_style::Color>) -> View<M> {
-    crate::app_window::header_band_backdrop(background, HEADER_BACKDROP_KEY, HEADER_HAIRLINE_KEY)
-        .input_region()
+fn table_header_backdrop<M>(
+    background: Option<meridian_style::Color>,
+    across_remount: bool,
+) -> View<M> {
+    crate::app_window::header_band_backdrop(
+        background,
+        HEADER_BACKDROP_KEY,
+        HEADER_HAIRLINE_KEY,
+        across_remount,
+    )
+    .input_region()
 }
 
 #[track_caller]
@@ -103,7 +111,7 @@ pub(super) fn table_header_band<M>(
 ) -> View<M> {
     let mut header = header.align(Align::Fill, Align::Start);
     header.layout.margin.top += top_clearance;
-    crate::overlay![table_header_backdrop(None), header]
+    crate::overlay![table_header_backdrop(None, false), header]
         .min_size(0.0, band_height)
         .align(Align::Fill, Align::Start)
         .key(HEADER_BAND_KEY)
@@ -152,11 +160,11 @@ pub(crate) fn sync_table_header_backdrop<M: 'static>(
         match mode {
             HeaderBackdropMode::Hidden => {}
             HeaderBackdropMode::Full => {
-                children.insert(0, table_header_backdrop(background));
+                children.insert(0, table_header_backdrop(background, true));
             }
             HeaderBackdropMode::BelowToolbar => {
                 let top_offset = (view.layout.least[1] - row_height()).max(0.0);
-                let mut backdrop = table_header_backdrop(background);
+                let mut backdrop = table_header_backdrop(background, true);
                 backdrop.layout.margin.top += top_offset;
                 children.insert(0, backdrop);
             }

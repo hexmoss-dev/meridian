@@ -1,10 +1,13 @@
 use meridian_canvas::{Channel, NodeId, Point};
 use meridian_motion::{MotionStyle, Spring};
 
-use super::super::{
-    Fade, Pace, ParentFade,
-    animate::AwayPose,
-    look::{posed, unfolds},
+use super::{
+    super::{
+        Fade, Pace, ParentFade,
+        animate::AwayPose,
+        look::{posed, unfolds},
+    },
+    children::ChildrenPass,
 };
 use crate::{
     tree::{Departing, Node, Place, Scrolled, Shown},
@@ -159,37 +162,47 @@ pub(super) fn stack_transitions<M>(node: &mut Node<M>, pace: Pace) -> StackTrans
 
 pub(super) fn entering_fade<M>(
     child: &Node<M>,
-    drawn: bool,
     attached: bool,
-    is_stack: bool,
-    stack_in: Option<(Spring, FadePose)>,
-    parent_fade: Option<ParentFade>,
-    folds: &Folds,
+    pass: &ChildrenPass<'_>,
 ) -> Option<Fade> {
     let stack_unfolding =
-        (drawn && is_stack && child.look.folds && (!attached || child.leaving.is_some()))
+        (pass.drawn && pass.is_stack && child.look.folds && (!attached || child.leaving.is_some()))
             .then_some(child.look.spring)
             .flatten()
             .map(|spring| Fade::Unfold(spring, Point::default()));
-    let stack_entering = stack_in
-        .filter(|_| drawn && (!attached || child.leaving.is_some()))
+    let stack_entering = pass
+        .stack_in
+        .filter(|_| pass.drawn && (!attached || child.leaving.is_some()))
         .map(|(spring, pose)| Fade::In(spring, pose));
-    let unfolding = (drawn && unfolds(child))
+    let unfolding = (pass.drawn && unfolds(child))
         .then_some(child.look.spring)
         .flatten()
-        .map(|spring| Fade::Unfold(spring, folds.unfolding_from(child.place.y)));
-    let fading = ((drawn || parent_fade == Some(ParentFade::ChildrenIn))
-        && child.sent.group.is_none())
-    .then_some(child.look.fade)
-    .flatten()
-    .map(|fade| {
-        if fade.children_only {
-            Fade::ChildrenIn
-        } else {
-            Fade::In(fade.spring, fade.pose())
-        }
-    });
-    let nested_pose = parent_fade.and_then(|parent_fade| {
+        .map(|spring| Fade::Unfold(spring, pass.folds.unfolding_from(child.place.y)));
+    let fading = child
+        .look
+        .fade
+        .filter(|fade| {
+            let entering = child.sent.group.is_none()
+                || (child.look.fade_reversible
+                    && !fade.children_only
+                    && child.sent.pose_hidden
+                    && pass.parent_fade.is_none());
+            entering
+                && (pass.drawn
+                    || pass.parent_fade == Some(ParentFade::ChildrenIn)
+                    || (child.look.fade_across_remount
+                        && !child.sent.skip_remount_fade_in
+                        && pass.root_drawn
+                        && pass.parent_fade.is_none()))
+        })
+        .map(|fade| {
+            if fade.children_only {
+                Fade::ChildrenIn
+            } else {
+                Fade::In(fade.spring, fade.pose())
+            }
+        });
+    let nested_pose = pass.parent_fade.and_then(|parent_fade| {
         let fade = child
             .look
             .fade

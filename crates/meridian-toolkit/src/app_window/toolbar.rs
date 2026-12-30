@@ -392,7 +392,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .margin(Insets::x(TOOLBAR_SPACING))
             .shrink_limit(MIDDLE_LEAST)
             .key("list-title");
-        if !scrolled_header {
+        if !scrolled {
             return self
                 .as_window_handle(
                     crate::centered_row(leading_lane, middle, trailing_lane)
@@ -415,13 +415,20 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 left,
             })
             .min_size(0.0, navigation::capsule_height());
-        self.as_window_handle(
-            crate::overlay![scrolled_header_band(None), content]
+        let mut top = self
+            .as_window_handle(
+                crate::overlay![
+                    ..scrolled_header.then(|| scrolled_header_band(None)),
+                    content
+                ]
                 .min_size(0.0, self.window.toolbar_height()),
-        )
-        .input_region()
-        .align(Align::Fill, Align::Start)
-        .key("narrow-list-top")
+            )
+            .align(Align::Fill, Align::Start)
+            .key("narrow-list-top");
+        if scrolled_header {
+            top = top.input_region();
+        }
+        top
     }
 
     #[track_caller]
@@ -855,9 +862,11 @@ pub(super) fn page_toolbar_key<M>(page: &Page<M>) -> String {
     }
 }
 
+pub(crate) const HEADER_BAND_FADE: Spring = Spring::SWIFT;
+
 #[track_caller]
 fn scrolled_header_band<M>(background: Option<meridian_style::Color>) -> View<M> {
-    header_band_backdrop(background, "scrolled-header-band", "header-hairline")
+    header_band_backdrop(background, "scrolled-header-band", "header-hairline", false)
 }
 
 #[track_caller]
@@ -865,6 +874,7 @@ pub(crate) fn header_band_backdrop<M>(
     background: Option<meridian_style::Color>,
     band_key: &'static str,
     hairline_key: &'static str,
+    across_remount: bool,
 ) -> View<M> {
     let hairline = empty()
         .min_size(0.0, 1.0)
@@ -879,7 +889,7 @@ pub(crate) fn header_band_backdrop<M>(
         })
         .hidden_from_access()
         .key(hairline_key);
-    View::from(crate::overlay![hairline].expand())
+    let mut band = View::from(crate::overlay![hairline].expand())
         .styled(move |look, style| {
             if crate::view::widget::material::app_glass_active(style) {
                 let glass = if style.app_glass() && !style.glass {
@@ -899,7 +909,10 @@ pub(crate) fn header_band_backdrop<M>(
                 look.fill = Some(background.unwrap_or(style.dialog.background).into());
             }
         })
-        .fade_transition(Spring::QUICK)
+        .fade_transition(HEADER_BAND_FADE)
         .hidden_from_access()
-        .key(band_key)
+        .key(band_key);
+    band.look_mut().fade_reversible = true;
+    band.look_mut().fade_across_remount = across_remount;
+    band
 }
