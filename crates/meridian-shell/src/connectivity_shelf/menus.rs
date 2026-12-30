@@ -11,9 +11,9 @@ use meridian_toolkit::{
 use super::{
     Message,
     model::{
-        ConnectSnapshot, PairedDeviceInfo, TransferInfo, TransferKind, TransferState,
-        TransportKind, clipboard_policy_label, file_policy_label, format_bytes, format_eta,
-        format_saved_path, format_speed,
+        ConnectSnapshot, PairedDeviceInfo, TransferDirection, TransferInfo, TransferKind,
+        TransferState, TransportKind, clipboard_policy_label, file_policy_label, format_bytes,
+        format_eta, format_saved_path, format_speed,
     },
 };
 
@@ -24,7 +24,20 @@ const POPOVER_PADDING: f32 = 10.0;
 const CAP_FONT: Font = Font::SMALL.size(9.0);
 const META_KEY_WIDTH: f32 = 76.0;
 const TAILSCALE_COLOR: [f32; 4] = [0.369, 0.612, 1.0, 1.0];
+const TAILSCALE_LIGHT_TEXT: [f32; 4] = [0.07, 0.31, 0.74, 1.0];
+const TAILSCALE_DARK_TEXT: [f32; 4] = [0.45, 0.69, 1.0, 1.0];
 const OFFLINE_COLOR: [f32; 4] = [0.55, 0.58, 0.64, 0.75];
+
+pub(super) const TAILSCALE_TEXT: Paint =
+    Paint::styled(|style| Paint::Color(tailscale_text_color(style)));
+
+pub(super) fn tailscale_text_color(style: &meridian_toolkit::style::Style) -> [f32; 4] {
+    if style.glass_dark_ink() {
+        TAILSCALE_LIGHT_TEXT
+    } else {
+        TAILSCALE_DARK_TEXT
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MenuTarget {
@@ -313,13 +326,34 @@ pub(super) fn tile_hover_popover(
     transfer: &TransferInfo,
     peer: Option<&PairedDeviceInfo>,
 ) -> View<Message> {
-    let mut lines: Vec<View<Message>> = vec![
+    let header = row![
         label(&transfer.title)
             .font(Font::HEADING.size(11.0))
-            .ellipsize()
-            .into(),
+            .ellipsize_in_middle()
+            .expand_width()
+            .align(Align::Start, Align::Center),
+        tile_status_badge(transfer),
+    ]
+    .spacing(8.0)
+    .align(Align::Fill, Align::Center);
+    let mut lines: Vec<View<Message>> = vec![
+        header.into(),
         column(tile_detail_rows(transfer, peer)).spacing(4.0).into(),
     ];
+    if let Some(error) = transfer
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+    {
+        lines.push(
+            label(error.to_owned())
+                .font(Font::SMALL.size(8.8))
+                .foreground(paint::ERROR_TEXT)
+                .ellipsize()
+                .into(),
+        );
+    }
     if transfer.is_draggable() {
         lines.push(
             label(tr!("connectivity-shelf-drag-hint"))
@@ -334,6 +368,73 @@ pub(super) fn tile_hover_popover(
         .min_size(TILE_POPOVER_WIDTH, 0.0)
         .max_width(TILE_POPOVER_WIDTH);
     menu_card(content)
+}
+
+fn tile_status_badge(transfer: &TransferInfo) -> View<Message> {
+    match transfer.state {
+        TransferState::PendingApproval => micro_badge(
+            tr!("connectivity-shelf-status-ask"),
+            paint::WARNING,
+            paint::ON_WARNING,
+        ),
+        TransferState::Running => {
+            let pct = format!("{}%", (transfer.progress() * 100.0).round() as u32);
+            let fg = if transfer.direction == TransferDirection::Outgoing {
+                TAILSCALE_TEXT
+            } else {
+                paint::ACCENT_TEXT
+            };
+            micro_badge(pct, paint::ACCENT_SOFT, fg)
+        }
+        TransferState::Done if transfer.kind == TransferKind::Link => micro_badge(
+            tr!("connectivity-shelf-status-link"),
+            paint::ACCENT_SOFT,
+            TAILSCALE_TEXT,
+        ),
+        TransferState::Done if transfer.direction == TransferDirection::Outgoing => micro_badge(
+            tr!("connectivity-shelf-status-sent"),
+            paint::ACCENT_SOFT,
+            paint::ACCENT_TEXT,
+        ),
+        TransferState::Done => empty()
+            .min_size(6.0, 6.0)
+            .radius(3.0)
+            .background(paint::SUCCESS)
+            .align(Align::Center, Align::Center),
+        TransferState::Declined => micro_badge(
+            tr!("connectivity-shelf-status-denied"),
+            paint::DESTRUCTIVE_SOFT,
+            paint::DESTRUCTIVE_TEXT,
+        ),
+        TransferState::Canceled => micro_badge(
+            tr!("connectivity-shelf-status-canceled"),
+            paint::GLASS_CONTROL,
+            Paint::Foreground(DIM),
+        ),
+        TransferState::Failed => micro_badge(
+            tr!("connectivity-shelf-status-failed"),
+            paint::DESTRUCTIVE_SOFT,
+            paint::ERROR_TEXT,
+        ),
+    }
+}
+
+fn micro_badge(text: String, bg: Paint, fg: Paint) -> View<Message> {
+    overlay![
+        label(text)
+            .font(Font::SMALL.size(8.2).weight(Weight::SEMI_BOLD).tabular())
+            .foreground(fg)
+            .margin(Insets {
+                top: 1.5,
+                right: 5.5,
+                bottom: 1.5,
+                left: 5.5,
+            })
+    ]
+    .radius(6.0)
+    .background(bg)
+    .align(Align::End, Align::Center)
+    .into()
 }
 
 fn tile_detail_rows(
@@ -354,11 +455,16 @@ fn tile_detail_rows(
             false,
         ));
     }
-    let peer_label = match peer {
+    let raw_peer = match peer {
         Some(device) => format!("{} · {}", device.name, device.transport.label()),
         None => transfer.peer_name.clone(),
     };
-    if !peer_label.is_empty() {
+    if !raw_peer.is_empty() {
+        let peer_label = if transfer.direction == TransferDirection::Outgoing {
+            format!("↑ {raw_peer}")
+        } else {
+            raw_peer
+        };
         rows.push(detail_row(
             tr!("connectivity-shelf-detail-peer"),
             peer_label,

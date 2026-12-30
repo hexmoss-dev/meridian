@@ -51,6 +51,7 @@ impl Default for ShelfConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ShelfSuppression {
     pub(crate) fullscreen: bool,
+    pub(crate) overview: bool,
     pub(crate) bar_menu_open: bool,
     pub(crate) window_drag_active: bool,
     pub(crate) dnd: bool,
@@ -59,11 +60,15 @@ pub(crate) struct ShelfSuppression {
 
 impl ShelfSuppression {
     pub(crate) const fn blocks_dwell(self) -> bool {
-        self.fullscreen || self.bar_menu_open || self.window_drag_active || self.locked
+        self.fullscreen
+            || self.overview
+            || self.bar_menu_open
+            || self.window_drag_active
+            || self.locked
     }
 
     pub(crate) const fn blocks_auto_show(self) -> bool {
-        self.fullscreen || self.dnd || self.locked
+        self.fullscreen || self.overview || self.dnd || self.locked
     }
 }
 
@@ -148,12 +153,13 @@ impl ShelfStateMachine {
         if self.suppression == suppression {
             return transition;
         }
+        let entered_fullscreen = !self.suppression.fullscreen && suppression.fullscreen;
         self.suppression = suppression;
         if self.suppression.blocks_dwell() && self.dwell_pending {
             self.dwell_pending = false;
             transition.timers.push(ShelfTimer::CancelDwell);
         }
-        if self.suppression.locked || self.suppression.fullscreen {
+        if self.suppression.locked || self.suppression.overview || entered_fullscreen {
             if self.open {
                 self.close_internal(&mut transition);
             }
@@ -172,7 +178,8 @@ impl ShelfStateMachine {
 
     pub(crate) fn sensor_drag_enter(&mut self) -> ShelfTransition {
         let mut transition = ShelfTransition::default();
-        if !self.config.enabled || self.suppression.locked || self.open {
+        if !self.config.enabled || self.suppression.locked || self.suppression.overview || self.open
+        {
             return transition;
         }
         self.open_internal(&mut transition, true);
@@ -248,7 +255,7 @@ impl ShelfStateMachine {
 
     pub(crate) fn toggle(&mut self) -> ShelfTransition {
         let mut transition = ShelfTransition::default();
-        if !self.config.enabled || self.suppression.locked {
+        if !self.config.enabled || self.suppression.locked || self.suppression.overview {
             return transition;
         }
         if self.open {
@@ -261,7 +268,7 @@ impl ShelfStateMachine {
 
     pub(crate) fn open(&mut self) -> ShelfTransition {
         let mut transition = ShelfTransition::default();
-        if !self.config.enabled || self.suppression.locked {
+        if !self.config.enabled || self.suppression.locked || self.suppression.overview {
             return transition;
         }
         self.open_internal(&mut transition, false);

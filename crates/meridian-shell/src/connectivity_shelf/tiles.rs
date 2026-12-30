@@ -6,78 +6,76 @@ use meridian_desktop::exec::uri_of_path;
 use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Axis, Font, Insets, Paint, Side, Trace, View, Weight, Widget, WidgetInput, WidgetLayout,
-    WidgetLook, column, empty, grid, icon, label, overlay, paint, path, progress, row, scroll,
-    style::{DIM, Tier},
-    surface::WidgetMaterial,
-    themed_icon,
+    WidgetLook, column, empty, grid, icon, label, overlay, paint, path, row, scroll, style::Tier,
+    surface::WidgetMaterial, themed_icon,
 };
 
 use super::{
-    Message, ShelfApp,
-    menus::{MenuAction, MenuTarget, status_dot, tile_context_menu, tile_hover_popover},
+    Message,
+    menus::{MenuAction, MenuTarget, tile_context_menu, tile_hover_popover},
     model::{
         ConnectSnapshot, PairedDeviceInfo, TransferDirection, TransferInfo, TransferKind,
-        TransferState, TransportKind, transfer_meta_line,
+        TransferState,
     },
 };
 use crate::{apps, transfers::view::arc_segments};
 
 const GRID_COLUMNS: usize = 4;
 const GRID_GAP: f32 = 8.0;
-const TILE_HEIGHT: f32 = 98.0;
-const GRID_MAX_HEIGHT: f32 = TILE_HEIGHT * 2.0 + GRID_GAP + 4.0;
+pub(super) const TILE_HEIGHT: f32 = 96.0;
+const GRID_MAX_HEIGHT: f32 = TILE_HEIGHT * 2.0 + GRID_GAP;
+const ICON_SLOT: f32 = 44.0;
 const ICON_REST: f32 = 36.0;
 const ICON_ACTIVE: f32 = 32.0;
-const RING_BOX: f32 = 44.0;
+const ICON_ASK: f32 = 32.0;
 const RING_INSET: f32 = 0.08;
 const RING_STROKE: f32 = 2.4;
 const TAILSCALE_TEXT: [f32; 4] = [0.369, 0.612, 1.0, 1.0];
 
-impl ShelfApp {
-    pub(super) fn populated_grid(
-        &self,
-        visible: &[&TransferInfo],
-        has_finished: bool,
-    ) -> View<Message> {
-        let mut cells: Vec<View<Message>> = visible
-            .iter()
-            .enumerate()
-            .map(|(index, transfer)| {
-                self.transfer_tile(transfer, has_finished)
-                    .align(Align::Fill, Align::Fill)
-                    .cell(index % GRID_COLUMNS, index / GRID_COLUMNS, 1, 1)
-            })
-            .collect();
-        for column_index in 0..GRID_COLUMNS {
-            cells.push(empty().cell(column_index, 0, 1, 1));
-        }
-        let grid_view = grid(cells)
-            .grid_spacing(GRID_GAP, GRID_GAP)
-            .grid_homogeneous(true, false);
-        scroll(Axis::Down, grid_view)
-            .max_content_size(GRID_MAX_HEIGHT)
-            .into()
-    }
+pub(super) struct GridViewState<'a> {
+    pub(super) has_finished: bool,
+    pub(super) hovered_tile: Option<&'a str>,
+    pub(super) open_menu: Option<&'a MenuTarget>,
+    pub(super) drag_active: bool,
+}
 
-    pub(super) fn transfer_tile(
-        &self,
-        transfer: &TransferInfo,
-        has_finished: bool,
-    ) -> View<Message> {
-        let hovered = self.hovered_tile.as_deref() == Some(transfer.id.as_str());
-        let menu_open = self.open_menu.as_ref() == Some(&MenuTarget::Tile(transfer.id.clone()));
-        let show_hover = hovered && self.open_menu.is_none() && self.drag_target.is_none();
-        build_transfer_tile(
-            transfer,
-            &self.snapshot,
-            TileViewState {
-                has_finished,
-                hovered,
-                menu_open,
-                show_hover,
-            },
-        )
+pub(super) fn build_populated_grid(
+    snapshot: &ConnectSnapshot,
+    visible: &[&TransferInfo],
+    state: &GridViewState<'_>,
+) -> View<Message> {
+    let mut cells: Vec<View<Message>> = visible
+        .iter()
+        .enumerate()
+        .map(|(index, transfer)| {
+            let hovered = state.hovered_tile == Some(transfer.id.as_str());
+            let menu_open = state
+                .open_menu
+                .is_some_and(|target| matches!(target, MenuTarget::Tile(id) if id == &transfer.id));
+            let show_hover = hovered && state.open_menu.is_none() && !state.drag_active;
+            build_transfer_tile(
+                transfer,
+                snapshot,
+                TileViewState {
+                    has_finished: state.has_finished,
+                    hovered,
+                    menu_open,
+                    show_hover,
+                },
+            )
+            .align(Align::Fill, Align::Fill)
+            .cell(index % GRID_COLUMNS, index / GRID_COLUMNS, 1, 1)
+        })
+        .collect();
+    for column_index in 0..GRID_COLUMNS {
+        cells.push(empty().cell(column_index, 0, 1, 1));
     }
+    let grid_view = grid(cells)
+        .grid_spacing(GRID_GAP, GRID_GAP)
+        .grid_homogeneous(true, false);
+    scroll(Axis::Down, grid_view)
+        .max_content_size(GRID_MAX_HEIGHT)
+        .into()
 }
 
 #[derive(Clone, Copy, Default)]
@@ -95,24 +93,39 @@ pub(super) fn build_transfer_tile(
 ) -> View<Message> {
     let id = transfer.id.clone();
     let peer = snapshot.device(&transfer.peer_id);
-    let body = column![
-        tile_header_row(transfer, peer),
-        tile_icon_center(transfer),
-        label(&transfer.title)
-            .font(Font::BODY.weight(Weight::SEMI_BOLD).size(9.8))
-            .ellipsize_in_middle()
-            .centered()
-            .align(Align::Fill, Align::Center),
-        tile_bottom_slot(transfer, view_state.hovered),
-    ]
-    .spacing(3.0)
-    .margin(Insets {
-        top: 6.0,
-        right: 7.0,
-        bottom: 6.0,
-        left: 7.0,
-    });
-    let (fill, border_width, border_paint) = tile_surface_style(transfer.state, view_state.hovered);
+    let name_label = label(&transfer.title)
+        .font(Font::BODY.weight(Weight::SEMI_BOLD).size(9.8))
+        .ellipsize_in_middle()
+        .centered()
+        .align(Align::Fill, Align::Center);
+    let body: View<Message> = if transfer.state == TransferState::PendingApproval {
+        column![
+            tile_icon_center(transfer),
+            name_label,
+            ask_action_buttons(&transfer.id),
+        ]
+        .spacing(4.0)
+        .align(Align::Fill, Align::Center)
+        .margin(Insets {
+            top: 6.0,
+            right: 7.0,
+            bottom: 6.0,
+            left: 7.0,
+        })
+        .into()
+    } else {
+        column![tile_icon_center(transfer), name_label]
+            .spacing(5.0)
+            .align(Align::Fill, Align::Center)
+            .margin(Insets {
+                top: 8.0,
+                right: 7.0,
+                bottom: 8.0,
+                left: 7.0,
+            })
+            .into()
+    };
+    let (fill, border_paint) = tile_surface_style(transfer.state, view_state.hovered);
     let hover_id = id.clone();
     let menu_target = MenuTarget::Tile(id.clone());
     let menu_target_touch = menu_target.clone();
@@ -121,7 +134,7 @@ pub(super) fn build_transfer_tile(
         .max_height(TILE_HEIGHT)
         .radius(12.0)
         .background(fill)
-        .border(border_width, border_paint)
+        .border(1.0, border_paint)
         .on_hover(move |on| Message::TileHover(hover_id.clone(), on))
         .on_secondary_press(move |_, _| Message::OpenMenu(menu_target.clone()))
         .on_touch_long_press(Message::OpenMenu(menu_target_touch))
@@ -158,99 +171,24 @@ fn attach_tile_popover(
     }
 }
 
-fn tile_header_row(transfer: &TransferInfo, peer: Option<&PairedDeviceInfo>) -> View<Message> {
-    let transport = peer.map_or(TransportKind::Lan, |device| device.transport);
-    let peer_name = if transfer.peer_name.is_empty() {
-        peer.map_or("", |device| device.name.as_str())
-    } else {
-        transfer.peer_name.as_str()
-    };
-    let peer_text = if transfer.direction == TransferDirection::Outgoing {
-        format!("↑{peer_name}")
-    } else {
-        peer_name.to_owned()
-    };
-    row![
-        status_dot(transport, 4.5),
-        label(peer_text)
-            .font(Font::SMALL.size(8.3))
-            .opacity(DIM)
-            .ellipsize()
-            .expand_width()
-            .align(Align::Start, Align::Center),
-        tile_status_badge(transfer),
-    ]
-    .spacing(4.0)
-    .align(Align::Fill, Align::Center)
-    .into()
-}
-
-fn tile_status_badge(transfer: &TransferInfo) -> View<Message> {
-    match transfer.state {
-        TransferState::PendingApproval => micro_badge(
-            tr!("connectivity-shelf-status-ask"),
-            paint::WARNING,
-            paint::ON_WARNING,
-        ),
-        TransferState::Running => {
-            let pct = format!("{}%", (transfer.progress() * 100.0).round() as u32);
-            let fg = if transfer.direction == TransferDirection::Outgoing {
-                Paint::Color(TAILSCALE_TEXT)
-            } else {
-                paint::ACCENT_TEXT
-            };
-            micro_badge(pct, paint::ACCENT_SOFT, fg)
-        }
-        TransferState::Done if transfer.kind == TransferKind::Link => micro_badge(
-            tr!("connectivity-shelf-status-link"),
-            paint::ACCENT_SOFT,
-            Paint::Color(TAILSCALE_TEXT),
-        ),
-        TransferState::Done => empty()
-            .min_size(6.0, 6.0)
-            .radius(3.0)
-            .background(paint::SUCCESS)
-            .align(Align::Center, Align::Center),
-        TransferState::Declined => micro_badge(
-            tr!("connectivity-shelf-status-denied"),
-            paint::DESTRUCTIVE_SOFT,
-            paint::DESTRUCTIVE_TEXT,
-        ),
-        TransferState::Canceled => micro_badge(
-            tr!("connectivity-shelf-status-canceled"),
-            paint::GLASS_CONTROL,
-            Paint::Foreground(DIM),
-        ),
-        TransferState::Failed => micro_badge(
-            tr!("connectivity-shelf-status-failed"),
-            paint::DESTRUCTIVE_SOFT,
-            paint::ERROR_TEXT,
-        ),
-    }
-}
-
-fn micro_badge(text: String, bg: Paint, fg: Paint) -> View<Message> {
-    overlay![
-        label(text)
-            .font(Font::SMALL.size(8.0).weight(Weight::SEMI_BOLD).tabular())
-            .foreground(fg)
-            .margin(Insets {
-                top: 1.0,
-                right: 4.5,
-                bottom: 1.0,
-                left: 4.5,
-            })
-    ]
-    .radius(6.0)
-    .background(bg)
-    .align(Align::End, Align::Center)
-    .into()
-}
-
 fn tile_icon_center(transfer: &TransferInfo) -> View<Message> {
     let running = transfer.state == TransferState::Running;
-    let icon_size = if running { ICON_ACTIVE } else { ICON_REST };
-    let glyph = transfer_icon_view(transfer, icon_size).align(Align::Center, Align::Center);
+    let pending_ask = transfer.state == TransferState::PendingApproval;
+    let dimmed = matches!(
+        transfer.state,
+        TransferState::Declined | TransferState::Canceled | TransferState::Failed
+    );
+    let icon_size = if running {
+        ICON_ACTIVE
+    } else if pending_ask {
+        ICON_ASK
+    } else {
+        ICON_REST
+    };
+    let mut glyph = transfer_icon_view(transfer, icon_size).align(Align::Center, Align::Center);
+    if dimmed {
+        glyph = glyph.opacity(0.65);
+    }
     let mut layers: Vec<View<Message>> = Vec::new();
     if running {
         let ring_color = if transfer.direction == TransferDirection::Outgoing {
@@ -263,7 +201,7 @@ fn tile_icon_center(transfer: &TransferInfo) -> View<Message> {
                 arc_segments(1.0, RING_INSET),
                 Trace::Line(RING_STROKE, Paint::Foreground(0.16)),
             )
-            .min_size(RING_BOX, RING_BOX)
+            .min_size(ICON_SLOT, ICON_SLOT)
             .into(),
         );
         layers.push(
@@ -271,7 +209,7 @@ fn tile_icon_center(transfer: &TransferInfo) -> View<Message> {
                 arc_segments(transfer.progress().max(0.04), RING_INSET),
                 Trace::Line(RING_STROKE, ring_color),
             )
-            .min_size(RING_BOX, RING_BOX)
+            .min_size(ICON_SLOT, ICON_SLOT)
             .into(),
         );
     }
@@ -279,9 +217,11 @@ fn tile_icon_center(transfer: &TransferInfo) -> View<Message> {
     if transfer.kind == TransferKind::Folder && transfer.files_total > 0 {
         layers.push(folder_count_badge(transfer.files_total));
     }
-    let box_size = if running { RING_BOX } else { ICON_REST };
+    let box_size = if pending_ask { ICON_ASK } else { ICON_SLOT };
     overlay(layers)
         .min_size(box_size, box_size)
+        .max_width(box_size)
+        .max_height(box_size)
         .align(Align::Center, Align::Center)
         .into()
 }
@@ -302,43 +242,6 @@ fn folder_count_badge(count: u32) -> View<Message> {
     .border(1.0, paint::INSET_RIM)
     .align(Align::End, Align::End)
     .into()
-}
-
-fn tile_bottom_slot(transfer: &TransferInfo, hovered: bool) -> View<Message> {
-    match transfer.state {
-        TransferState::PendingApproval => ask_action_buttons(&transfer.id),
-        TransferState::Running => {
-            let meter_color = if transfer.direction == TransferDirection::Outgoing {
-                Paint::Color(TAILSCALE_TEXT)
-            } else {
-                paint::ACCENT
-            };
-            column![
-                label(transfer_meta_line(transfer))
-                    .font(Font::SMALL.size(8.4))
-                    .opacity(DIM)
-                    .ellipsize()
-                    .centered(),
-                progress(meter_color, transfer.progress()),
-            ]
-            .spacing(2.0)
-            .into()
-        }
-        _ => {
-            let (text, color) = if hovered && transfer.is_draggable() {
-                (tr!("connectivity-shelf-drag-hint"), paint::ACCENT_TEXT)
-            } else {
-                (transfer_meta_line(transfer), Paint::Foreground(DIM))
-            };
-            label(text)
-                .font(Font::SMALL.size(8.4))
-                .foreground(color)
-                .ellipsize()
-                .centered()
-                .align(Align::Fill, Align::Center)
-                .into()
-        }
-    }
 }
 
 fn ask_action_buttons(id: &str) -> View<Message> {
@@ -379,19 +282,20 @@ fn micro_action_button(text: String, bg: Paint, fg: Paint, pressed: Message) -> 
             })
     ]
     .min_size(0.0, 18.0)
+    .max_height(18.0)
     .radius(5.5)
     .background(bg)
     .on_press(pressed)
     .into()
 }
 
-fn tile_surface_style(state: TransferState, hovered: bool) -> (Paint, f32, Paint) {
+fn tile_surface_style(state: TransferState, hovered: bool) -> (Paint, Paint) {
     if state == TransferState::PendingApproval {
-        (paint::GLASS_CONTROL_HOVER, 1.3, paint::WARNING)
+        (paint::GLASS_CONTROL_HOVER, paint::WARNING)
     } else if hovered {
-        (paint::GLASS_CONTROL_HOVER, 1.0, paint::INSET_RIM)
+        (paint::GLASS_CONTROL_HOVER, paint::INSET_RIM)
     } else {
-        (paint::GLASS_CONTROL, 1.0, paint::INSET_RIM)
+        (paint::GLASS_CONTROL, paint::INSET_RIM)
     }
 }
 

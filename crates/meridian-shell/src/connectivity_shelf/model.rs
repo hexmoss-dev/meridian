@@ -43,7 +43,7 @@ impl TransportKind {
         match self {
             Self::Lan => "LAN",
             Self::Tailscale => "TS",
-            Self::Offline => "off",
+            Self::Offline => "OFF",
         }
     }
 
