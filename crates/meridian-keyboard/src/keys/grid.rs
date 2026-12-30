@@ -99,6 +99,7 @@ impl Keys {
 
     pub(super) fn body(&self, style: &Style, display: &Output, row_height: f32) -> View<Message> {
         let rows = self.extras.rows() as f32;
+        let height = row_height * rows;
         let (width, expand) = match self.mode {
             Mode::Floating => (self.floating_now(display).2 as f32, true),
             Mode::Centred => (self.centred_now(display) as f32, true),
@@ -107,7 +108,13 @@ impl Keys {
         };
         let pages = self
             .pages(style, row_height)
-            .min_size(width, row_height * rows);
+            .min_height(height)
+            .max_height(height);
+        let pages = if width > 0.0 {
+            pages.fixed_width(width)
+        } else {
+            pages
+        };
         let pages = if expand {
             pages.expand_width()
         } else {

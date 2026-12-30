@@ -167,8 +167,10 @@ impl Seat {
         let heard = self.heard.borrow();
         match &self.method {
             Some(method) if heard.field.active && !heard.unavailable => {
-                method.commit_string(text.to_owned());
-                method.commit(heard.done);
+                for chunk in commit_chunks(text) {
+                    method.commit_string(chunk.to_owned());
+                    method.commit(heard.done);
+                }
                 drop(heard);
                 self.edited(0, text);
             }
@@ -620,6 +622,27 @@ impl Edited {
 delegate_noop!(Heard: ZwpInputMethodManagerV2);
 delegate_noop!(Heard: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Heard: ZwpVirtualKeyboardV1);
+
+/// Safe payload cap per `zwp_input_method_v2.commit_string` request, well
+/// below the 4096-byte Wayland wire message buffer.
+const MAX_COMMIT_BYTES: usize = 2000;
+
+fn commit_chunks(mut text: &str) -> Vec<&str> {
+    if text.len() <= MAX_COMMIT_BYTES {
+        return vec![text];
+    }
+    let mut chunks = Vec::new();
+    while !text.is_empty() {
+        let split = if text.len() <= MAX_COMMIT_BYTES {
+            text.len()
+        } else {
+            text.floor_char_boundary(MAX_COMMIT_BYTES)
+        };
+        chunks.push(&text[..split]);
+        text = &text[split..];
+    }
+    chunks
+}
 
 fn surrounding_prefix(text: &str, cursor: u32) -> String {
     let clamped = (cursor as usize).min(text.len());

@@ -337,8 +337,10 @@ impl Keys {
         let mut content = overlay![column(content), ..self.preview_overlay(style, display)];
         if self.mode == Mode::Centred {
             content = content
-                .min_size(self.centred_now(display) as f32, 0.0)
+                .fixed_width(self.centred_now(display) as f32)
                 .align(Align::Center, Align::Fill);
+        } else if floating {
+            content = content.fixed_width(self.floating_now(display).2 as f32);
         }
         let plate = column![content.margin(PADDING)];
         if floating {
@@ -347,7 +349,7 @@ impl Keys {
                 .margin(FLOATING_MARGIN);
         }
         let gap = self.kept.docked_gap() as f32;
-        let plate = frosted(plate.into(), Tier::Bar);
+        let plate = frosted(plate.into(), Tier::Card);
         if gap > 0.0 {
             plate.radius(CARD_RADIUS).margin(Insets {
                 top: 0.0,
