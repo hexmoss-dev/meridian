@@ -372,9 +372,7 @@ impl<M> Node<M> {
             None => (layout, look, None),
         };
         let when = |shapes: &Option<Box<Shapes>>| shapes.as_ref().map(|shapes| shapes.when);
-        let layout_changed = self.layout != layout
-            || self.look.follow_sibling != look.follow_sibling
-            || when(&self.shapes) != when(&shapes);
+        let layout_changed = self.layout != layout || when(&self.shapes) != when(&shapes);
         let look_changed = self.look != look;
         self.layout = layout;
         self.look = look;
