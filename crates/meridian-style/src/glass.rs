@@ -73,6 +73,8 @@ pub const fn glass_polarity(previous: Option<bool>, light: u8, default_dark_ink:
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BackdropPolarity {
     dark_ink: Option<bool>,
+    last_light: Option<u8>,
+    last_scheme: Option<Scheme>,
     last_flip: Option<Instant>,
     pending: Option<bool>,
     revealed: bool,
@@ -83,6 +85,8 @@ impl BackdropPolarity {
     pub const fn new() -> Self {
         Self {
             dark_ink: None,
+            last_light: None,
+            last_scheme: None,
             last_flip: None,
             pending: None,
             revealed: false,
@@ -94,6 +98,8 @@ impl BackdropPolarity {
     /// reading arrives.
     pub fn reset(&mut self) {
         self.dark_ink = None;
+        self.last_light = None;
+        self.last_scheme = None;
         self.last_flip = None;
         self.pending = None;
         self.revealed = false;
@@ -133,13 +139,56 @@ impl BackdropPolarity {
         }
     }
 
+    fn reseed_for_scheme(
+        &mut self,
+        scheme: Scheme,
+        light: u8,
+        theme_dark_ink: bool,
+    ) -> PolarityChange {
+        self.last_scheme = Some(scheme);
+        let next = glass_polarity(None, light, theme_dark_ink);
+        self.pending = None;
+        self.last_flip = None;
+        if self.dark_ink == Some(next) {
+            return PolarityChange::Unchanged;
+        }
+        self.dark_ink = Some(next);
+        PolarityChange::Changed {
+            snap: !self.revealed,
+        }
+    }
+
+    /// Re-evaluates the cached backdrop reading against `style` when
+    /// `style.scheme` changes, re-seeding the hysteresis deadband (`139..=165`)
+    /// to the incoming scheme while keeping decisive bright (`>= 166`) or dark
+    /// (`<= 138`) backdrops locked to their measured contrast.
+    pub fn follow_scheme(&mut self, style: &Style) -> PolarityChange {
+        if !(style.glass || style.app_glass()) {
+            self.reset();
+            return PolarityChange::Unchanged;
+        }
+        if self.last_scheme == Some(style.scheme) {
+            return PolarityChange::Unchanged;
+        }
+        let Some(light) = self.last_light else {
+            self.last_scheme = Some(style.scheme);
+            return PolarityChange::Unchanged;
+        };
+        self.reseed_for_scheme(style.scheme, light, matches!(style.scheme, Scheme::Light))
+    }
+
     /// Feeds a compositor `behind(light)` reading (`0..=255`) at `now`.
     pub fn update_at(&mut self, style: &Style, light: u8, now: Instant) -> PolarityChange {
         if !(style.glass || style.app_glass()) {
             self.reset();
             return PolarityChange::Unchanged;
         }
+        self.last_light = Some(light);
         let theme_dark_ink = matches!(style.scheme, Scheme::Light);
+        if self.last_scheme.is_some_and(|was| was != style.scheme) {
+            return self.reseed_for_scheme(style.scheme, light, theme_dark_ink);
+        }
+        self.last_scheme = Some(style.scheme);
         let Some(current) = self.dark_ink else {
             let next = glass_polarity(None, light, theme_dark_ink);
             self.dark_ink = Some(next);
@@ -177,6 +226,9 @@ impl BackdropPolarity {
         if !(style.glass || style.app_glass()) {
             self.reset();
             return PolarityChange::Unchanged;
+        }
+        if self.last_scheme.is_some_and(|was| was != style.scheme) {
+            return self.follow_scheme(style);
         }
         let Some(wanted) = self.pending else {
             return PolarityChange::Unchanged;
