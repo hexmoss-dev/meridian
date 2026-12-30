@@ -3,6 +3,8 @@
 //! player up. With nothing playing it says so. A song the player goes on
 //! to shows on the OSD while the card is closed.
 
+use std::collections::HashSet;
+
 use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Insets, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, column, label,
@@ -17,6 +19,7 @@ use crate::{
     bar::{Bars, Message},
     control_center::layout::Size,
     now_playing::{Action, Song},
+    wayland::{Rect, Window},
 };
 
 const PADDING: Insets = Insets {
@@ -134,22 +137,202 @@ impl Bars {
         };
         match song {
             Song::Plays => {
-                let in_front = self
-                    .shell
-                    .wayland
-                    .windows()
-                    .into_iter()
-                    .find(|window| window.activated && !window.minimized);
-                if self.center_open()
-                    || in_front.is_some_and(|window| {
-                        window.fullscreen || same_app(&window.app_id, &playing.desktop_entry)
-                    })
-                {
+                let windows = self.shell.wayland.windows();
+                let active_workspaces = self.shell.wayland.active_workspaces();
+                if suppress_song_osd(
+                    self.center_open(),
+                    &windows,
+                    &active_workspaces,
+                    &playing.desktop_entry,
+                ) {
+                    self.center.osd.cancel_song();
                     return;
                 }
                 self.center.osd.show_song(playing);
             }
             Song::Covered => self.center.osd.show_cover_of(playing),
+        }
+    }
+}
+
+fn suppress_song_osd(
+    center_open: bool,
+    windows: &[Window],
+    active_workspaces: &HashSet<(String, String)>,
+    desktop_entry: &str,
+) -> bool {
+    if center_open {
+        return true;
+    }
+    if windows
+        .iter()
+        .any(|window| window.activated && !window.minimized && window.fullscreen)
+    {
+        return true;
+    }
+    player_visible_on_screen(windows, active_workspaces, desktop_entry)
+}
+
+fn player_visible_on_screen(
+    windows: &[Window],
+    active_workspaces: &HashSet<(String, String)>,
+    desktop_entry: &str,
+) -> bool {
+    if desktop_entry.is_empty() {
+        return false;
+    }
+    windows.iter().any(|window| {
+        !window.minimized
+            && same_app(&window.app_id, desktop_entry)
+            && on_active_workspace(window, active_workspaces)
+            && (window.activated || !occluded_by_higher_windows(window, windows, active_workspaces))
+    })
+}
+
+fn on_active_workspace(window: &Window, active_workspaces: &HashSet<(String, String)>) -> bool {
+    if active_workspaces.is_empty() {
+        return true;
+    }
+    let Some(workspace) = &window.workspace else {
+        return true;
+    };
+    if workspace.1 == "*" {
+        return active_workspaces
+            .iter()
+            .any(|(output, _)| output == &workspace.0);
+    }
+    active_workspaces.contains(workspace)
+}
+
+fn same_workspace(first: &Window, second: &Window) -> bool {
+    let (Some((first_output, first_ws)), Some((second_output, second_ws))) =
+        (&first.workspace, &second.workspace)
+    else {
+        return true;
+    };
+    first_output == second_output && (first_ws == second_ws || first_ws == "*" || second_ws == "*")
+}
+
+fn stacks_above(other: &Window, player: &Window) -> bool {
+    other.activated
+        || other.fullscreen
+        || other.last_active > player.last_active
+        || (other.last_active == player.last_active && other.id > player.id)
+}
+
+fn occluder_bounds(
+    player: &Window,
+    other: &Window,
+    active_workspaces: &HashSet<(String, String)>,
+    player_bounds: Bounds,
+) -> Option<Bounds> {
+    if other.id == player.id
+        || other.minimized
+        || !on_active_workspace(other, active_workspaces)
+        || !same_workspace(player, other)
+        || !stacks_above(other, player)
+    {
+        return None;
+    }
+    other
+        .frame
+        .and_then(Bounds::from_rect)
+        .filter(|occluder| player_bounds.intersects(*occluder))
+}
+
+fn occluded_by_higher_windows(
+    player: &Window,
+    windows: &[Window],
+    active_workspaces: &HashSet<(String, String)>,
+) -> bool {
+    let Some(player_bounds) = player.frame.and_then(Bounds::from_rect) else {
+        return true;
+    };
+    let mut visible = vec![player_bounds];
+    let mut next = Vec::new();
+    for other in windows {
+        let Some(occluder) = occluder_bounds(player, other, active_workspaces, player_bounds)
+        else {
+            continue;
+        };
+        next.clear();
+        for piece in &visible {
+            piece.subtract(occluder, &mut next);
+        }
+        std::mem::swap(&mut visible, &mut next);
+        if visible.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+}
+
+impl Bounds {
+    fn from_rect(rect: Rect) -> Option<Self> {
+        if rect.width <= 0 || rect.height <= 0 {
+            return None;
+        }
+        let left = i64::from(rect.x);
+        let top = i64::from(rect.y);
+        Some(Self {
+            left,
+            top,
+            right: left + i64::from(rect.width),
+            bottom: top + i64::from(rect.height),
+        })
+    }
+
+    fn intersects(self, other: Self) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
+    }
+
+    fn subtract(self, occluder: Self, out: &mut Vec<Self>) {
+        let left = self.left.max(occluder.left);
+        let top = self.top.max(occluder.top);
+        let right = self.right.min(occluder.right);
+        let bottom = self.bottom.min(occluder.bottom);
+        if left >= right || top >= bottom {
+            out.push(self);
+            return;
+        }
+        if self.top < top {
+            out.push(Self {
+                bottom: top,
+                ..self
+            });
+        }
+        if bottom < self.bottom {
+            out.push(Self {
+                top: bottom,
+                ..self
+            });
+        }
+        if self.left < left {
+            out.push(Self {
+                top,
+                right: left,
+                bottom,
+                ..self
+            });
+        }
+        if right < self.right {
+            out.push(Self {
+                left: right,
+                top,
+                bottom,
+                ..self
+            });
         }
     }
 }

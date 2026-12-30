@@ -49,6 +49,42 @@ fn named_connector_without_matching_group_does_not_fall_back_to_first_display() 
 }
 
 #[test]
+fn collect_active_workspaces_spans_all_displays_and_skips_inactive_or_unnamed() {
+    let groups = [
+        ("group-1", vec![1u32]),
+        ("group-2", vec![2u32, 3u32]),
+        ("group-3", vec![4u32]),
+    ];
+    let workspaces = [
+        (&"group-1", "1", false),
+        (&"group-1", "2", true),
+        (&"group-2", "1", true),
+        (&"group-2", "2", false),
+        (&"group-2", "", true),
+        (&"group-3", "1", true),
+        (&"missing", "1", true),
+    ];
+    let active = collect_active_workspaces(&groups, workspaces, |output| match output {
+        1 => Some("DP-1".to_owned()),
+        2 => Some("DP-2".to_owned()),
+        3 => Some("HDMI-A-1".to_owned()),
+        _ => None,
+    });
+
+    assert_eq!(
+        active,
+        HashSet::from([
+            ("DP-1".to_owned(), "2".to_owned()),
+            ("DP-2".to_owned(), "1".to_owned()),
+            ("HDMI-A-1".to_owned(), "1".to_owned()),
+        ])
+    );
+
+    let empty = collect_active_workspaces::<&str, u32>(&[], [], |_| None);
+    assert!(empty.is_empty());
+}
+
+#[test]
 fn sync_output_registrations_replaces_stale_handle_on_same_name_hotplug() {
     let mut regs: HashMap<String, (u32, u32)> = HashMap::new();
     let wanted = HashSet::from(["DP-1".to_owned()]);
