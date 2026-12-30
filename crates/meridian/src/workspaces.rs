@@ -225,6 +225,7 @@ impl Workspaces {
             return self
                 .scratchpad_transition
                 .as_ref()
+                .filter(|t| t.reduced)
                 .map_or(1.0, |t| t.progress_at(now).clamp(0.0, 1.0) as f32);
         }
         self.row_of(window.workspace).map_or(1.0, |row| {

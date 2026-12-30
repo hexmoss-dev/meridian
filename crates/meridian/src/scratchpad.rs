@@ -158,7 +158,10 @@ impl State {
                 let mut pose = window.pose(now);
                 pose.alpha *= self.shell.workspaces.window_opacity(window, now);
                 if let Some(sp) = scratchpad_pose {
-                    apply_scratchpad_pose(&mut pose, sp);
+                    let output_top = self
+                        .output_at(center(window.frame()))
+                        .map_or(0.0, |on| f64::from(output_area(&on).loc.y));
+                    apply_scratchpad_pose(&mut pose, sp, output_top);
                 }
                 Some((member, pose))
             })
