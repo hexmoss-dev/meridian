@@ -1444,3 +1444,107 @@ fn loopback_concurrent_connect_peer_deduplicates_in_flight_dials() {
         );
     });
 }
+
+#[test]
+fn single_wrong_code_invalidates_session_and_retry_uses_fresh_code() {
+    block_on(async {
+        let alpha = TestNode::new("Alpha", DeviceKind::Laptop, true);
+        let beta = TestNode::new("Beta", DeviceKind::Desktop, true);
+        let beta_port = beta.service.handle().listen_port();
+        let beta_events = beta.service.handle().subscribe();
+
+        let outbound_1 = alpha
+            .service
+            .handle()
+            .request_pairing("127.0.0.1".to_owned(), beta_port)
+            .await
+            .expect("first pair request");
+        let pending_1 =
+            next_event_matching(&beta_events, Duration::from_secs(3), |event| match event {
+                ServiceEvent::PairingStateChanged {
+                    session_id, state, ..
+                } if state == "requested" => Some(session_id.clone()),
+                _ => None,
+            })
+            .await
+            .expect("Beta receives first request");
+        let armed_1 = beta
+            .service
+            .handle()
+            .accept_pairing_request(pending_1)
+            .await
+            .expect("accept first request");
+        let wrong_code = if armed_1.code == "000000" {
+            "111111"
+        } else {
+            "000000"
+        };
+
+        // One wrong attempt must immediately invalidate the pairing session.
+        let first_err = alpha
+            .service
+            .handle()
+            .confirm_pairing(outbound_1, wrong_code.to_owned())
+            .await;
+        assert!(matches!(
+            first_err,
+            Err(ServiceError::Crypto(CryptoError::WrongCode))
+        ));
+        let failed_event =
+            next_event_matching(&beta_events, Duration::from_secs(2), |event| match event {
+                ServiceEvent::PairingStateChanged {
+                    session_id, state, ..
+                } if session_id == &armed_1.session_id && state == "failed" => Some(()),
+                _ => None,
+            })
+            .await;
+        assert_eq!(
+            failed_event,
+            Some(()),
+            "single wrong code must immediately close the active pairing session"
+        );
+
+        // Reusing the old code after one wrong attempt must be rejected.
+        let reuse = alpha
+            .service
+            .handle()
+            .pair_with_address("127.0.0.1".to_owned(), beta_port, armed_1.code)
+            .await;
+        assert!(matches!(
+            reuse,
+            Err(ServiceError::Crypto(
+                CryptoError::NotPairing | CryptoError::TooManyAttempts
+            ))
+        ));
+
+        // Requesting a fresh code right away succeeds (cooldown reset after failed accepted session).
+        let outbound_2 = alpha
+            .service
+            .handle()
+            .request_pairing("127.0.0.1".to_owned(), beta_port)
+            .await
+            .expect("second pair request");
+        let pending_2 =
+            next_event_matching(&beta_events, Duration::from_secs(3), |event| match event {
+                ServiceEvent::PairingStateChanged {
+                    session_id, state, ..
+                } if state == "requested" => Some(session_id.clone()),
+                _ => None,
+            })
+            .await
+            .expect("Beta receives retry request immediately");
+        let armed_2 = beta
+            .service
+            .handle()
+            .accept_pairing_request(pending_2)
+            .await
+            .expect("accept second request");
+        let paired = alpha
+            .service
+            .handle()
+            .confirm_pairing(outbound_2, armed_2.code)
+            .await
+            .expect("confirm with fresh code succeeds");
+        assert_eq!(paired.id, beta.service.handle().device_id());
+    });
+}
