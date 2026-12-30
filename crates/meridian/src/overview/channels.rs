@@ -14,12 +14,16 @@ use super::{
     Overview, Place, WorkspaceThumbnail,
     effect::{
         BackdropPose, Channel, ChannelTiming, Direction, StripPose, backdrop_pose,
-        compose_strip_pose, reduced_timing, scrub_channel, scrub_lift, scrub_slope, strip_timing,
-        veil_timing, window_timing,
+        clamp_release_velocity, compose_strip_pose, reduced_timing, scrub_channel, scrub_lift,
+        scrub_slope, strip_timing, veil_timing, window_timing,
     },
 };
 
 pub(super) type ReopenChannelSnapshot = (Vec<(WindowId, f64, f64, f64, f64)>, Vec<(f64, f64)>);
+
+fn handoff_velocity(finger_velocity: Option<f64>, slope: f64) -> f64 {
+    clamp_release_velocity(finger_velocity.unwrap_or(0.0) * slope)
+}
 
 fn strip_slot(strip: &[WorkspaceThumbnail], global_idx: usize) -> (usize, usize) {
     let Some(target) = strip.get(global_idx) else {
@@ -404,12 +408,15 @@ impl Overview {
         now: Instant,
     ) -> (f64, f64) {
         match scrubbed {
-            Some(u) if self.reduced => (u.clamp(0.0, 1.0), finger_velocity.unwrap_or(0.0)),
+            Some(u) if self.reduced => (u.clamp(0.0, 1.0), handoff_velocity(finger_velocity, 1.0)),
             Some(u) => {
                 let timing = self.effective_veil_timing();
                 (
                     scrub_channel(self.effect, prev_dir, u, timing),
-                    finger_velocity.unwrap_or(0.0) * scrub_slope(self.effect, prev_dir, u, timing),
+                    handoff_velocity(
+                        finger_velocity,
+                        scrub_slope(self.effect, prev_dir, u, timing),
+                    ),
                 )
             }
             None => (self.veil.value(now), self.veil.velocity(now)),
@@ -425,14 +432,18 @@ impl Overview {
     ) -> Vec<(f64, f64)> {
         (0..self.strip.len())
             .map(|global_idx| match scrubbed {
-                Some(u) if self.reduced => (u.clamp(0.0, 1.0), finger_velocity.unwrap_or(0.0)),
+                Some(u) if self.reduced => {
+                    (u.clamp(0.0, 1.0), handoff_velocity(finger_velocity, 1.0))
+                }
                 Some(u) => {
                     let (local_idx, count) = strip_slot(&self.strip, global_idx);
                     let timing = self.effective_strip_timing(prev_dir, local_idx, count);
                     (
                         scrub_channel(self.effect, prev_dir, u, timing),
-                        finger_velocity.unwrap_or(0.0)
-                            * scrub_slope(self.effect, prev_dir, u, timing),
+                        handoff_velocity(
+                            finger_velocity,
+                            scrub_slope(self.effect, prev_dir, u, timing),
+                        ),
                     )
                 }
                 None => self
@@ -455,14 +466,19 @@ impl Overview {
         self.places
             .iter()
             .map(|place| match scrubbed {
-                Some(u) if self.reduced => {
-                    (u.clamp(0.0, 1.0), finger_velocity.unwrap_or(0.0), 0.0, 0.0)
-                }
+                Some(u) if self.reduced => (
+                    u.clamp(0.0, 1.0),
+                    handoff_velocity(finger_velocity, 1.0),
+                    0.0,
+                    0.0,
+                ),
                 Some(u) => {
                     let timing = self.effective_window_timing(prev_dir, place);
                     let p = scrub_channel(self.effect, prev_dir, u, timing);
-                    let vp = finger_velocity.unwrap_or(0.0)
-                        * scrub_slope(self.effect, prev_dir, u, timing);
+                    let vp = handoff_velocity(
+                        finger_velocity,
+                        scrub_slope(self.effect, prev_dir, u, timing),
+                    );
                     let l = scrub_lift(self.effect, prev_dir, u, p);
                     (p, vp, l, 0.0)
                 }

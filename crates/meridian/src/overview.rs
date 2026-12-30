@@ -603,6 +603,7 @@ impl State {
     pub(crate) fn overview_let_go(&mut self, open: bool, velocity: f64) {
         let now = Instant::now();
         let speed = self.overview_speed();
+        let velocity = effect::clamp_release_velocity(velocity);
         let Some(overview) = self
             .shell
             .overview

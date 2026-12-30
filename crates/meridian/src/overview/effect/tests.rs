@@ -249,3 +249,45 @@ fn infinite_speed_snaps_all_channels_immediately() {
     assert!(lift.done(now));
     assert_eq!(lift.value(now), 0.0);
 }
+
+#[test]
+fn scrub_channel_tracks_travel_proportionally_without_front_loading_or_slope_spike() {
+    let stage = rect(48.0, 128.0, 1184.0, 520.0);
+    let target = Point::from((920.0, 340.0));
+    for effect in [
+        MotionStyle::DepthPeel,
+        MotionStyle::StackLift,
+        MotionStyle::MagneticFan,
+    ] {
+        let veil = veil_timing(effect);
+        for direction in [Direction::Enter, Direction::Exit] {
+            let at_20 = scrub_channel(effect, direction, 0.20, veil);
+            assert!(
+                (at_20 - 0.20).abs() <= 0.05,
+                "{effect:?} {direction:?} veil at u=0.20 must track finger travel proportionally, got {at_20:.3}"
+            );
+            let blur_20 = backdrop_pose(at_20, false).blur_alpha;
+            assert!(
+                blur_20 <= 0.20,
+                "{effect:?} {direction:?} blur_alpha at u=0.20 must not flash high, got {blur_20:.3}"
+            );
+            let at_50 = scrub_channel(effect, direction, 0.50, veil);
+            assert!(
+                (at_50 - 0.50).abs() <= 0.05,
+                "{effect:?} {direction:?} veil at u=0.50 must sit near midpoint, got {at_50:.3}"
+            );
+
+            for is_focused in [false, true] {
+                let win = window_timing(effect, direction, 0.4, is_focused, target, stage);
+                for step in 1..50 {
+                    let u = f64::from(step) / 50.0;
+                    let slope = scrub_slope(effect, direction, u, win);
+                    assert!(
+                        (0.0..=1.6).contains(&slope),
+                        "{effect:?} {direction:?} focused={is_focused} slope at u={u:.2} must stay bounded (<= 1.6x), got {slope:.3}"
+                    );
+                }
+            }
+        }
+    }
+}
