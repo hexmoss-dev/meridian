@@ -8,6 +8,7 @@ mod dynamic_glass;
 mod entry;
 mod files;
 mod hig;
+mod inline_submenu;
 mod levels;
 mod looping;
 mod navigation;

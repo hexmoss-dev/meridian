@@ -386,6 +386,263 @@ pub(super) fn resolve_window_size(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app) struct PopupAnchorKey {
+    rect: Bounds,
+    side: Side,
+    align: crate::view::Align,
+    offset: (i32, i32),
+    gap: i32,
+    pointer: bool,
+    touch: bool,
+}
+
+impl PopupAnchorKey {
+    pub(in crate::app) fn of<M>(popover: &Popover<M>, rect: Bounds, touch: bool) -> Self {
+        let (dx, dy) = popover.options.offset;
+        Self {
+            rect,
+            side: popover.side,
+            align: popover.options.align,
+            offset: (dx.round() as i32, dy.round() as i32),
+            gap: popover.options.gap.round() as i32,
+            pointer: popover.options.pointer,
+            touch,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app) struct PopupPin {
+    anchor: Bounds,
+    side: Side,
+    align: crate::view::Align,
+    x: i32,
+    y: i32,
+    pointer: bool,
+}
+
+pub(super) fn measure_popover_size<M>(
+    popover: &mut Popover<M>,
+    typesetter: &mut Typesetter,
+) -> (u32, u32) {
+    let width = whole(popover.root.measure(Axis::Across, None, typesetter).1);
+    let height = whole(
+        popover
+            .root
+            .measure(Axis::Down, Some(width as f32), typesetter)
+            .1,
+    );
+    (width, height)
+}
+
+fn resolved_side(
+    (p0, p_len): (i32, i32),
+    (a0, a_len): (i32, i32),
+    (before, after, initial): (Side, Side, Side),
+) -> Side {
+    if p0.saturating_add(p_len) <= a0 {
+        before
+    } else if p0 >= a0.saturating_add(a_len) {
+        after
+    } else {
+        initial
+    }
+}
+
+pub(super) fn capture_pin(initial: Placement, placed: Bounds, parent_size: (i32, i32)) -> PopupPin {
+    if initial.pointer {
+        return capture_pointer_pin(initial, placed);
+    }
+    let (px, py, pw, ph) = placed;
+    let (ax, ay, aw, ah) = initial.anchor;
+    let (side, align, x, y) = match initial.side {
+        Side::Top | Side::Bottom => {
+            let side = resolved_side((py, ph), (ay, ah), (Side::Top, Side::Bottom, initial.side));
+            let y = if matches!(side, Side::Top) {
+                py.saturating_add(ph)
+            } else {
+                py
+            };
+            let (align, x) = pin_edge_for_span(
+                (px, pw),
+                (ax, aw),
+                initial.align,
+                initial.offset.0,
+                parent_size.0,
+            );
+            (side, align, x, y)
+        }
+        Side::Left | Side::Right => {
+            let side = resolved_side((px, pw), (ax, aw), (Side::Left, Side::Right, initial.side));
+            let x = if matches!(side, Side::Left) {
+                px.saturating_add(pw)
+            } else {
+                px
+            };
+            let (align, y) = pin_edge_for_span(
+                (py, ph),
+                (ay, ah),
+                initial.align,
+                initial.offset.1,
+                parent_size.1,
+            );
+            (side, align, x, y)
+        }
+    };
+    PopupPin {
+        anchor: initial.anchor,
+        side,
+        align,
+        x,
+        y,
+        pointer: false,
+    }
+}
+
+fn capture_pointer_pin(initial: Placement, placed: Bounds) -> PopupPin {
+    let (px, py, pw, ph) = placed;
+    let (ax, ay, aw, ah) = initial.anchor;
+    let fallback_side = if matches!(initial.side, Side::Top) {
+        Side::Top
+    } else {
+        Side::Bottom
+    };
+    let side = resolved_side((py, ph), (ay, ah), (Side::Top, Side::Bottom, fallback_side));
+    let align = if px.saturating_add(pw) <= ax {
+        crate::view::Align::End
+    } else if px >= ax.saturating_add(aw) {
+        crate::view::Align::Start
+    } else if matches!(initial.align, crate::view::Align::Start)
+        && px < ax.saturating_add(aw).saturating_sub(1)
+    {
+        crate::view::Align::End
+    } else if matches!(initial.align, crate::view::Align::End)
+        && px.saturating_add(pw) > ax.saturating_add(1)
+    {
+        crate::view::Align::Start
+    } else {
+        initial.align
+    };
+    let x = match align {
+        crate::view::Align::End => px.saturating_add(pw),
+        _ => px,
+    };
+    let y = match side {
+        Side::Top => py.saturating_add(ph),
+        _ => py,
+    };
+    PopupPin {
+        anchor: initial.anchor,
+        side,
+        align,
+        x,
+        y,
+        pointer: true,
+    }
+}
+
+fn pin_edge_for_span(
+    (p0, p_len): (i32, i32),
+    (a0, a_len): (i32, i32),
+    align: crate::view::Align,
+    offset: i32,
+    parent_len: i32,
+) -> (crate::view::Align, i32) {
+    let picked = match align {
+        crate::view::Align::Start => {
+            if p0 < a0.saturating_add(offset).saturating_sub(1) {
+                crate::view::Align::End
+            } else {
+                crate::view::Align::Start
+            }
+        }
+        crate::view::Align::End => {
+            if p0.saturating_add(p_len)
+                > a0.saturating_add(a_len)
+                    .saturating_add(offset)
+                    .saturating_add(1)
+            {
+                crate::view::Align::Start
+            } else {
+                crate::view::Align::End
+            }
+        }
+        _ => {
+            let centered = a0
+                .saturating_add(a_len / 2)
+                .saturating_sub(p_len / 2)
+                .saturating_add(offset);
+            if p0 < centered.saturating_sub(1) {
+                crate::view::Align::End
+            } else if p0 > centered.saturating_add(1) {
+                crate::view::Align::Start
+            } else if parent_len > 0 && a0.saturating_add(a_len / 2) > parent_len / 2 {
+                crate::view::Align::End
+            } else {
+                crate::view::Align::Start
+            }
+        }
+    };
+    let edge = match picked {
+        crate::view::Align::End => p0.saturating_add(p_len),
+        _ => p0,
+    };
+    (picked, edge)
+}
+
+pub(super) fn pinned_placement(
+    pin: PopupPin,
+    size: (u32, u32),
+    parent_size: (i32, i32),
+    clamp_to_parent: bool,
+) -> Placement {
+    let (ax, ay, aw, ah) = pin.anchor;
+    let (aw, ah) = (aw.max(1), ah.max(1));
+    let mut x = pin.x;
+    if clamp_to_parent
+        && !pin.pointer
+        && matches!(pin.side, Side::Top | Side::Bottom)
+        && parent_size.0 > 0
+    {
+        let width_i = i32::try_from(size.0).unwrap_or(i32::MAX);
+        if width_i <= parent_size.0 {
+            let (left, right) = match pin.align {
+                crate::view::Align::End => (x.saturating_sub(width_i), x),
+                _ => (x, x.saturating_add(width_i)),
+            };
+            let shift = if right > parent_size.0 {
+                parent_size.0.saturating_sub(right)
+            } else if left < 0 {
+                -left
+            } else {
+                0
+            };
+            x = x.saturating_add(shift);
+        }
+    }
+    let anchor_x = match (pin.side, pin.align) {
+        (Side::Top | Side::Bottom, crate::view::Align::End) | (Side::Right, _) => {
+            ax.saturating_add(aw)
+        }
+        _ => ax,
+    };
+    let anchor_y = match (pin.side, pin.align) {
+        (Side::Bottom, _) | (Side::Left | Side::Right, crate::view::Align::End) => {
+            ay.saturating_add(ah)
+        }
+        _ => ay,
+    };
+    Placement {
+        anchor: pin.anchor,
+        size,
+        side: pin.side,
+        align: pin.align,
+        offset: (x.saturating_sub(anchor_x), pin.y.saturating_sub(anchor_y)),
+        pointer: false,
+    }
+}
+
 pub(super) fn placement<M>(
     popover: &mut Popover<M>,
     anchor: Bounds,
@@ -394,13 +651,7 @@ pub(super) fn placement<M>(
     touch: bool,
     clamp_to_parent: bool,
 ) -> Placement {
-    let width = whole(popover.root.measure(Axis::Across, None, typesetter).1);
-    let height = whole(
-        popover
-            .root
-            .measure(Axis::Down, Some(width as f32), typesetter)
-            .1,
-    );
+    let (width, height) = measure_popover_size(popover, typesetter);
     let (dx, dy) = popover.options.offset;
     let (offset, gap) = (
         (dx.round() as i32, dy.round() as i32),
