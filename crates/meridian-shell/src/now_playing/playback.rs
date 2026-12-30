@@ -120,7 +120,7 @@ pub enum Action {
 /// What became of the song the player shown plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Song {
-    /// Another one plays, or it plays again after a pause.
+    /// Another track is selected, or playback resumes after a pause.
     Plays,
     /// Its cover came, or changed.
     Covered,
@@ -133,6 +133,26 @@ struct Heard {
     artist: String,
     art_url: String,
     playing: bool,
+}
+
+fn song_transition(heard: &mut Option<Heard>, playing: &Playing) -> Option<Song> {
+    let before = heard.replace(Heard {
+        player: playing.player.clone(),
+        title: playing.title.clone(),
+        artist: playing.artist.clone(),
+        art_url: playing.art_url.clone(),
+        playing: playing.playing,
+    });
+    let now = heard.as_ref()?;
+    let before = before.filter(|before| before.player == now.player)?;
+    let other = (&before.title, &before.artist) != (&now.title, &now.artist);
+    if (other && !now.title.is_empty()) || (now.playing && !before.playing) {
+        Some(Song::Plays)
+    } else if !other && before.art_url != now.art_url {
+        Some(Song::Covered)
+    } else {
+        None
+    }
 }
 
 struct CoverImages {
@@ -447,23 +467,7 @@ impl<M: Clone + 'static> Playback<M> {
     }
 
     fn went_on(&mut self, playing: &Playing) -> Option<Song> {
-        let before = self.heard.replace(Heard {
-            player: playing.player.clone(),
-            title: playing.title.clone(),
-            artist: playing.artist.clone(),
-            art_url: playing.art_url.clone(),
-            playing: playing.playing,
-        });
-        let now = self.heard.as_ref()?;
-        let before = before.filter(|before| before.player == now.player)?;
-        let other = (&before.title, &before.artist) != (&now.title, &now.artist);
-        if now.playing && (other || !before.playing) {
-            Some(Song::Plays)
-        } else if !other && before.art_url != now.art_url {
-            Some(Song::Covered)
-        } else {
-            None
-        }
+        song_transition(&mut self.heard, playing)
     }
 
     fn ask_position(&mut self) {

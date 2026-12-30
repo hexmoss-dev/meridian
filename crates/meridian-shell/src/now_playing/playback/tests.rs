@@ -123,3 +123,104 @@ fn paused_pill_words_caps_width_without_marquee_for_bar_and_dock() {
         );
     }
 }
+
+fn sample_playing(
+    player: &str,
+    title: &str,
+    artist: &str,
+    art_url: &str,
+    playing: bool,
+) -> Playing {
+    Playing {
+        player: player.to_owned(),
+        title: title.to_owned(),
+        artist: artist.to_owned(),
+        art_url: art_url.to_owned(),
+        playing,
+        ..Playing::default()
+    }
+}
+
+#[test]
+fn paused_track_change_emits_song_osd_without_spurious_initial_or_pause_events() {
+    let mut heard = None;
+
+    // Initial player appearance must not emit a song OSD.
+    let initial_playing = sample_playing(
+        "org.mpris.MediaPlayer2.player",
+        "Track A",
+        "Artist",
+        "",
+        true,
+    );
+    assert_eq!(song_transition(&mut heard, &initial_playing), None);
+
+    // Pausing the same track must not emit an OSD.
+    let same_track_paused = sample_playing(
+        "org.mpris.MediaPlayer2.player",
+        "Track A",
+        "Artist",
+        "",
+        false,
+    );
+    assert_eq!(song_transition(&mut heard, &same_track_paused), None);
+
+    // Stepping Next/Previous while paused must emit Song::Plays so OSD shows the selected track.
+    let next_track_paused = sample_playing(
+        "org.mpris.MediaPlayer2.player",
+        "Track B",
+        "Artist",
+        "",
+        false,
+    );
+    assert_eq!(
+        song_transition(&mut heard, &next_track_paused),
+        Some(Song::Plays)
+    );
+
+    // Late cover art arriving for that paused track must emit Song::Covered.
+    let next_track_covered = sample_playing(
+        "org.mpris.MediaPlayer2.player",
+        "Track B",
+        "Artist",
+        "file:///tmp/cover.png",
+        false,
+    );
+    assert_eq!(
+        song_transition(&mut heard, &next_track_covered),
+        Some(Song::Covered)
+    );
+
+    // Empty title on a paused track change must not emit an OSD.
+    let empty_title_paused =
+        sample_playing("org.mpris.MediaPlayer2.player", "", "Artist", "", false);
+    assert_eq!(song_transition(&mut heard, &empty_title_paused), None);
+
+    // Resuming playback on the same track emits Song::Plays.
+    let third_track_paused = sample_playing(
+        "org.mpris.MediaPlayer2.player",
+        "Track C",
+        "Artist",
+        "",
+        false,
+    );
+    assert_eq!(
+        song_transition(&mut heard, &third_track_paused),
+        Some(Song::Plays)
+    );
+    let resumed_playing = sample_playing(
+        "org.mpris.MediaPlayer2.player",
+        "Track C",
+        "Artist",
+        "",
+        true,
+    );
+    assert_eq!(
+        song_transition(&mut heard, &resumed_playing),
+        Some(Song::Plays)
+    );
+
+    // Switching to another player does not emit an OSD on first sight.
+    let other_player = sample_playing("org.mpris.MediaPlayer2.other", "Other", "Band", "", false);
+    assert_eq!(song_transition(&mut heard, &other_player), None);
+}
