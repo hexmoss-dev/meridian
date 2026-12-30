@@ -977,3 +977,141 @@ fn touch_tap_opens_cascading_submenu_without_hover() {
     assert!(root.open_popover(trigger_id, false));
     assert!(root.children[0].children[0].children[0].popover.is_some());
 }
+
+#[test]
+fn inline_submenu_switch_resets_parent_scroll_offset_to_top() {
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    let sub_items: Vec<MenuItem<i32>> = (0..20)
+        .map(|i| MenuItem::new(format!("Sub Item {i}"), 100 + i))
+        .collect();
+    let mut root_items: Vec<MenuItem<i32>> = (0..20)
+        .map(|i| MenuItem::new(format!("Root Item {i}"), i))
+        .collect();
+    root_items.push(MenuItem::inline_submenu("Deep List", [sub_items]));
+
+    let mut root = crate::tree::Node::new(menu([root_items]));
+    let viewport = crate::tree::Place {
+        x: 0.0,
+        y: 0.0,
+        width: 240.0,
+        height: 220.0,
+    };
+    root.allocate(viewport, &mut typesetter);
+    crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
+
+    // Scroll down on the root page before opening the submenu at the bottom.
+    if let crate::tree::Shown::Scroll(scrolled) = &mut root.children[0].shown {
+        assert!(scrolled.most > 100.0, "root menu must overflow viewport");
+        scrolled.offset = 150.0;
+    } else {
+        panic!("expected scroll wrapper inside menu_card");
+    }
+    root.allocate(viewport, &mut typesetter);
+
+    let trigger = find_switch_page_node(&root).expect("inline submenu trigger");
+    let trigger_id = crate::input::id_of(trigger).expect("trigger id");
+    let target_page = trigger
+        .handlers
+        .get()
+        .and_then(|h| h.switch_page)
+        .expect("switch_page");
+    assert!(root.switch_stack(trigger_id, target_page));
+    root.allocate(viewport, &mut typesetter);
+
+    let offset = match &root.children[0].shown {
+        crate::tree::Shown::Scroll(scrolled) => scrolled.offset,
+        _ => panic!("expected scroll wrapper inside menu_card"),
+    };
+    assert!(
+        offset.abs() < 1e-4,
+        "switching to a tall inline submenu must reset menu scroll offset to 0, got {offset}"
+    );
+}
+
+#[test]
+fn reset_owned_stacks_resets_menu_scroll_and_switch_preserves_outer_scroll() {
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    let sub_items: Vec<MenuItem<i32>> = (0..18)
+        .map(|i| MenuItem::new(format!("Sub {i}"), 100 + i))
+        .collect();
+    let mut root_items: Vec<MenuItem<i32>> = (0..18)
+        .map(|i| MenuItem::new(format!("Root {i}"), i))
+        .collect();
+    root_items.push(MenuItem::inline_submenu("More", [sub_items]));
+
+    // Wrap the menu card inside an outer page scroll view to ensure switch_stack
+    // only resets the menu's own scroll parent and leaves outer scroll intact.
+    let mut page = crate::tree::Node::new(
+        crate::view::scroll(
+            crate::view::Axis::Down,
+            crate::column![
+                crate::view::empty().min_size(240.0, 400.0),
+                menu([root_items]).max_height(200.0),
+                crate::view::empty().min_size(240.0, 400.0),
+            ],
+        )
+        .into(),
+    );
+    let viewport = crate::tree::Place {
+        x: 0.0,
+        y: 0.0,
+        width: 260.0,
+        height: 220.0,
+    };
+    page.allocate(viewport, &mut typesetter);
+    crate::draw::unseen(&mut page, &mut typesetter, &mut ids);
+
+    if let crate::tree::Shown::Scroll(outer) = &mut page.shown {
+        outer.offset = 90.0;
+    } else {
+        panic!("expected outer scroll");
+    }
+    let menu_card = &mut page.children[0].children[1];
+    if let crate::tree::Shown::Scroll(inner) = &mut menu_card.children[0].shown {
+        inner.offset = 120.0;
+    } else {
+        panic!("expected menu scroll");
+    }
+
+    let trigger = find_switch_page_node(&page).expect("inline submenu trigger");
+    let trigger_id = crate::input::id_of(trigger).expect("trigger id");
+    let target_page = trigger
+        .handlers
+        .get()
+        .and_then(|h| h.switch_page)
+        .expect("switch_page");
+    assert!(page.switch_stack(trigger_id, target_page));
+
+    let outer_offset = match &page.shown {
+        crate::tree::Shown::Scroll(outer) => outer.offset,
+        _ => panic!("expected outer scroll"),
+    };
+    let inner_offset = match &page.children[0].children[1].children[0].shown {
+        crate::tree::Shown::Scroll(inner) => inner.offset,
+        _ => panic!("expected menu scroll"),
+    };
+    assert_eq!(
+        outer_offset, 90.0,
+        "unrelated outer scroll must remain untouched"
+    );
+    assert_eq!(
+        inner_offset, 0.0,
+        "inline submenu scroll parent must reset to top"
+    );
+
+    // Closing an owned menu via reset_owned_stacks also resets its scroll offset.
+    if let crate::tree::Shown::Scroll(inner) = &mut page.children[0].children[1].children[0].shown {
+        inner.offset = 80.0;
+    }
+    page.children[0].children[1].reset_owned_stacks();
+    let reset_offset = match &page.children[0].children[1].children[0].shown {
+        crate::tree::Shown::Scroll(inner) => inner.offset,
+        _ => panic!("expected menu scroll"),
+    };
+    assert_eq!(
+        reset_offset, 0.0,
+        "reset_owned_stacks must clear menu scroll offset"
+    );
+}

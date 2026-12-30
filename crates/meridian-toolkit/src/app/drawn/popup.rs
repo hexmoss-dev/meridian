@@ -12,7 +12,12 @@ use super::{
     },
 };
 use crate::{
-    app::{ClosingPopup, Drawn, Heard, On, Popup, describe::placement},
+    app::{
+        ClosingPopup, Drawn, Heard, On, Popup,
+        describe::{
+            PopupAnchorKey, capture_pin, measure_popover_size, pinned_placement, placement,
+        },
+    },
     controls,
     display::Display,
     input::{self, Frame},
@@ -389,21 +394,8 @@ impl Drawn {
                 fallback_size,
                 popup.surface.scale(),
             );
-            let placement = placement(
-                popover,
-                rect,
-                ctx.parent_size,
-                ctx.typesetter,
-                popup.touch_placed,
-                clamp_to_parent,
-            );
-            if popup.placement != placement {
-                let size_changed =
-                    popup.placement.size != placement.size && popup.drawn.root.is_some();
-                popup.surface.reposition(placement, size_changed);
-                popup.placement = placement;
-            }
-            return (popup, placement);
+            let next = reconcile_popup_placement(popup, rect, popover, ctx, clamp_to_parent);
+            return (popup, next);
         }
         let mut preloaded = crate::picture::Shown::default();
         sync_popover_pictures(
@@ -425,6 +417,7 @@ impl Drawn {
             touch_finger.is_some() || (popover.options.pointer && self.fingers.touch_active());
         let deferred_touch = touch_finger
             .filter(|&finger| self.fingers.is_pressed(finger) && !self.fingers.moved_away(finger));
+        let anchor_key = PopupAnchorKey::of(popover, rect, touch_placed);
         let placement = placement(
             popover,
             rect,
@@ -441,6 +434,7 @@ impl Drawn {
             deferred_touch,
             touch_placed,
         );
+        opened.anchor_key = Some(anchor_key);
         opened.drawn.pictures = preloaded;
         opened.drawn.set_pace(self.fingers.motion_pace());
         self.popups.push(opened);
@@ -546,6 +540,67 @@ impl Drawn {
     }
 }
 
+fn apply_reposition(popup: &mut Popup, next: Placement, allow_flip: bool) {
+    if popup.placement != next {
+        let size_changed = popup.placement.size != next.size && popup.drawn.root.is_some();
+        popup.surface.reposition(next, size_changed, allow_flip);
+        popup.placement = next;
+    }
+}
+
+fn reconcile_popup_placement<M>(
+    popup: &mut Popup,
+    rect: Bounds,
+    popover: &mut Popover<M>,
+    ctx: &mut DrawContext<'_>,
+    clamp_to_parent: bool,
+) -> Placement {
+    let key = PopupAnchorKey::of(popover, rect, popup.touch_placed);
+    if popup.anchor_key != Some(key) {
+        popup.anchor_key = Some(key);
+        popup.pin = None;
+        let next = placement(
+            popover,
+            rect,
+            ctx.parent_size,
+            ctx.typesetter,
+            popup.touch_placed,
+            clamp_to_parent,
+        );
+        apply_reposition(popup, next, true);
+        return popup.placement;
+    }
+    if popup.pin.is_none()
+        && !popup.surface.awaiting_reposition()
+        && let Some(placed) = popup.surface.placed()
+    {
+        popup.pin = Some(capture_pin(popup.placement, placed, ctx.parent_size));
+    }
+    let size = measure_popover_size(popover, ctx.typesetter);
+    if size == popup.placement.size {
+        return popup.placement;
+    }
+    let (next, allow_flip) = match popup.pin {
+        Some(pin) => (
+            pinned_placement(pin, size, ctx.parent_size, clamp_to_parent),
+            false,
+        ),
+        None => (
+            placement(
+                popover,
+                rect,
+                ctx.parent_size,
+                ctx.typesetter,
+                popup.touch_placed,
+                clamp_to_parent,
+            ),
+            true,
+        ),
+    };
+    apply_reposition(popup, next, allow_flip);
+    popup.placement
+}
+
 fn popup_on(surface: &PopupSurface, size: (u32, u32), around: Room) -> On<'_> {
     On {
         surface,
@@ -638,6 +693,8 @@ impl Popup {
         }
         Self {
             anchor,
+            anchor_key: None,
+            pin: None,
             placement,
             shaped: None,
             told: None,

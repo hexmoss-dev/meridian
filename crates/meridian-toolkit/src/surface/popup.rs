@@ -33,7 +33,7 @@ impl PopupSurface {
             handle,
             Arc::clone(&painted.told),
         );
-        let positioner = positioner(display, placement);
+        let positioner = positioner(display, placement, true);
         let popup = match parent {
             Parent::Layer(layer) => {
                 let popup = xdg.get_popup(None, &positioner, handle, Arc::clone(&painted.told));
@@ -109,7 +109,12 @@ impl PopupSurface {
             .retain(|surface| surface.id() != id);
     }
 
-    pub(crate) fn reposition(&self, placement: Placement, wait_for_configure: bool) {
+    pub(crate) fn reposition(
+        &self,
+        placement: Placement,
+        wait_for_configure: bool,
+        allow_flip: bool,
+    ) {
         let token = self.reposition_token.get().wrapping_add(1).max(1);
         self.reposition_token.set(token);
         {
@@ -118,9 +123,10 @@ impl PopupSurface {
                 told.reposition_pending = Some(token);
             }
         }
-        let positioner = positioner(&self.painted.display, placement);
+        let positioner = positioner(&self.painted.display, placement, allow_flip);
         self.popup.reposition(&positioner, token);
         positioner.destroy();
+        self.painted.display.flush();
     }
 
     pub(crate) fn awaiting_reposition(&self) -> bool {
@@ -159,7 +165,7 @@ impl Drop for PopupSurface {
     }
 }
 
-fn positioner(display: &Display, placement: Placement) -> XdgPositioner {
+fn positioner(display: &Display, placement: Placement, allow_flip: bool) -> XdgPositioner {
     let shared = display.shared();
     let positioner = shared.globals.wm_base.create_positioner(&shared.handle, ());
     let (x, y, width, height) = placement.anchor;
@@ -173,7 +179,7 @@ fn positioner(display: &Display, placement: Placement) -> XdgPositioner {
         | ConstraintAdjustment::SlideY
         | ConstraintAdjustment::ResizeX
         | ConstraintAdjustment::ResizeY;
-    let (anchor, gravity, adjustment) = if placement.pointer {
+    let (anchor, gravity, flip) = if placement.pointer {
         let end_x = matches!(placement.align, Align::End);
         let (anchor, gravity) = match (placement.side, end_x) {
             (Side::Top, false) => (positioner::Anchor::TopRight, positioner::Gravity::TopRight),
@@ -190,34 +196,35 @@ fn positioner(display: &Display, placement: Placement) -> XdgPositioner {
         (
             anchor,
             gravity,
-            ConstraintAdjustment::FlipX | ConstraintAdjustment::FlipY | slides,
+            ConstraintAdjustment::FlipX | ConstraintAdjustment::FlipY,
         )
     } else {
-        let (anchor, gravity, adjustment) = match placement.side {
+        let (anchor, gravity, flip) = match placement.side {
             Side::Top => (
                 positioner::Anchor::Top,
                 positioner::Gravity::Top,
-                ConstraintAdjustment::FlipY | slides,
+                ConstraintAdjustment::FlipY,
             ),
             Side::Bottom => (
                 positioner::Anchor::Bottom,
                 positioner::Gravity::Bottom,
-                ConstraintAdjustment::FlipY | slides,
+                ConstraintAdjustment::FlipY,
             ),
             Side::Left => (
                 positioner::Anchor::Left,
                 positioner::Gravity::Left,
-                ConstraintAdjustment::FlipX | slides,
+                ConstraintAdjustment::FlipX,
             ),
             Side::Right => (
                 positioner::Anchor::Right,
                 positioner::Gravity::Right,
-                ConstraintAdjustment::FlipX | slides,
+                ConstraintAdjustment::FlipX,
             ),
         };
         let (anchor, gravity) = aligned(anchor, gravity, placement.align);
-        (anchor, gravity, adjustment)
+        (anchor, gravity, flip)
     };
+    let adjustment = if allow_flip { flip | slides } else { slides };
     positioner.set_anchor(anchor);
     positioner.set_gravity(gravity);
     positioner.set_offset(placement.offset.0, placement.offset.1);

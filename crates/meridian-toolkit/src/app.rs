@@ -413,6 +413,8 @@ enum KeysHeld {
 
 struct Popup {
     anchor: NodeId,
+    anchor_key: Option<describe::PopupAnchorKey>,
+    pin: Option<describe::PopupPin>,
     placement: Placement,
     shaped: Option<(Room, (u32, u32), bool)>,
     told: Option<Bounds>,

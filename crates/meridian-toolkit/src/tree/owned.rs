@@ -5,81 +5,94 @@ use meridian_canvas::NodeId;
 use super::{Node, Shown};
 use crate::view::Key;
 
+enum StackSearch {
+    No,
+    Switch,
+    Switched,
+    Done,
+}
+
+fn switch_owned_stack_here<M>(node: &mut Node<M>, page: Key) -> bool {
+    let Shown::Stack {
+        owned: true, shown, ..
+    } = &mut node.shown
+    else {
+        return false;
+    };
+    if !node.children.iter().any(|child| child.key == Some(page)) {
+        return false;
+    }
+    *shown = page;
+    if let Some(active) = node
+        .children
+        .iter_mut()
+        .find(|child| child.key == Some(page))
+    {
+        active.arrived();
+    }
+    node.measured.clear();
+    node.laid_in = None;
+    node.sent.subtree_clean = false;
+    node.sum();
+    true
+}
+
+fn walk_switch_stack<M>(node: &mut Node<M>, target: NodeId, page: Key) -> StackSearch {
+    if crate::input::id_of(node) == Some(target) {
+        return if switch_owned_stack_here(node, page) {
+            StackSearch::Switched
+        } else {
+            StackSearch::Switch
+        };
+    }
+    if let Some(popover) = &mut node.popover
+        && popover.root.switch_stack(target, page)
+    {
+        return StackSearch::Done;
+    }
+    for at in 0..node.children.len() {
+        if !node.shown.shows(&node.children[at]) {
+            continue;
+        }
+        match walk_switch_stack(&mut node.children[at], target, page) {
+            StackSearch::No => {}
+            StackSearch::Switch => {
+                return if switch_owned_stack_here(node, page) {
+                    StackSearch::Switched
+                } else {
+                    StackSearch::Switch
+                };
+            }
+            StackSearch::Switched => {
+                if let Shown::Scroll(scrolled) = &mut node.shown {
+                    scrolled.offset = 0.0;
+                    scrolled.overscroll = 0.0;
+                    scrolled.cancel_glide();
+                }
+                node.measured.clear();
+                node.laid_in = None;
+                node.sent.subtree_clean = false;
+                node.sum();
+                return StackSearch::Done;
+            }
+            StackSearch::Done => {
+                node.measured.clear();
+                node.laid_in = None;
+                node.sent.subtree_clean = false;
+                node.sum();
+                return StackSearch::Done;
+            }
+        }
+    }
+    StackSearch::No
+}
+
 impl<M> Node<M> {
     pub(crate) fn switch_stack(&mut self, target: NodeId, page: Key) -> bool {
-        enum Found {
-            No,
-            Switch,
-            Done,
-        }
-        fn walk<M>(node: &mut Node<M>, target: NodeId, page: Key) -> Found {
-            if crate::input::id_of(node) == Some(target) {
-                if let Shown::Stack {
-                    owned: true, shown, ..
-                } = &mut node.shown
-                    && node.children.iter().any(|child| child.key == Some(page))
-                {
-                    *shown = page;
-                    if let Some(child) = node
-                        .children
-                        .iter_mut()
-                        .find(|child| child.key == Some(page))
-                    {
-                        child.arrived();
-                    }
-                    node.measured.clear();
-                    node.laid_in = None;
-                    node.sent.subtree_clean = false;
-                    node.sum();
-                    return Found::Done;
-                }
-                return Found::Switch;
-            }
-            if let Some(popover) = &mut node.popover
-                && popover.root.switch_stack(target, page)
-            {
-                return Found::Done;
-            }
-            for at in 0..node.children.len() {
-                if !node.shown.shows(&node.children[at]) {
-                    continue;
-                }
-                match walk(&mut node.children[at], target, page) {
-                    Found::No => {}
-                    Found::Switch => {
-                        if let Shown::Stack {
-                            owned: true, shown, ..
-                        } = &mut node.shown
-                            && node.children.iter().any(|child| child.key == Some(page))
-                        {
-                            *shown = page;
-                            if let Some(active) = node
-                                .children
-                                .iter_mut()
-                                .find(|child| child.key == Some(page))
-                            {
-                                active.arrived();
-                            }
-                            node.measured.clear();
-                            node.laid_in = None;
-                            node.sent.subtree_clean = false;
-                            node.sum();
-                            return Found::Done;
-                        }
-                        return Found::Switch;
-                    }
-                    Found::Done => {
-                        node.measured.clear();
-                        node.laid_in = None;
-                        node.sent.subtree_clean = false;
-                        node.sum();
-                        return Found::Done;
-                    }
-                }
-            }
-            Found::No
-        }
-        matches!(walk(self, target, page), Found::Done)
+        matches!(
+            walk_switch_stack(self, target, page),
+            StackSearch::Switched | StackSearch::Done
+        )
     }
 
     pub(crate) fn reset_owned_stacks(&mut self) {
@@ -92,6 +105,19 @@ impl<M> Node<M> {
             *shown = first;
             self.measured.clear();
             self.laid_in = None;
+            self.sent.subtree_clean = false;
+        }
+        let wraps_owned_stack = self
+            .children
+            .iter()
+            .any(|child| matches!(child.shown, Shown::Stack { owned: true, .. }));
+        if wraps_owned_stack
+            && let Shown::Scroll(scrolled) = &mut self.shown
+            && (scrolled.offset != 0.0 || scrolled.overscroll != 0.0)
+        {
+            scrolled.offset = 0.0;
+            scrolled.overscroll = 0.0;
+            scrolled.cancel_glide();
             self.sent.subtree_clean = false;
         }
         for child in &mut self.children {

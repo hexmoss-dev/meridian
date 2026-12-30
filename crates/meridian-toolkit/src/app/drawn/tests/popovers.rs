@@ -1123,9 +1123,12 @@ fn write_popup_configure(
     let _ = server.write_all(&msg);
 }
 
+type RepositionLog = std::sync::Arc<std::sync::Mutex<Vec<u32>>>;
+
 fn spawn_reposition_popup_stub() -> (
     std::os::unix::net::UnixStream,
-    std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+    RepositionLog,
+    RepositionLog,
     std::thread::JoinHandle<()>,
 ) {
     use std::io::{Read, Write};
@@ -1134,10 +1137,13 @@ fn spawn_reposition_popup_stub() -> (
 
     let (client, mut server) = UnixStream::pair().expect("socket pair");
     let tokens = Arc::new(Mutex::new(Vec::new()));
+    let adjustments = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&tokens);
+    let seen_adj = Arc::clone(&adjustments);
     let thread = std::thread::spawn(move || {
         let (mut reg_id, mut wm_base_id, mut serial) = (None, None, 1_u32);
-        let (mut xdg_surfaces, mut popups): (Vec<u32>, Vec<(u32, u32)>) = (Vec::new(), Vec::new());
+        let (mut xdg_surfaces, mut positioners, mut popups): (Vec<u32>, Vec<u32>, Vec<(u32, u32)>) =
+            (Vec::new(), Vec::new(), Vec::new());
         let (mut header, mut payload) = ([0_u8; 8], Vec::new());
         while server.read_exact(&mut header).is_ok() {
             let object = u32::from_ne_bytes(header[..4].try_into().expect("obj"));
@@ -1179,8 +1185,13 @@ fn spawn_reposition_popup_stub() -> (
                 if name == 2 {
                     wm_base_id = Some(new_id);
                 }
+            } else if Some(object) == wm_base_id && opcode == 1 && payload.len() >= 4 {
+                positioners.push(u32::from_ne_bytes(payload[..4].try_into().expect("pos")));
             } else if Some(object) == wm_base_id && opcode == 2 && payload.len() >= 4 {
                 xdg_surfaces.push(u32::from_ne_bytes(payload[..4].try_into().expect("xdg")));
+            } else if positioners.contains(&object) && opcode == 5 && payload.len() >= 4 {
+                let mask = u32::from_ne_bytes(payload[..4].try_into().expect("adj"));
+                seen_adj.lock().expect("adj").push(mask);
             } else if xdg_surfaces.contains(&object) && opcode == 2 && payload.len() >= 4 {
                 let popup_id = u32::from_ne_bytes(payload[..4].try_into().expect("popup"));
                 popups.push((popup_id, object));
@@ -1202,7 +1213,7 @@ fn spawn_reposition_popup_stub() -> (
             }
         }
     });
-    (client, tokens, thread)
+    (client, tokens, adjustments, thread)
 }
 
 #[test]
@@ -1212,9 +1223,10 @@ fn size_changing_reposition_waits_for_repositioned_configure_before_drawing() {
         display::Display,
         surface::{Parent, Placement, Showing, WindowOptions, WindowSurface},
     };
+    use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
 
     let _loop = meridian_loop::Loop::new().expect("loop");
-    let (client, tokens, server) = spawn_reposition_popup_stub();
+    let (client, tokens, adjustments, server) = spawn_reposition_popup_stub();
     let display = Display::from_socket(client).expect("display");
     let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
     let mut pop = dismissible_popover(1_u8, false);
@@ -1239,7 +1251,7 @@ fn size_changing_reposition_waits_for_repositioned_configure_before_drawing() {
         size: (268, 64),
         ..initial
     };
-    popup.surface.reposition(collapsed, true);
+    popup.surface.reposition(collapsed, true, false);
     assert!(popup.surface.awaiting_reposition());
     display.roundtrip();
     assert!(!popup.surface.awaiting_reposition());
@@ -1251,10 +1263,29 @@ fn size_changing_reposition_waits_for_repositioned_configure_before_drawing() {
         anchor: (12, 10, 40, 20),
         ..collapsed
     };
-    popup.surface.reposition(shifted, false);
+    popup.surface.reposition(shifted, false, true);
     assert!(!popup.surface.awaiting_reposition());
     display.roundtrip();
     assert_eq!(*tokens.lock().expect("tokens"), vec![1, 2]);
+
+    let flip_bits = (ConstraintAdjustment::FlipX | ConstraintAdjustment::FlipY).bits();
+    let slide_resize_bits = (ConstraintAdjustment::SlideX
+        | ConstraintAdjustment::SlideY
+        | ConstraintAdjustment::ResizeX
+        | ConstraintAdjustment::ResizeY)
+        .bits();
+    let masks = adjustments.lock().expect("adj").clone();
+    assert_eq!(masks.len(), 3);
+    assert_ne!(masks[0] & flip_bits, 0, "initial open allows flipping");
+    assert_eq!(
+        masks[1], slide_resize_bits,
+        "pinned resize reposition must withhold FlipX/FlipY while keeping slide and resize"
+    );
+    assert_ne!(
+        masks[2] & flip_bits,
+        0,
+        "anchor-change reposition keeps flipping enabled"
+    );
 
     drop(popup);
     drop(window);

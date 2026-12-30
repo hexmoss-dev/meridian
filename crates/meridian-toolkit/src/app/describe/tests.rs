@@ -477,3 +477,185 @@ fn anchored_popover_skips_parent_clamp_for_non_window_surfaces() {
     );
     assert_eq!(layer.offset, (0, 0));
 }
+
+fn positioned_rect(place: Placement) -> (i32, i32, i32, i32) {
+    use crate::view::Align;
+
+    let (ax, ay, aw, ah) = place.anchor;
+    let (aw, ah) = (aw.max(1), ah.max(1));
+    let (width, height) = (place.size.0.cast_signed(), place.size.1.cast_signed());
+    let (ox, oy) = place.offset;
+    let (left, top) = match (place.side, place.align) {
+        (Side::Bottom, Align::Start) => (ax + ox, ay + ah + oy),
+        (Side::Bottom, Align::End) => (ax + aw + ox - width, ay + ah + oy),
+        (Side::Top, Align::Start) => (ax + ox, ay + oy - height),
+        (Side::Top, Align::End) => (ax + aw + ox - width, ay + oy - height),
+        (Side::Right, Align::Start) => (ax + aw + ox, ay + oy),
+        (Side::Right, Align::End) => (ax + aw + ox, ay + ah + oy - height),
+        (Side::Left, Align::Start) => (ax + ox - width, ay + oy),
+        (Side::Left, Align::End) => (ax + ox - width, ay + ah + oy - height),
+        _ => unreachable!("pinned_placement always resolves to Start or End"),
+    };
+    (left, top, width, height)
+}
+
+#[test]
+fn pinned_placement_keeps_pointer_menu_edges_anchored_without_flipping() {
+    use crate::view::Align;
+
+    // Context menu opened right of and above the cursor at (550, 360) in a 700x500 window.
+    let initial = Placement {
+        anchor: (538, 352, 25, 17),
+        size: (110, 138),
+        side: Side::Top,
+        align: Align::Start,
+        offset: (0, 0),
+        pointer: true,
+    };
+    let placed_root = (563, 214, 110, 138);
+    let pin = capture_pin(initial, placed_root, (700, 500));
+
+    let wide = pinned_placement(pin, (320, 243), (700, 500), true);
+    assert!(!wide.pointer);
+    assert_eq!(wide.anchor, initial.anchor);
+    assert_eq!(positioned_rect(wide), (563, 109, 320, 243));
+
+    let back = pinned_placement(pin, (110, 138), (700, 500), true);
+    assert_eq!(positioned_rect(back), placed_root);
+
+    // Context menu flipped left of cursor and below it keeps its right and top edges pinned.
+    let left_below = Placement {
+        anchor: (538, 100, 25, 17),
+        size: (110, 138),
+        side: Side::Bottom,
+        align: Align::End,
+        offset: (0, 0),
+        pointer: true,
+    };
+    let placed_left = (428, 117, 110, 138);
+    let left_pin = capture_pin(left_below, placed_left, (700, 500));
+    let wide_left = pinned_placement(left_pin, (320, 243), (700, 500), true);
+    assert_eq!(positioned_rect(wide_left), (218, 117, 320, 243));
+}
+
+#[test]
+fn pinned_placement_anchors_centered_and_side_popovers_by_screen_side_and_clamps_window() {
+    use crate::view::Align;
+
+    // Centered bar button in left half pins its left edge across wider/narrower pages.
+    let bar_mid = Placement {
+        anchor: (244, 4, 48, 28),
+        size: (110, 138),
+        side: Side::Bottom,
+        align: Align::Center,
+        offset: (0, 6),
+        pointer: false,
+    };
+    let bar_pin = capture_pin(bar_mid, (213, 38, 110, 138), (1000, 36));
+    assert_eq!(
+        positioned_rect(pinned_placement(bar_pin, (320, 243), (1000, 36), false)),
+        (213, 38, 320, 243)
+    );
+    assert_eq!(
+        positioned_rect(pinned_placement(bar_pin, (110, 138), (1000, 36), false)),
+        (213, 38, 110, 138)
+    );
+
+    // Centered button in right half of a window pins its right edge and clamps inside [0, w].
+    let win_right = Placement {
+        anchor: (587, 12, 101, 34),
+        size: (110, 138),
+        side: Side::Bottom,
+        align: Align::Center,
+        offset: (0, 0),
+        pointer: false,
+    };
+    let right_pin = capture_pin(win_right, (582, 46, 110, 138), (700, 500));
+    assert_eq!(
+        positioned_rect(pinned_placement(right_pin, (320, 243), (700, 500), true)),
+        (372, 46, 320, 243)
+    );
+    // Clamping a narrower window shifts minimally inside [0, 340] without mutating the pin.
+    let narrow_pin = capture_pin(
+        Placement {
+            anchor: (200, 12, 80, 34),
+            ..win_right
+        },
+        (185, 46, 110, 138),
+        (340, 500),
+    );
+    assert_eq!(
+        positioned_rect(pinned_placement(narrow_pin, (320, 243), (340, 500), true)),
+        (0, 46, 320, 243)
+    );
+    assert_eq!(
+        positioned_rect(pinned_placement(narrow_pin, (110, 138), (340, 500), true)),
+        (185, 46, 110, 138)
+    );
+
+    // Right-dock menu (Side::Left, slid up against bottom edge) pins right and bottom edges.
+    let right_dock = Placement {
+        anchor: (950, 540, 44, 48),
+        size: (120, 160),
+        side: Side::Left,
+        align: Align::Start,
+        offset: (0, 0),
+        pointer: false,
+    };
+    let dock_pin = capture_pin(right_dock, (830, 500, 120, 160), (1000, 700));
+    assert_eq!(
+        positioned_rect(pinned_placement(dock_pin, (280, 220), (1000, 700), false)),
+        (670, 440, 280, 220)
+    );
+}
+
+#[test]
+fn capture_pin_preserves_initial_side_when_popup_slides_over_anchor() {
+    use crate::view::Align;
+
+    // Tall bottom-dock menu (Side::Top) slid down over its anchor stays Side::Top
+    // so a shorter submenu keeps its bottom edge near the dock instead of jumping to screen top.
+    let bottom_dock = Placement {
+        anchor: (400, 620, 48, 48),
+        size: (160, 640),
+        side: Side::Top,
+        align: Align::Center,
+        offset: (0, 0),
+        pointer: false,
+    };
+    let top_pin = capture_pin(bottom_dock, (344, 12, 160, 640), (1000, 700));
+    assert_eq!(
+        positioned_rect(pinned_placement(top_pin, (160, 140), (1000, 700), false)),
+        (344, 512, 160, 140)
+    );
+
+    // Tall upward pointer menu (Side::Top) slid over cursor anchor stays Side::Top.
+    let upward_ptr = Placement {
+        anchor: (400, 350, 25, 17),
+        size: (160, 420),
+        side: Side::Top,
+        align: Align::Start,
+        offset: (0, 0),
+        pointer: true,
+    };
+    let ptr_pin = capture_pin(upward_ptr, (425, 12, 160, 420), (1000, 700));
+    assert_eq!(
+        positioned_rect(pinned_placement(ptr_pin, (160, 140), (1000, 700), false)),
+        (425, 292, 160, 140)
+    );
+
+    // Wide right-dock menu (Side::Left) slid right over its anchor stays Side::Left.
+    let wide_left = Placement {
+        anchor: (280, 200, 44, 48),
+        size: (320, 160),
+        side: Side::Left,
+        align: Align::Start,
+        offset: (0, 0),
+        pointer: false,
+    };
+    let left_pin = capture_pin(wide_left, (12, 200, 320, 160), (400, 700));
+    assert_eq!(
+        positioned_rect(pinned_placement(left_pin, (140, 160), (400, 700), false)),
+        (192, 200, 140, 160)
+    );
+}
