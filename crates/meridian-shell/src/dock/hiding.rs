@@ -88,9 +88,10 @@ impl Row {
                     y: display.y + plate.y,
                     ..plate
                 };
+                let popup = self.shell.wayland.popup();
                 popup_covers_dock(
-                    self.shell.open_card.owned_by_center_on(&display.name),
-                    self.shell.wayland.popup(),
+                    self.shell.open_card.defers_popup_on(&display.name, popup),
+                    popup,
                     resting,
                 )
             });

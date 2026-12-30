@@ -9,6 +9,11 @@ use crate::wayland::Rect;
 pub struct OpenCard {
     place: RefCell<Option<(String, Rect)>>,
     center_output: RefCell<Option<String>>,
+    /// The last popup rect reported while Control Center or Notification Center
+    /// owned the top-bar popup. Retained across `close_bar_card` until the
+    /// compositor unmaps or replaces that popup so the dock does not dodge the
+    /// closing card's transparent dismiss frame during the Wayland roundtrip.
+    retiring_popup: RefCell<Option<(String, Rect)>>,
     bar_menu_open: Cell<bool>,
     followers: RefCell<Vec<Box<dyn Fn()>>>,
 }
@@ -35,8 +40,33 @@ impl OpenCard {
         if *self.center_output.borrow() == output {
             return;
         }
+        if output.is_some() {
+            self.retiring_popup.replace(None);
+        }
         self.center_output.replace(output);
         self.notify();
+    }
+
+    /// Closes an open top-bar menu or center card in one notification, keeping
+    /// the center's active popup rect deferred until the compositor clears or
+    /// replaces it.
+    pub fn close_bar_card(&self, active_popup: Option<Rect>) {
+        let mut changed = false;
+        let closed_center = self.center_output.borrow_mut().take();
+        if let Some(output) = closed_center {
+            changed = true;
+            self.retiring_popup
+                .replace(active_popup.map(|rect| (output, rect)));
+        }
+        if self.place.borrow_mut().take().is_some() {
+            changed = true;
+        }
+        if self.bar_menu_open.replace(false) {
+            changed = true;
+        }
+        if changed {
+            self.notify();
+        }
     }
 
     /// Marks whether any top-bar popover or menu is open so top-edge hover
@@ -55,6 +85,25 @@ impl OpenCard {
     /// Whether Control Center currently owns the panel popup on `output`.
     pub fn owned_by_center_on(&self, output: &str) -> bool {
         self.center_output.borrow().as_deref() == Some(output)
+    }
+
+    /// Whether `popup` on `output` belongs to an open or still-unmapping
+    /// Control Center / Notification Center frame and should defer to card
+    /// bounds instead of triggering popup dodge.
+    pub fn defers_popup_on(&self, output: &str, popup: Option<Rect>) -> bool {
+        if self.owned_by_center_on(output) {
+            return true;
+        }
+        let mut retiring = self.retiring_popup.borrow_mut();
+        if let Some((retiring_output, retiring_rect)) = retiring.as_ref()
+            && retiring_output == output
+        {
+            if popup == Some(*retiring_rect) {
+                return true;
+            }
+            *retiring = None;
+        }
+        false
     }
 
     /// Whether the card, open on the display `output`, is over `rect` there.
