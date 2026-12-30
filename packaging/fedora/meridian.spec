@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.11.1
+Version:        0.11.2
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -708,6 +708,12 @@ done
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.11.2-1
+- Replace the standalone battery panel popup with a charge bar and remaining-time view, suppress track-change media OSDs whenever the player window is visible on an active workspace, keep manually opened Connectivity Shelves open on touchscreens, pin auto-shown shelves on touch or scroll, and dismiss the shelf with an upward swipe on its header strip
+- Keep receding Depth Peel workspace windows intact inside workspace bounds across switches and monitors with continuous canceled-swipe transitions, clamp floating interactive window resizes below outer top panels across stacked-display seams, raise modal parent chains together with focused dialogs from Overview, and restore full canvas resolution during Overview exit and gesture scrubbing
+- Persist declined GlobalShortcuts portal permissions with a Reset action under Settings > Keyboard Shortcuts > Apps so denied applications stop prompting on every launch
+- Remove the accent underline from active tab-bar tabs, center tab close buttons inside trailing pill caps across all density tiers, fade scrolled toolbar header bands smoothly across tab switches, and keep video player controls visible when tapping transport controls, touch-slop margins, or overlaid toolbar buttons
+
 * Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.11.1-1
 - Open the Connectivity Shelf on a top-edge touch swipe, keep its width fixed and suppress it during Overview, move device pairing into Settings with device-kind icons across Settings and Control Center, auto-connect paired LAN peers over non-bridge interfaces, stop the config watcher from busy-spinning, enforce single-attempt pairing codes without burning attempts on malformed handshakes, and cap pending inbound handshakes per IP address
 - Keep light ink over mid-tone transparent backdrops and re-seed floating glass polarity on Light and Dark scheme switches, avoid null-buffer glass commits on session lock surfaces, recover stale TTY SELinux labels and close PAM sessions cleanly on SIGTERM in meridian-dm, and reuse scoped glass styles and cached signals
