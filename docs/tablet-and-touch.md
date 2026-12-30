@@ -19,7 +19,7 @@ and a second swipe acts.
 | Gesture | What it does |
 | --- | --- |
 | One finger in from a hidden dock's edge | Brings out the hidden dock for a few moments |
-| One finger down from the top edge | Opens the Control Center (over a fullscreen window, brings the panel in first; a second swipe opens the Control Center) |
+| One finger down from the top edge | Opens the Connectivity Shelf (over a fullscreen window, brings the panel in first; a second swipe opens the Connectivity Shelf) |
 | Three or more fingers up or down | Opens or closes the overview, as on a touchpad |
 | Three or more fingers sideways | Moves between workspaces |
 | Three fingers spread apart, or pinched together | Makes the window in use fullscreen, or puts it back |

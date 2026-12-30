@@ -414,7 +414,7 @@ impl State {
                 felt: false,
             }
         } else {
-            self.shell_actions.activate("control-center");
+            self.shell_actions.activate("connectivity-shelf");
             self.feel(Feel::Edge);
             TouchGesture::Spent
         }

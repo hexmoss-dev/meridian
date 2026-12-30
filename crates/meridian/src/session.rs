@@ -235,6 +235,13 @@ impl ShellActions {
         self.activate_with(action, None);
     }
 
+    #[cfg(test)]
+    pub(crate) fn intercept(&mut self) -> mpsc::Receiver<(&'static str, Option<OwnedVariant>)> {
+        let (sender, receiver) = mpsc::channel();
+        self.sender = Some(sender);
+        receiver
+    }
+
     /// Tells the shell an action, with its parameter when it takes one.
     pub fn activate_with(&mut self, action: &'static str, mut parameter: Option<OwnedVariant>) {
         if let Some(sender) = &self.sender {

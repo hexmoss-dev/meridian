@@ -173,3 +173,57 @@ fn mid_close_overview_reopen_preserves_progress_and_empty_home_keeps_close_anima
         "empty-workspace go_home dropped closing overview animation"
     );
 }
+
+#[test]
+fn top_edge_touch_swipe_opens_connectivity_shelf_and_preserves_fullscreen_two_step_reveal() {
+    use calloop::EventLoop;
+
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+        seat::events::InputTime,
+    };
+
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some(Size::from((800, 600))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+    let actions = state.shell_actions.intercept();
+    let now = InputTime::now();
+
+    // Visible panel: single downward swipe from the top edge opens Connectivity Shelf.
+    state.touch_down(1, (400.0, 4.0).into(), now);
+    state.touch_frame();
+    state.touch_moved(1, (400.0, 40.0).into(), now);
+    state.touch_frame();
+    state.touch_up(1, now);
+    state.touch_frame();
+    assert_eq!(
+        actions.try_recv().ok().map(|(name, _)| name),
+        Some("connectivity-shelf"),
+        "top-edge swipe with visible bar must activate connectivity-shelf"
+    );
+
+    // Over a lowered fullscreen bar reveal: an immediate second top-edge swipe
+    // opens Connectivity Shelf instead of Control Center.
+    let output = state.shell.outputs[0].clone();
+    state.lower_bar(&output, 1.0);
+    state.let_go_of_bar(false);
+    assert!(state.shell.bar_lowered(&output, Instant::now()).is_some());
+
+    state.touch_down(2, (400.0, 4.0).into(), now);
+    state.touch_frame();
+    state.touch_moved(2, (400.0, 40.0).into(), now);
+    state.touch_frame();
+    state.touch_up(2, now);
+    state.touch_frame();
+    assert_eq!(
+        actions.try_recv().ok().map(|(name, _)| name),
+        Some("connectivity-shelf"),
+        "second top-edge swipe while fullscreen bar is revealed must activate connectivity-shelf"
+    );
+}

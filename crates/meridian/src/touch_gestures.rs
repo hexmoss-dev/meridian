@@ -1,7 +1,7 @@
 //! Touchscreen gestures. A finger landing on the edge a hidden dock is along
 //! is held back from what is under it until it is known whether it swipes
 //! away from it: away, it brings the dock out a few moments, the dock coming
-//! with it. One down from the top edge opens the Control Center, or over a
+//! with it. One down from the top edge opens the Connectivity Shelf, or over a
 //! fullscreen window, which hides the bar, brings the bar in first, coming
 //! down with it. Three fingers or more are the touchpad's three-finger swipe
 //! and pinch: the overview up and down, the workspaces across, the window in
