@@ -62,7 +62,8 @@ and passes the agent protocol through to it, loading keys with `ssh-add`.
 
 ## Settings
 
-Settings > Privacy & Security lists:
+Settings > Privacy & Security > Keyrings & Passwords and Settings > Privacy &
+Security > SSH Keys list:
 
 - the keyrings, each with lock, unlock and Change Password;
 - the items saved in the login keyring, with their label, app and date, each

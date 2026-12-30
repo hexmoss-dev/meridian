@@ -16,7 +16,9 @@ kept. Dialogs, picture-in-picture windows and X11 windows keep nothing, and a
 kept size never goes past what the window allows.
 
 A [window rule](#window-rules) can give an app a size and a place of its own,
-which win over all of this.
+which win over all of this. While a launched app is starting up, the pointer
+switches to the progress cursor after a 120 ms grace period until a window maps
+or 8 seconds pass.
 
 ## Moving and resizing
 
@@ -48,7 +50,7 @@ A right-click on the titlebar also opens the window menu.
   Super+F again, put it back.
 - Minimize with the titlebar's button or Super+H. Windows shrink into the dock
   with the Scale effect by default, or pour into it when Magic Lamp is chosen
-  in Settings > Appearance.
+  in Settings > Appearance > Animations.
 
 Tiled windows keep room between them and around them, 8 pixels each by default,
 set on the Multitasking page. A maximized window keeps that room too, with its
@@ -76,9 +78,9 @@ one goes to the nearest corner.
 ## The scratchpad
 
 The scratchpad is a hidden workspace shown over the current one, on the display
-with the pointer, with glass behind it. Super+` calls it up and sends it away;
-Super+Shift+` sends the focused window into it, or back out. It holds any
-number of windows, floating.
+with the pointer, with glass behind it. Super+` calls it up and sends it away,
+animating with the active Motion Style preset; Super+Shift+` sends the focused
+window into it, or back out. It holds any number of windows, floating.
 
 While it is up the rest of the desktop is out of reach: the panel and the dock
 stay under its glass, and Search, workspaces and the overview do
@@ -103,18 +105,21 @@ asks.
 
 ## Shadows, corners and titlebars
 
-Meridian draws every window's shadow and rounds every window's corners at one
-radius. Apps are told their windows are tiled on all sides, so those that
-honor it (GTK, libadwaita, web browsers and other apps) draw
-square, with no shadow of their own. What an app still draws outside its window
-is cut away. Maximized, fullscreen and tiled windows without room around them
-are square.
+Meridian draws every window's shadow, a 1 px border and dedicated 1 logical px
+outer rim on framed rounded windows (on by default and configured or turned off
+in Settings > Appearance > Window Borders), and rounds every window's corners at
+one radius. Apps are told their windows are tiled on all sides, so those that
+honor it (GTK, libadwaita, web browsers and other apps) draw square, with no
+shadow of their own. What an app still draws outside its window is cut away.
+Maximized, fullscreen and tiled windows without room around them are square and
+carry no window border.
 
 Apps that ask for a server-side titlebar get Meridian's own header bar, drawn
 as the toolbar of Meridian's own apps: in the window color of the style, with
 the same small round buttons, dimmer while the window is not in use, and the
 title at its start. Its buttons show Minimize, Maximize, and Close at the right
-by default; their set and side are chosen in Settings > Appearance.
+by default (colored on active windows by default); their set, side, and color
+mode are chosen in Settings > Appearance > Window Controls.
 
 ## Window rules
 

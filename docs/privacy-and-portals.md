@@ -10,7 +10,7 @@ these for the Meridian session:
 | ScreenCast | Sharing a display, a window or an area, with a picker to choose |
 | RemoteDesktop | Letting an app control the keyboard and pointer, alongside screen sharing |
 | InputCapture | Handing the keyboard and pointer to an app once the pointer crosses the edge of the layout, as apps sharing them with another computer do |
-| GlobalShortcuts | Shortcuts an app gets whatever window is in front, after you choose the keys |
+| GlobalShortcuts | Shortcuts an app gets whatever window is in front, after you choose the keys, with two-pass rebind coordination and `ConfigureShortcuts` activation token forwarding |
 | Inhibit | Holding off screen blanking, locking and sleep while an app plays media or runs a task |
 | Clipboard | The clipboard, for remote desktop sessions |
 | Secret | A secret of the app's own, kept in the [keyring](keyring.md) |
@@ -33,7 +33,7 @@ app's second desktop entry, is kept.
 When an app asks to share the screen, a picker lists the displays and windows.
 "Remember this selection" is off each time: turned on, the app may share the
 same again later without asking. Remembered choices are listed in Settings >
-Privacy & Security, each with Forget; an app's own screen selector
+Privacy & Security > Remembered Permissions, each with Forget; an app's own screen selector
 changes what it shares.
 
 While the screen is shared, the panel shows a display among the privacy

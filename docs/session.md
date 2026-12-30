@@ -40,6 +40,7 @@ crash in one never takes the others down, and systemd brings it back.
 | `meridian-keyring` | The secret store and ssh agent; started by its sockets |
 | `meridian-daemon` | Sound, the desktop's sounds and display brightness, over D-Bus; started when first asked |
 | `meridian-portal` | `xdg-desktop-portal-meridian`, the portal backend; started when first asked |
+| `meridian-connect` | Encrypted device pairing, file/folder/link sharing, and clipboard sync; disabled by default, started when enabled in Settings > Connectivity |
 | `meridian-stream` | Remote desktop streaming server; started when enabled in Settings > Connectivity > Streaming |
 
 `meridian-dmem` is a system service outside the user session: it is

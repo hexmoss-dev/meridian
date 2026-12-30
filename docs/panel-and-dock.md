@@ -42,14 +42,17 @@ dark windows.
 
 ### Laying it out
 
-The Panel page shows the panel's three lanes, left, center and right, each a
-list with drag handles. Add Applet opens the list of what can be placed; each
-placed applet's menu opens its settings, where it has any, and moves it. Each
-display can have a layout of its own: pick the display at the top of the page.
-A display with no layout of its own takes the one shared by all.
+Settings > Panel > Applets shows the panel's three lanes, left, center and
+right, each a list with drag handles. Add Applet opens the list of what can be
+placed; each placed applet's menu opens its settings, where it has any, and
+moves it. Each display can have a layout of its own: pick the display at the top
+of the subpage. A display with no layout of its own takes the one shared by all.
+Clock format options (date, weekday, seconds, and a shortcut to Date & Time)
+live under Settings > Panel > Clock.
 
-Reset to Defaults, in the Applets group, puts the default applets back in their
-default order, for the display shown, after asking. Applets' own settings stay.
+Reset to Defaults, on Settings > Panel > Applets, puts the default applets back
+in their default order, for the display shown, after asking. Applets' own
+settings stay.
 
 ### Applets for the panel
 
@@ -58,15 +61,15 @@ default order, for the display shown, after asking. Applets' own settings stay.
 | Search | The magnifier that opens Search | |
 | Workspace Dots | A dot for each workspace (default) | |
 | Workspaces | The shown workspace's apps, with dots for the others | |
-| Global Menu | The focused app's name and top-level menus, with overflow and fallback window actions (default) | |
+| Global Menu | The focused app's name and top-level menus, with overflow and fallback window actions; hides while Overview is active (default) | |
 | Focused Window | The focused window's icon and name | Icon on or off; the title, the app's name or nothing |
 | Notification Center | The time and Do Not Disturb indicator; opens notifications (one per display) | |
 | Privacy Indicators | What records, films or shares the screen | |
-| Tray | Apps' status icons | |
+| Tray | Apps' status icons; monochrome raster and pixmap icons tint to match panel ink while colored status badges stay untinted | |
 | Keyboard Layout | The layout in use, to switch | |
 | Network | Wi-Fi, wired, mobile, and Airplane Mode status (plus VPN and Tailscale status icons on the bar); opens Wi-Fi, wired, and mobile controls while VPN and Tailscale controls stay in Control Center; shown when network hardware is present | |
 | Bluetooth | Bluetooth power and paired devices; shown while an adapter is present | |
-| Volume | Output volume, scroll-wheel adjustment, middle-click mute, devices, and apps; shown when audio output hardware is present | |
+| Volume | Output volume, scroll-wheel adjustment, middle-click mute, output devices, microphone volume, mute, and Sound Input selector (when input hardware exists), and per-app streams with localized app names; shown when audio output hardware is present | |
 | Battery | Charge level, optional percentage, and compact power-mode card; shown on devices with a battery | |
 | Control Center | Quick settings grid, sliders, and session actions; one per display | |
 | System Monitor | Processor, memory, graphics, video memory, temperature and network | As numbers or graphs, with or without labels, which readings show |
@@ -86,19 +89,21 @@ you add, are listed too once enabled; see [writing applets](applets.md).
 
 ### Where it goes
 
-The dock goes along the bottom, the left or the right edge. Settings > Dock
-sets it apart for a display wider than tall and for one taller than wide, so a
-tablet can keep it along a side held upright and at the bottom once turned. Along a side its icons run down the display, their names and menus
-open beside it, and it fits between the panel and the bottom.
+The dock goes along the bottom, the left or the right edge. Settings > Dock >
+Layout sets it apart for a display wider than tall and for one taller than wide,
+so a tablet can keep it along a side held upright and at the bottom once turned.
+Along a side its icons run down the display, their names and menus open beside
+it, and it fits between the panel and the bottom.
 
 ### Styles
 
 The dock takes the panel's styles but App Color, set on its own, with its own
 color for Solid. Floating Islands is the dock's default. Full Bar and Solid run
 along the whole edge; the floating styles and Attached can too, with Along the
-Whole Edge, and otherwise are as long as what is on them, in the middle of the
-edge. Along the whole edge, the floating styles end as far in from the
-display's ends, and from the panel, as tiled windows do. When Glass is enabled, the dock's glass plate (Full Bar, Floating Bar, Floating
+Whole Edge under Settings > Dock > Layout, and otherwise are as long as what is
+on them, in the middle of the edge. Along the whole edge, the floating styles
+end as far in from the display's ends, and from the panel, as tiled windows do.
+When Glass is enabled, the dock's glass plate (Full Bar, Floating Bar, Floating
 Islands, and Attached) uses adaptive high-transmission physical crystal glass
 so wallpapers and passing windows stay luminous underneath while running-app
 indicator dots and separators crossfade smoothly to match what lies behind
@@ -118,20 +123,21 @@ shows, beside their card.
 
 The same page sets the icon size, whether the dock shows only the apps with
 windows on the workspace shown, whether minimized windows keep drawing in their
-pictures, whether Downloads is among the folders, and magnification: off by
-default, icons grow under the pointer when it is on (1.75 times unless set
-otherwise).
+pictures, and magnification: off by default, icons grow under the pointer when
+it is on (1.75 times unless set otherwise). Downloads and custom dock folders
+are managed under Settings > Dock > Folders.
 
 ### Applets for the dock
 
 Out of the box the dock holds Show Apps, Apps, a separator, Minimized Windows,
 another separator, Now Playing, another separator, Transfers, Folders, Drives and Trash.
 
-The Dock page lists its applets in three parts, Start, Center and End, as the
-panel's lanes are, with the same menu to move one to another part. A dock
-along its whole edge puts the start's applets at its start, the end's at its
-end and the center's in the middle, so the apps can sit at one end and Show
-Apps at the other; a shorter dock runs the three together.
+Settings > Dock > Applets lists the dock's applets in three parts, Start, Center
+and End, as the panel's lanes are, with the same menu to move one to another
+part. A dock along its whole edge (Settings > Dock > Layout) puts the start's
+applets at its start, the end's at its end and the center's in the middle, so
+the apps can sit at one end and Show Apps at the other; a shorter dock runs the
+three together.
 
 | Applet | What it shows |
 | --- | --- |
@@ -140,7 +146,7 @@ Apps at the other; a shorter dock runs the three together.
 | Separator | A line between applets; place as many as you like |
 | Space | Room kept empty, its width in pixels or percent of the display |
 | Minimized Windows | A live picture of each minimized window |
-| Transfers | File copies, moves and archives while they run |
+| Transfers | File copies, moves, archives, and active Connectivity (`meridian-connect`) file and folder transfers while they run |
 | Folders | Downloads and folders of your choice, each opening to what is newest in it |
 | Drives | The drives plugged in, ejected from their menu |
 | Trash | What was thrown away, to open or empty; files dropped on it go there |

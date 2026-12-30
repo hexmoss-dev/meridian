@@ -52,9 +52,10 @@ instance runs its own copy of the program, with its own settings.
         show()
         time.sleep(30)
 
-In Settings > Panel, the applet is listed under the local folder's source.
-Enable it, then Add Applet and place it. Applets put in that folder by hand show
-up once Settings or the shell looks again, at the latest after a restart.
+In Settings > Panel > Applets, the applet is listed under the local folder's
+source. Enable it, then Add Applet and place it. Applets put in that folder by
+hand show up once Settings or the shell looks again, at the latest after a
+restart.
 
 ## The manifest
 
@@ -333,7 +334,7 @@ folders are the applet's, deleted once it is placed nowhere.
 
 ## Sources and trust
 
-Applets are found in sources, listed in Settings > Panel:
+Applets are found in sources, listed in Settings > Panel > Applets:
 
 - `~/.local/share/meridian/applets`, always: a folder of applet folders,
   which run as they are;
@@ -346,8 +347,8 @@ Applets are found in sources, listed in Settings > Panel:
 Being found does not run an applet. Enabling one asks once, showing where it
 comes from and, for a repository, the commit. Taking an applet off its last
 place, on the panel of every display and in the dock, takes the approval back,
-so placing it again asks again; Settings > Panel lists the applets approved,
-each with Revoke. Links in a repository are checked
+so placing it again asks again; Settings > Panel > Applets lists the applets
+approved, each with Revoke. Links in a repository are checked
 out as files holding where they point, so an approved commit runs only what it
 holds. An applet from a repository runs
 from a checkout of the commit you approved, in

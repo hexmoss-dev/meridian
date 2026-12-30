@@ -9,7 +9,9 @@ computer, so everything in it is built around latency.
 ## On the host computer
 
 Streaming is off until Allow Connections is turned on under Connect to This Computer, on
-the Streaming page in Settings, which also pairs devices and lists the ones paired.
+Settings > Connectivity > Streaming (also opened by `meridian-settings streaming`).
+Devices are paired on Settings > Connectivity (shared with file and clipboard sharing)
+and listed there as well as under Streaming.
 The computer has to be awake and logged in. Pair a Device shows the code to type on the
 device, with what the device can reach the computer at: its name, its address on the local
 network and, when it is on a tailnet, its Tailscale address.
@@ -32,7 +34,7 @@ virtual gamepads, disable `meridian-uinput.socket`.
 
 ## On the client
 
-Pairing with a computer is under Connect to Another Computer on the Streaming page in Settings:
+Pairing with a computer is managed on Settings > Connectivity (or under Connect to Another Computer on Settings > Connectivity > Streaming):
 Add a Computer takes the computer's name or address and the code it shows. Once a computer is paired,
 the Control Center has a Stream tile: its button connects to the computer streamed from
 last, and its menu lists every computer paired with, to connect to, show or disconnect. A
