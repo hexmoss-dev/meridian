@@ -53,6 +53,34 @@ fn local_ipv4_addresses_filters_loopback_and_link_local() {
         assert_ne!(name, "");
         assert!(!ip.is_loopback());
         assert!(!ip.is_link_local());
+        assert!(!is_virtual_interface(&name));
+    }
+}
+
+#[test]
+fn is_virtual_interface_filters_container_and_vm_bridges() {
+    for virtual_name in [
+        "incusbr0",
+        "lxdbr0",
+        "lxcbr0",
+        "docker0",
+        "br-a1b2c3d4",
+        "virbr0",
+        "veth9f8e7d",
+        "podman0",
+        "cni0",
+        "cni-podman0",
+    ] {
+        assert!(
+            is_virtual_interface(virtual_name),
+            "{virtual_name} should be classified as a virtual interface"
+        );
+    }
+    for physical_name in ["eth0", "enp5s0", "wlan0", "wlp3s0", "br0", "bond0"] {
+        assert!(
+            !is_virtual_interface(physical_name),
+            "{physical_name} should not be classified as a virtual interface"
+        );
     }
 }
 

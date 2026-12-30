@@ -397,8 +397,20 @@ pub fn account_of(uid: u32) -> Option<Account> {
     }
 }
 
-/// Active, non-loopback, non-point-to-point, non-link-local IPv4 addresses on
-/// this host, each paired with its interface name.
+const VIRTUAL_INTERFACE_PREFIXES: &[&str] = &[
+    "incusbr", "lxdbr", "lxcbr", "docker", "br-", "virbr", "veth", "podman", "cni",
+];
+
+/// Reports whether `name` matches a container or VM virtual bridge interface
+/// whose IPv4 address is not reachable from external LAN peers.
+pub fn is_virtual_interface(name: &str) -> bool {
+    VIRTUAL_INTERFACE_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Active, non-loopback, non-point-to-point, non-link-local, non-virtual IPv4
+/// addresses on this host, each paired with its interface name.
 ///
 /// # Errors
 /// When `getifaddrs` fails.
@@ -454,6 +466,9 @@ pub fn local_ipv4_addresses() -> io::Result<Vec<(String, Ipv4Addr)>> {
         let name = unsafe { CStr::from_ptr(entry.ifa_name) }
             .to_string_lossy()
             .into_owned();
+        if is_virtual_interface(&name) {
+            continue;
+        }
         addresses.push((name, ip));
     }
     Ok(addresses)
