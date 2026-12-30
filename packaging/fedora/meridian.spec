@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.10.1
+Version:        0.11.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -708,6 +708,13 @@ done
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.11.0-1
+- Add desktop-wide motion presets (Depth Peel, Magnetic Fan, and Stack Lift) across Overview, windows, workspaces, launcher, overlays, dock, banners, and the Connectivity Shelf, with rotated quad and glass rendering, resting cache retention, occlusion culling, folded overview dim, and stretched glass reuse
+- Add meridian-connect for LAN device pairing, encrypted file and clipboard sharing, a top-center Connectivity Shelf with Control Center toggle and dock transfer bridging, and a unified Connectivity page with two-level subpage navigation across Settings
+- Anchor application physical crystal chrome to scheme or custom background luminance, raise light glass ceilings and dark-backdrop floors, deliver panel backdrop polarity promptly without transient wipeouts, and draw double-hairline rims across framed windows, menus, and floating cards with snapped chrome edges
+- Tint monochrome raster and pixmap tray icons to panel ink via meridian-canvas-v1 v19, show a startup progress cursor while applications launch, enable colored window buttons and flat mouse acceleration by default, and show microphone controls and localized application names in audio lists
+- Hide desktop icons and the global menu while Overview is active, restore relocated bottom toolbar controls on resize, flatten dragged document tabs with wheel scrolling on tab bars, coordinate global shortcut rebinds in meridian-portal, and upgrade zbus to 6.11
+
 * Tue Dec 29 2026 sachesi <xsachesi@pm.me> - 0.10.1-1
 - Prepare session terminals in meridian-dm before pam_open_session and restore terminal ownership after pam_close_session so user logins succeed under enforcing SELinux policies
 - Skip switching to a session virtual terminal in meridian-dm when the started session exits before taking over
