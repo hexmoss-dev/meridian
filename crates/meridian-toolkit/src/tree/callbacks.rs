@@ -258,7 +258,8 @@ impl<M> Node<M> {
             }
         }
         Self::tell_past_top(scrolled, handlers, told);
-        let settling = scrolled.glide.is_some_and(|glide| glide.cookie.is_some());
+        let settling =
+            handlers.turned_on_settle && scrolled.glide.is_some_and(|glide| glide.cookie.is_some());
         if let Some(turned) = &handlers.turned
             && let Some(paged) = &mut scrolled.paged
             && !paged.held

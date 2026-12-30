@@ -373,6 +373,7 @@ fn handlers<M: 'static, N: 'static>(
             Box::new((at, told(pulled)))
         }),
         turned: handlers.turned.map(|turned| owned(turned, told)),
+        turned_on_settle: handlers.turned_on_settle,
         sized: handlers.sized.map(|sized| two(sized, told)),
         placed: handlers.placed.map(|placed| owned(placed, told)),
         left_out: handlers.left_out.map(|left_out| owned(left_out, told)),

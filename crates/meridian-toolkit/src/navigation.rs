@@ -92,7 +92,7 @@ pub fn navigation<M: 'static>(
     let turned = Rc::clone(&back);
     let shown = carousel(Axis::Across, stacked)
         .page(top)
-        .on_page_changed(move |at| turned(at + 1));
+        .on_page_settled(move |at| turned(at + 1));
     if top == 0 {
         return shown.into();
     }

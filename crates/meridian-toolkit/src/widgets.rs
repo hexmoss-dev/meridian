@@ -435,6 +435,10 @@ impl<M> Carousel<M> {
     pub fn on_page_changed(self, turned: impl Fn(usize) -> M + 'static) -> Self {
         Self(self.0.on_turned(turned))
     }
+
+    pub(crate) fn on_page_settled(self, turned: impl Fn(usize) -> M + 'static) -> Self {
+        Self(self.0.on_turned_settled(turned))
+    }
 }
 
 impl<M> Overlay<M> {

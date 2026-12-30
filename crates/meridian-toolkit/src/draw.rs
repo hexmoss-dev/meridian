@@ -451,6 +451,9 @@ impl Drawing<'_> {
             node.sent.turn_until = None;
         }
         if clear_attention {
+            if let tree::Shown::Scroll(scrolled) = &mut node.shown {
+                scrolled.cancel_glide();
+            }
             node.sent.attention_cookie = None;
             if let Some((id, _)) = node.sent.attention_node.take() {
                 self.destroy(id);

@@ -474,7 +474,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let shown = usize::from(has_detail);
         crate::carousel(Axis::Across, pages)
             .page(shown)
-            .on_page_changed(move |_| back.clone())
+            .on_page_settled(move |_| back.clone())
             .into()
     }
 
@@ -554,7 +554,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let turned = Rc::clone(back);
         let shown = crate::carousel(Axis::Across, views)
             .page(top)
-            .on_page_changed(move |at| turned(at + 1));
+            .on_page_settled(move |at| turned(at + 1));
         if top == 0 {
             return shown.into();
         }
