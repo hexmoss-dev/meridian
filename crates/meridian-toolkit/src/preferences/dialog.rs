@@ -337,7 +337,7 @@ impl<M: Clone + 'static> From<SettingsDialog<M>> for View<M> {
                     [main_view.enabled(false).hidden_from_access(), sub_view],
                 )
                 .page(1)
-                .on_page_changed(move |_| turned_back.clone())
+                .on_page_settled(move |_| turned_back.clone())
                 .shortcut("Escape", on_back.clone())
                 .shortcut("<Alt>Left", on_back)
                 .into()

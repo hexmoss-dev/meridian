@@ -515,7 +515,16 @@ impl<M> View<M> {
     }
 
     pub(crate) fn on_turned(mut self, turned: impl Fn(usize) -> M + 'static) -> Self {
-        self.handlers_mut().turned = Some(Rc::new(turned));
+        let handlers = self.handlers_mut();
+        handlers.turned = Some(Rc::new(turned));
+        handlers.turned_on_settle = false;
+        self
+    }
+
+    pub(crate) fn on_turned_settled(mut self, turned: impl Fn(usize) -> M + 'static) -> Self {
+        let handlers = self.handlers_mut();
+        handlers.turned = Some(Rc::new(turned));
+        handlers.turned_on_settle = true;
         self
     }
 

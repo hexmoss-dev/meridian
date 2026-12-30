@@ -1083,3 +1083,154 @@ fn programmatic_scroll_glide_inherits_canvas_motion_pace() {
         assert!(scrolled.glide.expect("snapped glide").pace.is_infinite());
     }
 }
+
+#[test]
+fn carousel_on_page_changed_emits_immediately_on_wheel_while_glide_runs() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::{
+        input::Fingers,
+        seat::Input,
+        view::{Axis, Finger, Modifiers, ScrollSource, carousel},
+    };
+
+    let pages = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&pages);
+    let make = move |page: usize| -> View<()> {
+        let seen = Rc::clone(&seen);
+        carousel(Axis::Across, [empty(), empty()])
+            .page(page)
+            .on_page_changed(move |next| {
+                seen.borrow_mut().push(next);
+            })
+            .into()
+    };
+
+    let mut canvas = Canvas::new(make(0));
+    let _ = canvas.draw(None);
+
+    let mut fingers = Fingers::default();
+    let mut told = Vec::new();
+    let mut lifts = Vec::new();
+    let _ = fingers.take(
+        &mut canvas.root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 100.0,
+            y: 50.0,
+        },
+        canvas.now,
+        canvas.now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = fingers.take(
+        &mut canvas.root,
+        &Input::Scroll {
+            dx: 1.0,
+            dy: 0.0,
+            notches: true,
+            keys: Modifiers::default(),
+            source: ScrollSource::Wheel,
+        },
+        canvas.now,
+        canvas.now,
+        &mut told,
+        &mut lifts,
+    );
+
+    // Frame 1 starts the compositor glide with a settle cookie.
+    let _ = canvas.draw(None);
+    let Shown::Scroll(scrolled) = &canvas.root.shown else {
+        panic!("expected scroll node");
+    };
+    let cookie = scrolled
+        .glide
+        .and_then(|glide| glide.cookie)
+        .expect("wheel page turn must start a compositor glide");
+
+    // Public Carousel::on_page_changed must fire immediately after layout/draw
+    // so page indicators track the turn without waiting for the 600ms tail.
+    canvas.root.tell_laid_out(&mut told);
+    assert_eq!(
+        *pages.borrow(),
+        vec![1],
+        "on_page_changed must report page 1 immediately while the glide runs"
+    );
+
+    // Updating `.page(1)` mid-glide must preserve the running compositor glide.
+    let _ = canvas.draw(Some(make(1)));
+    let Shown::Scroll(scrolled) = &canvas.root.shown else {
+        panic!("expected scroll node");
+    };
+    assert_eq!(
+        scrolled.glide.and_then(|glide| glide.cookie),
+        Some(cookie),
+        "updating requested page to match active glide target must keep the glide running"
+    );
+
+    // Settling the glide later must not double-emit on_page_changed.
+    let _ = canvas.settle(cookie);
+    assert_eq!(*pages.borrow(), vec![1]);
+}
+
+#[test]
+fn cancel_transitions_clears_inflight_scroll_glide_cookie() {
+    use crate::view::{Axis, carousel};
+
+    let mut canvas = Canvas::new(carousel(Axis::Across, [empty(), empty()]).page(0).into());
+    let _ = canvas.draw(None);
+
+    let Shown::Scroll(scrolled) = &mut canvas.root.shown else {
+        panic!("expected scroll node");
+    };
+    scrolled.glide_to(200.0, None, canvas.now);
+    let _ = canvas.draw(None);
+    let Shown::Scroll(scrolled) = &canvas.root.shown else {
+        panic!("expected scroll node");
+    };
+    assert!(
+        scrolled.glide.and_then(|g| g.cookie).is_some(),
+        "glide must have an active cookie before scheme switch"
+    );
+
+    // Scheme switch calls cancel_transitions; the glide cookie must be cleared
+    // instead of stranding settle-gated callbacks forever.
+    let mut edits = Vec::new();
+    let mut drawing = Drawing {
+        typesetter: &mut canvas.typesetter,
+        fonts: &mut canvas.fonts,
+        pictures: &mut Framed,
+        ids: &mut canvas.ids,
+        edits: &mut edits,
+        signals: SIGNALS,
+        foreground: [0.0, 0.0, 0.0, 1.0],
+        focus_ring: ([0.0, 0.0, 0.0, 1.0], 2.0),
+        selection: [0.0, 0.0, 0.0, 1.0],
+        link: [0.0, 0.0, 0.0, 1.0],
+        default_link: [0.0, 0.0, 0.0, 1.0],
+        transition: None,
+        recolor: None,
+        parent_fade: None,
+        held: false,
+        hover_revealed: false,
+        afresh: true,
+        leaving: Leaving::Canceled,
+        mode: canvas.mode,
+        scale: 1.0,
+        now: canvas.now,
+        blinks_until: None,
+        surface: None,
+    };
+    drawing.cancel_transitions(&mut canvas.root);
+    let _ = drawing.root(&mut canvas.root, None);
+
+    let Shown::Scroll(scrolled) = &canvas.root.shown else {
+        panic!("expected scroll node");
+    };
+    assert!(
+        scrolled.glide.is_none(),
+        "cancel_transitions must clear active scroll glides"
+    );
+}
