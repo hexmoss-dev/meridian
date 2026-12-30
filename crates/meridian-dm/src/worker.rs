@@ -4,20 +4,21 @@
 //! passes it the answers of the login screen, then the session to start,
 //! then the word to start it once the login screen has gone.
 
+mod tty;
+
 use std::{
     ffi::{CStr, CString},
-    fs::{self, OpenOptions},
     io::{self, BufReader, Write},
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd},
-        unix::{
-            fs::{OpenOptionsExt, PermissionsExt},
-            process::CommandExt,
-        },
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+        unix::process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, ExitCode, ExitStatus, Stdio},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicI32, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -26,6 +27,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use self::tty::{SessionTty, claim_controlling_tty, prepare_tty};
 use crate::{
     greeter::{Conversation, Login, LoginError},
     pam::{Pam, PamError},
@@ -39,16 +41,165 @@ use crate::{
 const PATH: &str = "/usr/local/bin:/usr/bin";
 // Grace period for PAM modules to release hardware on EOF or SIGTERM before SIGKILL.
 const CANCEL_GRACE: Duration = Duration::from_millis(200);
+// Grace period for an active session worker to stop its child and run pam_close_session.
+const SESSION_STOP_GRACE: Duration = Duration::from_secs(2);
 // Bounds `getpwnam_r` ERANGE growth on systems with unusually long passwd records.
 const MAX_PASSWD_BUFFER: usize = 256 * 1024;
 // Marks descriptors close-on-exec so Rust's pre_exec error pipe stays open until exec.
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-// Force-steals the controlling terminal as root when a lingering prior session
-// still holds the VT.
-const TIOCSCTTY_STEAL: libc::c_int = 1;
 // Matches Linux NGROUPS_MAX so a misbehaving NSS backend cannot loop
 // getgrouplist unboundedly.
 const MAX_GROUPS: libc::c_int = 65_536;
+
+static WORKER_STOP: AtomicBool = AtomicBool::new(false);
+static WORKER_STOP_FD: AtomicI32 = AtomicI32::new(-1);
+
+#[expect(
+    unsafe_code,
+    reason = "writes 8 bytes to a non-blocking eventfd in an async-signal-safe SIGTERM handler while preserving errno"
+)]
+extern "C" fn handle_worker_stop(_: libc::c_int) {
+    WORKER_STOP.store(true, Ordering::Release);
+    let fd = WORKER_STOP_FD.load(Ordering::Acquire);
+    if fd >= 0 {
+        let one = 1_u64.to_ne_bytes();
+        // SAFETY: `__errno_location` and `write(2)` are async-signal-safe on Linux,
+        // and `fd` is a valid non-blocking eventfd.
+        unsafe {
+            let errno_ptr = libc::__errno_location();
+            let saved_errno = *errno_ptr;
+            let _ = libc::write(fd, one.as_ptr().cast(), one.len());
+            *errno_ptr = saved_errno;
+        }
+    }
+}
+
+struct StopGuard(Option<OwnedFd>);
+
+impl Drop for StopGuard {
+    #[expect(
+        unsafe_code,
+        reason = "restores default SIGTERM disposition before closing the stop eventfd"
+    )]
+    fn drop(&mut self) {
+        // SAFETY: restoring SIG_DFL ensures the handler cannot fire after the fd closes.
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        }
+        WORKER_STOP_FD.store(-1, Ordering::Release);
+        drop(self.0.take());
+    }
+}
+
+#[expect(
+    unsafe_code,
+    reason = "installs an async-signal-safe SIGTERM handler backed by an eventfd"
+)]
+fn install_stop_handler() -> StopGuard {
+    WORKER_STOP.store(false, Ordering::Release);
+    // SAFETY: `eventfd` has no memory preconditions; CLOEXEC prevents child inheritance.
+    let raw_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    let owned = if raw_fd >= 0 {
+        WORKER_STOP_FD.store(raw_fd, Ordering::Release);
+        // SAFETY: `raw_fd` is a newly created owned descriptor.
+        Some(unsafe { OwnedFd::from_raw_fd(raw_fd) })
+    } else {
+        WORKER_STOP_FD.store(-1, Ordering::Release);
+        None
+    };
+    // SAFETY: `handle_worker_stop` only uses an AtomicBool, AtomicI32, and `write(2)`.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handle_worker_stop as *const () as usize;
+        libc::sigemptyset(&raw mut action.sa_mask);
+        action.sa_flags = 0;
+        libc::sigaction(libc::SIGTERM, &raw const action, std::ptr::null_mut());
+    }
+    StopGuard(owned)
+}
+
+#[expect(
+    unsafe_code,
+    reason = "opens a race-free pidfd and polls it alongside the SIGTERM eventfd"
+)]
+fn wait_child_or_stop(raw_pid: u32) -> io::Result<()> {
+    let stop_fd = WORKER_STOP_FD.load(Ordering::Acquire);
+    if stop_fd >= 0 {
+        // SAFETY: `SYS_pidfd_open` is safe for any pid and sets O_CLOEXEC automatically.
+        let raw_pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0_u32) };
+        if let Ok(pidfd_raw) = libc::c_int::try_from(raw_pidfd)
+            && pidfd_raw >= 0
+        {
+            // SAFETY: `pidfd_raw` is a newly opened owned descriptor.
+            let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd_raw) };
+            let mut fds = [
+                libc::pollfd {
+                    fd: pidfd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: stop_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: `fds` points to 2 valid `pollfd` entries.
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if rc >= 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                return Ok(());
+            }
+            return Err(error);
+        }
+    }
+    wait_child_waitid(raw_pid)
+}
+
+#[expect(
+    unsafe_code,
+    reason = "fallback waitid(WNOWAIT) when pidfd_open is unavailable"
+)]
+fn wait_child_waitid(raw_pid: u32) -> io::Result<()> {
+    // SAFETY: `waitid` writes into zeroed `siginfo_t` for valid child `raw_pid`.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let rc = libc::waitid(
+            libc::P_PID,
+            raw_pid,
+            &raw mut info,
+            libc::WEXITED | libc::WNOWAIT,
+        );
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if matches!(error.raw_os_error(), Some(libc::EINTR | libc::ECHILD)) {
+            return Ok(());
+        }
+        Err(error)
+    }
+}
+
+fn wait_for_session(child: &mut Child) -> io::Result<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if WORKER_STOP.load(Ordering::Acquire) {
+            let _ = kill_process(Pid::from_child(child), Signal::TERM);
+            if let Some(status) = wait_for_exit(child, SESSION_STOP_GRACE)? {
+                return Ok(status);
+            }
+            let _ = child.kill();
+            return child.wait();
+        }
+        wait_child_or_stop(child.id())?;
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -71,28 +222,6 @@ impl WorkerReply {
             Self::Refused { text } => Reply::Refused { text },
             Self::Started => Reply::Started,
             Self::Failed { text } => Reply::Failed { text },
-        }
-    }
-}
-
-struct TtyRestore {
-    path: PathBuf,
-    gid: libc::gid_t,
-}
-
-impl TtyRestore {
-    fn new(vt: u32) -> Self {
-        Self {
-            path: PathBuf::from(format!("/dev/tty{vt}")),
-            gid: users::tty_gid().unwrap_or(0),
-        }
-    }
-}
-
-impl Drop for TtyRestore {
-    fn drop(&mut self) {
-        if let Err(error) = restore_tty_path(&self.path, 0, self.gid) {
-            tracing::warn!("cannot restore {}: {error}", self.path.display());
         }
     }
 }
@@ -170,6 +299,7 @@ impl Seat {
 /// Runs a worker as `arguments` say: the service, the user, the class and
 /// maybe the terminal. Its orders come on stdin, its replies go to stdout.
 pub fn run(arguments: &[String]) -> ExitCode {
+    let _stop_guard = install_stop_handler();
     let [service, user, class, rest @ ..] = arguments else {
         tracing::error!("a worker takes a service, a user, a class and maybe a terminal");
         return ExitCode::FAILURE;
@@ -260,7 +390,7 @@ fn work(seat: &Seat, user: &str) -> Result<ExitStatus, WorkError> {
                         source,
                     }
                 })?;
-            session.wait().map_err(|source| WorkError::Lost {
+            wait_for_session(&mut session).map_err(|source| WorkError::Lost {
                 command: command.clone(),
                 source,
             })
@@ -311,95 +441,6 @@ fn prepare(
         pam.set_env(name, value)?;
     }
     Ok(account)
-}
-
-struct SessionTty {
-    terminal: fs::File,
-    path: Option<CString>,
-}
-
-struct PreparedTty {
-    tty: SessionTty,
-    restore: TtyRestore,
-}
-
-fn prepare_tty(vt: u32, uid: libc::uid_t, fallback_gid: libc::gid_t) -> io::Result<PreparedTty> {
-    let path = format!("/dev/tty{vt}");
-    let terminal = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOCTTY)
-        .open(&path)?;
-    let restore = TtyRestore::new(vt);
-    let tty_gid = users::tty_gid().unwrap_or(fallback_gid);
-    prepare_tty_fd(terminal.as_fd(), uid, tty_gid)?;
-    Ok(PreparedTty {
-        tty: SessionTty {
-            terminal,
-            path: CString::new(path).ok(),
-        },
-        restore,
-    })
-}
-
-#[expect(
-    unsafe_code,
-    reason = "setting TTY ownership and mode uses fchown and fchmod"
-)]
-fn prepare_tty_fd(fd: BorrowedFd<'_>, uid: libc::uid_t, gid: libc::gid_t) -> io::Result<()> {
-    // SAFETY: `fd` is a valid open descriptor for the duration of the call.
-    unsafe {
-        if libc::fchown(fd.as_raw_fd(), uid, gid) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if libc::fchmod(fd.as_raw_fd(), 0o600) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
-fn restore_tty_path(path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> io::Result<()> {
-    std::os::unix::fs::chown(path, Some(uid), Some(gid))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o620))
-}
-
-#[expect(
-    unsafe_code,
-    reason = "controlling TTY handover runs async-signal-safe syscalls between fork and exec"
-)]
-unsafe fn claim_controlling_tty(tty_path: &CStr) -> io::Result<()> {
-    // SAFETY: async-signal-safe ioctl/signal/vhangup/open/dup2/close on pre-allocated tty_path.
-    unsafe {
-        if libc::ioctl(0, libc::TIOCSCTTY, TIOCSCTTY_STEAL) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        libc::signal(libc::SIGHUP, libc::SIG_IGN);
-        if libc::vhangup() == 0 {
-            let reopened = libc::open(tty_path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
-            if reopened < 0 {
-                let error = io::Error::last_os_error();
-                libc::signal(libc::SIGHUP, libc::SIG_DFL);
-                return Err(error);
-            }
-            if reopened != 0 {
-                if libc::dup2(reopened, 0) < 0 {
-                    let error = io::Error::last_os_error();
-                    libc::close(reopened);
-                    libc::signal(libc::SIGHUP, libc::SIG_DFL);
-                    return Err(error);
-                }
-                libc::close(reopened);
-            }
-            if libc::ioctl(0, libc::TIOCSCTTY, TIOCSCTTY_STEAL) < 0 {
-                let error = io::Error::last_os_error();
-                libc::signal(libc::SIGHUP, libc::SIG_DFL);
-                return Err(error);
-            }
-        }
-        libc::signal(libc::SIGHUP, libc::SIG_DFL);
-        Ok(())
-    }
 }
 
 #[expect(
@@ -488,6 +529,7 @@ fn spawn(
     // SAFETY: only calls that are safe between fork and exec.
     unsafe {
         shell.pre_exec(move || {
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -688,13 +730,13 @@ fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<Exit
     }
 }
 
-fn terminate_child(child: &Mutex<Child>) {
+fn terminate_child(child: &Mutex<Child>, grace: Duration) {
     let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
     if !matches!(child.try_wait(), Ok(None)) {
         return;
     }
     let _ = kill_process(Pid::from_child(&child), Signal::TERM);
-    if matches!(wait_for_exit(&mut child, CANCEL_GRACE), Ok(Some(_))) {
+    if matches!(wait_for_exit(&mut child, grace), Ok(Some(_))) {
         return;
     }
     let _ = child.kill();
@@ -709,7 +751,7 @@ impl Drop for Worker {
             matches!(wait_for_exit(&mut child, CANCEL_GRACE), Ok(Some(_)))
         };
         if !exited {
-            terminate_child(&self.child);
+            terminate_child(&self.child, CANCEL_GRACE);
         }
     }
 }
@@ -785,7 +827,9 @@ impl Login for WorkerLogin {
         self.authenticated_user = None;
         let mut worker = Worker::spawn(&self.program, &self.seat, user)?;
         let cancel_child = Arc::clone(&worker.child);
-        conversation.on_cancel(Box::new(move || terminate_child(&cancel_child)));
+        conversation.on_cancel(Box::new(move || {
+            terminate_child(&cancel_child, CANCEL_GRACE);
+        }));
         loop {
             match worker.hear()? {
                 WorkerReply::Prompt { text, secret } => {
@@ -870,7 +914,7 @@ impl Session {
     /// Terminates the worker with `SIGTERM`, falling back to `SIGKILL`.
     pub fn terminate(&mut self) {
         drop(self.worker.input.take());
-        terminate_child(&self.worker.child);
+        terminate_child(&self.worker.child, SESSION_STOP_GRACE);
     }
 
     /// Waits for the session to end, which closes it.
@@ -901,7 +945,7 @@ impl Session {
             return Ok(status);
         }
         let _ = kill_process(Pid::from_child(&child), Signal::TERM);
-        if let Some(status) = wait_for_exit(&mut child, CANCEL_GRACE)? {
+        if let Some(status) = wait_for_exit(&mut child, SESSION_STOP_GRACE)? {
             return Ok(status);
         }
         let _ = child.kill();

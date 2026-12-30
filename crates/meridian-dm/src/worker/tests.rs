@@ -1,5 +1,18 @@
-use super::*;
-use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+use std::{
+    fs::{self, OpenOptions},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, PermissionsExt},
+    },
+};
+
+use super::{
+    tty::{
+        TIOCSCTTY_STEAL, prepare_tty_fd, restore_tty_path, run_with_selinux_relabel,
+        validate_tty_selinux_context,
+    },
+    *,
+};
 
 #[test]
 fn unknown_pam_error_keeps_code_in_log_but_omits_it_for_greeter() {
@@ -237,5 +250,78 @@ fn tty_restores_when_pam_open_session_fails() {
     assert_eq!(
         events,
         vec!["prepare_tty", "open_session", "close_pam", "restore_tty"]
+    );
+}
+
+#[test]
+fn selinux_relabel_recovers_from_permission_denied_and_preserves_other_errors() {
+    let mut attempts = 0;
+    let mut relabeled = false;
+    run_with_selinux_relabel(
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                Err(io::Error::from_raw_os_error(libc::EACCES))
+            } else {
+                Ok(())
+            }
+        },
+        || {
+            relabeled = true;
+            Ok(())
+        },
+    )
+    .expect("retry after relabel succeeds");
+    assert_eq!(attempts, 2);
+    assert!(relabeled);
+
+    let mut called_relabel = false;
+    let non_eacces = run_with_selinux_relabel(
+        || Err(io::Error::from_raw_os_error(libc::EBADF)),
+        || {
+            called_relabel = true;
+            Ok(())
+        },
+    );
+    assert_eq!(
+        non_eacces.unwrap_err().raw_os_error(),
+        Some(libc::EBADF),
+        "non-EACCES errors must not trigger SELinux relabel"
+    );
+    assert!(!called_relabel);
+
+    let failed_relabel = run_with_selinux_relabel(
+        || Err(io::Error::from_raw_os_error(libc::EACCES)),
+        || Err(io::Error::from_raw_os_error(libc::ENOTSUP)),
+    );
+    assert_eq!(
+        failed_relabel.unwrap_err().raw_os_error(),
+        Some(libc::EACCES),
+        "failed relabel must return the original EACCES error"
+    );
+}
+
+#[test]
+fn validate_tty_selinux_context_accepts_tty_device_t_and_rejects_user_labels() {
+    assert_eq!(
+        validate_tty_selinux_context(b"system_u:object_r:tty_device_t:s0"),
+        Some(b"system_u:object_r:tty_device_t:s0\0".to_vec())
+    );
+    assert_eq!(
+        validate_tty_selinux_context(b"system_u:object_r:tty_device_t:s0\0"),
+        Some(b"system_u:object_r:tty_device_t:s0\0".to_vec())
+    );
+    assert_eq!(
+        validate_tty_selinux_context(b"unconfined_u:object_r:user_tty_device_t:s0\0"),
+        None
+    );
+    assert_eq!(validate_tty_selinux_context(b""), None);
+    assert_eq!(
+        validate_tty_selinux_context(b"system_u:object_r:tty_device_t:s0\n"),
+        None
+    );
+    assert_eq!(
+        validate_tty_selinux_context(b"system_u:object_r:tty_device_t:s0\0trailing"),
+        None
     );
 }
