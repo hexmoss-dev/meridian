@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Hands the login password to the Meridian keyring, which it unlocks"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

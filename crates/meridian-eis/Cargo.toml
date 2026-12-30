@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Shared libei sender client for input emulation"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

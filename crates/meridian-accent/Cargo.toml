@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "The accent color, as the compositor, the shell, the portal and Settings resolve it"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["color", "theme", "accent", "meridian"]

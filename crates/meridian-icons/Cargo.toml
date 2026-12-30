@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Icons found in the session's icon theme, and the widgets' own drawn for Meridian"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["icons", "icon-theme", "freedesktop", "svg", "meridian"]

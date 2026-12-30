@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Tells systemd that a part of the Meridian session is up, and alive while its main loop runs"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

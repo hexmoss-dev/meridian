@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "What the lock screen and the login screen show alike"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

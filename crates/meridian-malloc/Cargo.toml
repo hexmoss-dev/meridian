@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Keeps the heap of a long-running Meridian part from growing a huge page a thread"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

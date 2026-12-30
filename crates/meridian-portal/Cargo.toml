@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "The xdg-desktop-portal backend for the Meridian session"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 autotests = false

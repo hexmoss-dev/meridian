@@ -17,10 +17,10 @@ Summary:        Wayland desktop environment and compositor
 # Own crates: GPL-3.0-or-later and (Apache-2.0 OR MIT).
 # Statically linked dependency breakdown is installed in LICENSE.dependencies.
 License:        (0BSD OR Apache-2.0 OR MIT) AND Apache-2.0 AND (Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT) AND (Apache-2.0 OR GPL-2.0-only) AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND BSD-2-Clause AND BSD-3-Clause AND GPL-3.0-or-later AND ISC AND MIT AND (MIT OR Unlicense) AND Unicode-3.0 AND Zlib
-URL:            https://github.com/hexmoss-dev/meridian
-Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+URL:            https://meridian.hexmoss.org
+Source0:        https://github.com/hexmoss-dev/meridian/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 # Offline vendored crate sources produced for each tagged release.
-Source1:        %{url}/releases/download/v%{version}/%{name}-%{version}-vendor.tar.xz
+Source1:        https://github.com/hexmoss-dev/meridian/releases/download/v%{version}/%{name}-%{version}-vendor.tar.xz
 # Per-subpackage systemd presets so each %%post finds its rules in any order.
 Source2:        90-meridian.preset
 Source3:        90-meridian-keyring.preset

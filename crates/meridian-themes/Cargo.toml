@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "The themes and wallpapers installed, as Settings and the meridian command list them"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

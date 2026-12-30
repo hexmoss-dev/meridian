@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "The springs everything in Meridian moves on"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["spring", "animation", "physics", "motion", "meridian"]

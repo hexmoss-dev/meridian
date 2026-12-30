@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Widgets and patterns of the Meridian toolkit, to try and copy from"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

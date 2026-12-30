@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
 description = "Meridian's Wayland protocols, as client code and as server code"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["wayland", "protocol", "linux", "meridian"]

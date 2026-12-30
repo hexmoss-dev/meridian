@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "VRAM prioritized for the focused app, over the dmem cgroup controller"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

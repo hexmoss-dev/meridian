@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "The dock and the top bar of the Meridian session"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 autotests = false

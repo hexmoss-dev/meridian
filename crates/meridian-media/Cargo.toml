@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Video and audio decode, encode, container demuxing, HTTP/HLS streaming, and subtitles for Meridian"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["media", "video", "audio", "streaming", "meridian"]

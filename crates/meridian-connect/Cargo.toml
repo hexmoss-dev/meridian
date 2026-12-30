@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Encrypted peer discovery, file sharing, and clipboard sync for Meridian"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

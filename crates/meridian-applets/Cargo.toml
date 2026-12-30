@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "What can be placed on Meridian's panel and in its dock, and where each is placed"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

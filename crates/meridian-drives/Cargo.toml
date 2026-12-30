@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "External and removable UDisks2 volumes: discovery, classification, mounting, safe removal, and busy-process inspection"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["udisks2", "drives", "storage", "freedesktop", "meridian"]

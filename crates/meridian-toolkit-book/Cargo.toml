@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "The programs the toolkit book is written around, each built as it is printed"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

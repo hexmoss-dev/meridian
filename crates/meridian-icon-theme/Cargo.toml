@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Draws Meridian's icon theme and its app icons as SVG"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

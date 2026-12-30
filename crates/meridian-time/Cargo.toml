@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Dates and times as the session's locale writes them"
+homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["time", "date", "locale", "icu", "meridian"]

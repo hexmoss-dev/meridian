@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "The machines a stream is paired with, as meridian-stream, the shell and Settings keep them"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

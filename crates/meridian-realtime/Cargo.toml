@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Realtime scheduling from rtkit for a loop and the threads it waits on, given back when one runs too long"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

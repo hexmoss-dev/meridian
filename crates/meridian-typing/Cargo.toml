@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Types any text, and keys with no text, through a virtual keyboard"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "A display of the Meridian compositor encoded as it is drawn, to stream it"
+homepage.workspace = true
 repository.workspace = true
 publish = false
 autotests = false
