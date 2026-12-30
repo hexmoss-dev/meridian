@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use meridian_config::groups;
 use meridian_services::audio::{self, CallQueue, HeldSlider, KeySoundPace, SliderPace};
-use meridian_toolkit::{Charge, Drag, Insets, Placed, Sender, Spring, Timer, Tint};
+use meridian_toolkit::{Charge, Drag, Insets, Placed, Sender, Spring, Timer};
 
 pub(in crate::bar) use self::view::close_on_escape;
 use self::{
@@ -103,7 +103,6 @@ pub(super) enum Event {
     Escape,
     Raise,
     Pressed(String),
-    PowerMode(&'static str),
     Held(&'static str),
     Slide(Slider, f64, bool),
     SliderFlush,
@@ -368,18 +367,22 @@ impl Center {
             .then(|| (percentage, bus::cached(power, "State").unwrap_or_default()))
     }
 
-    fn time_left(&self) -> Option<String> {
+    pub(super) fn time_left_seconds(&self) -> Option<i64> {
         let power = self.services.power.as_ref();
         let (_, state) = self.battery()?;
         // Plugged in and held at a limit to its charge, a battery can be
         // told discharging at a trickle, with an estimate of months.
         let on_battery = bus::flag(self.services.supply.as_ref(), "OnBattery");
-        let seconds: i64 = match state {
+        match state {
             CHARGING => bus::cached(power, "TimeToFull"),
             DISCHARGING | PENDING_DISCHARGE if on_battery => bus::cached(power, "TimeToEmpty"),
             _ => None,
         }
-        .filter(|&seconds| seconds > 0)?;
+        .filter(|&seconds| seconds > 0)
+    }
+
+    fn time_left(&self) -> Option<String> {
+        let seconds = self.time_left_seconds()?;
         let minutes = (seconds + 30) / 60;
         Some(format!("{}:{:02}", minutes / 60, minutes % 60))
     }
@@ -515,9 +518,9 @@ impl Bars {
     fn charge(&self, written: bool) -> Option<(f64, Charge)> {
         let (percentage, state) = self.center.battery()?;
         let power = config::get::<groups::Power>();
-        let tint = Tint::of(
+        let tint = battery::battery_tint(
             percentage,
-            matches!(state, CHARGING | FULLY_CHARGED | PENDING_CHARGE),
+            state,
             self.center.saving(),
             f64::from(power.low_battery_level),
             f64::from(power.critical_battery_level),
@@ -568,7 +571,6 @@ impl Bars {
             Event::Escape => self.escape_pressed(),
             Event::Raise => self.media_raised(),
             Event::Pressed(id) => self.control_pressed(&id),
-            Event::PowerMode(mode) => self.center.set_power_mode(mode),
             Event::Held(page) => {
                 self.menu_closed();
                 apps::open_settings_page(page);

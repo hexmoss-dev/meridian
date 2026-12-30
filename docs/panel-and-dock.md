@@ -70,7 +70,7 @@ settings stay.
 | Network | Wi-Fi, wired, mobile, and Airplane Mode status (plus VPN and Tailscale status icons on the bar); opens Wi-Fi, wired, and mobile controls while VPN and Tailscale controls stay in Control Center; shown when network hardware is present | |
 | Bluetooth | Bluetooth power and paired devices; shown while an adapter is present | |
 | Volume | Output volume, scroll-wheel adjustment, middle-click mute, output devices, microphone volume, mute, and Sound Input selector (when input hardware exists), and per-app streams with localized app names; shown when audio output hardware is present | |
-| Battery | Charge level, optional percentage, and compact power-mode card; shown on devices with a battery | |
+| Battery | Charge level, optional percentage, and remaining time card; shown on devices with a battery | |
 | Control Center | Quick settings grid, sliders, and session actions; one per display | |
 | System Monitor | Processor, memory, graphics, video memory, temperature and network | As numbers or graphs, with or without labels, which readings show |
 | Now Playing | The song playing, with its cover and moving bars | The bars, colors from the cover, shown while nothing plays |

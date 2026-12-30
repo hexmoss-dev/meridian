@@ -99,7 +99,7 @@ const PROFILES: &[(&str, &str, &str)] = &[
 ];
 const POWER_MODE_ICON: &str = "power-profile-balanced-symbolic";
 
-pub(super) fn profile_display(mode: &str) -> Option<(&'static str, String)> {
+fn profile_display(mode: &str) -> Option<(&'static str, String)> {
     PROFILES
         .iter()
         .find(|(name, _, _)| *name == mode)
@@ -670,7 +670,7 @@ impl super::Center {
         layout::read(config::get::<groups::ControlCenter>().layout)
     }
 
-    pub(super) fn power_modes(&self) -> (Vec<&'static str>, String) {
+    fn power_modes(&self) -> (Vec<&'static str>, String) {
         let profiles = self.services.profiles.as_ref();
         let offered: Vec<String> = bus::cached::<Vec<bus::Properties>>(profiles, "Profiles")
             .unwrap_or_default()
@@ -687,7 +687,7 @@ impl super::Center {
         (modes, active)
     }
 
-    pub(super) fn set_power_mode(&self, mode: &str) {
+    fn set_power_mode(&self, mode: &str) {
         if let Some(profiles) = &self.services.profiles {
             profiles.set_property("ActiveProfile", meridian_loop::bus::owned(mode));
         }

@@ -1,36 +1,43 @@
 //! The standalone battery panel applet: shows charge on machines with a
 //! battery (honoring the percentage display settings) and opens a compact
-//! status and power-mode card.
+//! charge and remaining-time card.
 
 use meridian_config::groups;
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, Font, Insets, View, Weight, Widget, WidgetAccess, WidgetLayout, WidgetLook, battery,
-    column, label, row, style::Style,
+    Align, Font, Insets, Paint, Tint, View, Widget, WidgetAccess, WidgetLayout, WidgetLook,
+    battery, column, label, paint, progress, row, style::Style,
 };
 
 use super::{
-    CHARGING, DISCHARGING, Event, FULLY_CHARGED, PENDING_CHARGE, PENDING_DISCHARGE,
-    parts::{
-        COMPACT_CHOICES_SPACING, COMPACT_HEADING_PADDING, COMPACT_PAGE_SPACING, TOP_SYMBOL,
-        choice_sized, section_heading,
-    },
+    CHARGING, DISCHARGING, FULLY_CHARGED, PENDING_CHARGE, PENDING_DISCHARGE,
+    parts::{COMPACT_HEADING_PADDING, PAGE_TITLE_FONT},
     percent,
     view::BATTERY_CARD_WIDTH,
 };
-use crate::{
-    bar::{
-        Bars, Message, Spot,
-        applets::{BarSurface, FONT, ICON, ICON_SIDES, PROGRAM_SIDES},
-    },
-    control_center::bus,
+use crate::bar::{
+    Bars, Message, Spot,
+    applets::{BarSurface, FONT, ICON, ICON_SIDES, PROGRAM_SIDES},
 };
 
 const BATTERY_SPACING: f32 = 4.0;
-const HEADER_SPACING: f32 = 10.0;
-const LEVEL_FONT: Font = Font::BODY.weight(Weight::BOLD).size(14.0);
+const CARD_SPACING: f32 = 8.0;
+const ROW_SPACING: f32 = 8.0;
+const CARD_CONTENT_PADDING: Insets = Insets {
+    top: 6.0,
+    right: COMPACT_HEADING_PADDING.right,
+    bottom: 6.0,
+    left: COMPACT_HEADING_PADDING.left,
+};
+const PERCENT_FONT: Font = PAGE_TITLE_FONT.tabular();
 const STATUS_FONT: Font = Font::BODY.size(10.5);
 const STATUS_OPACITY: f32 = meridian_toolkit::style::Glass::DIM_OPACITY;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BatteryFooter {
+    Estimate { label: String, duration: String },
+    Status(String),
+}
 
 impl Bars {
     pub(in crate::bar) fn battery_open(&self) -> bool {
@@ -70,112 +77,155 @@ impl Bars {
                 sides,
             )
             .tooltip(tr!("battery"));
-        Some(self.opening_card(style, spot, button, || {
-            self.battery_card(style, &spot.output)
-        }))
+        Some(self.opening_card(style, spot, button, || self.battery_card(&spot.output)))
     }
 
-    fn battery_card(&self, style: &Style, output: &str) -> View<Message> {
+    fn battery_card(&self, output: &str) -> View<Message> {
         let Some((percentage, state)) = self.center.battery() else {
             return meridian_toolkit::empty();
         };
         let Some((_, charge)) = self.charge(false) else {
             return meridian_toolkit::empty();
         };
-        let mut parts: Vec<View<Message>> =
-            vec![self.battery_card_header(percentage, state, charge)];
-        self.battery_power_modes_section(style, &mut parts);
-        parts.push(choice_sized(
-            style,
-            Some("emblem-system-symbolic"),
-            &tr!("power-settings"),
-            false,
-            true,
-            Message::Center(Event::Held("power")),
-        ));
         self.status_card(
             output,
             BATTERY_CARD_WIDTH,
-            column(parts).spacing(COMPACT_PAGE_SPACING).into(),
+            battery_card_content(
+                percentage,
+                state,
+                charge.tint,
+                self.center.time_left_seconds(),
+            ),
         )
-    }
-
-    fn battery_card_header(
-        &self,
-        percentage: f64,
-        state: u32,
-        charge: meridian_toolkit::Charge,
-    ) -> View<Message> {
-        let mut header_lines: Vec<View<Message>> = vec![
-            label(percent(percentage))
-                .font(LEVEL_FONT)
-                .align(Align::Start, Align::Center)
-                .into(),
-        ];
-        if let Some(status) = battery_status_line(state, self.center.time_left()) {
-            header_lines.push(
-                label(status)
-                    .font(STATUS_FONT)
-                    .opacity(STATUS_OPACITY)
-                    .ellipsize()
-                    .align(Align::Start, Align::Center)
-                    .into(),
-            );
-        }
-        row![
-            battery(&charge, TOP_SYMBOL).align(Align::Center, Align::Center),
-            column(header_lines).expand_width(),
-        ]
-        .spacing(HEADER_SPACING)
-        .margin(Insets {
-            top: 4.0,
-            right: COMPACT_HEADING_PADDING.right,
-            bottom: 4.0,
-            left: COMPACT_HEADING_PADDING.left,
-        })
-        .into()
-    }
-
-    fn battery_power_modes_section(&self, style: &Style, parts: &mut Vec<View<Message>>) {
-        if !bus::owned(self.center.services.profiles.as_ref()) {
-            return;
-        }
-        let (modes, active) = self.center.power_modes();
-        if modes.is_empty() {
-            return;
-        }
-        parts.push(section_heading(&tr!("power-mode"), None, true).key(("section", "power-mode")));
-        let rows: Vec<View<Message>> = modes
-            .into_iter()
-            .filter_map(|mode| {
-                let (icon, name) = super::controls::profile_display(mode)?;
-                Some(
-                    choice_sized(
-                        style,
-                        Some(icon),
-                        &name,
-                        mode == active,
-                        true,
-                        Message::Center(Event::PowerMode(mode)),
-                    )
-                    .key(("power-mode", mode)),
-                )
-            })
-            .collect();
-        parts.push(column(rows).spacing(COMPACT_CHOICES_SPACING).into());
     }
 }
 
-fn battery_status_line(state: u32, time_left: Option<String>) -> Option<String> {
-    let status = match state {
-        CHARGING => Some(tr!("charging")),
-        DISCHARGING | PENDING_DISCHARGE => Some(tr!("on-battery")),
-        FULLY_CHARGED => Some(tr!("fully-charged")),
-        PENDING_CHARGE => Some(tr!("not-charging")),
+pub(super) fn battery_tint(
+    percentage: f64,
+    state: u32,
+    saving: bool,
+    low: f64,
+    critical: f64,
+) -> Tint {
+    Tint::of(
+        percentage,
+        matches!(state, CHARGING | FULLY_CHARGED | PENDING_CHARGE),
+        saving,
+        low,
+        critical,
+    )
+}
+
+fn battery_charge_fraction(percentage: f64) -> f32 {
+    if percentage.is_finite() {
+        (percentage / 100.0).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
+fn battery_bar_paint(tint: Tint) -> Paint {
+    match tint {
+        Tint::Plugged => paint::SUCCESS,
+        Tint::Low => paint::WARNING,
+        Tint::Critical => paint::ERROR,
+        _ => paint::ACCENT,
+    }
+}
+
+fn battery_card_content(
+    percentage: f64,
+    state: u32,
+    tint: Tint,
+    time_left_seconds: Option<i64>,
+) -> View<Message> {
+    let header = row![
+        label(tr!("battery-charge"))
+            .font(PAGE_TITLE_FONT)
+            .ellipsize()
+            .expand_width()
+            .align(Align::Start, Align::Center),
+        label(percent(percentage))
+            .font(PERCENT_FONT)
+            .align(Align::End, Align::Center),
+    ]
+    .spacing(ROW_SPACING);
+    let bar = progress(battery_bar_paint(tint), battery_charge_fraction(percentage))
+        .accessible_name(tr!("battery"))
+        .key("battery-charge-bar");
+    let mut parts: Vec<View<Message>> = vec![header.into(), bar];
+    if let Some(footer) = battery_footer(state, time_left_seconds) {
+        parts.push(battery_footer_view(footer));
+    }
+    column(parts)
+        .spacing(CARD_SPACING)
+        .padding(CARD_CONTENT_PADDING)
+        .into()
+}
+
+fn battery_footer_view(footer: BatteryFooter) -> View<Message> {
+    match footer {
+        BatteryFooter::Estimate {
+            label: title,
+            duration,
+        } => row![
+            label(title)
+                .font(STATUS_FONT)
+                .opacity(STATUS_OPACITY)
+                .ellipsize()
+                .expand_width()
+                .align(Align::Start, Align::Center),
+            label(duration)
+                .font(STATUS_FONT.tabular())
+                .opacity(STATUS_OPACITY)
+                .align(Align::End, Align::Center),
+        ]
+        .spacing(ROW_SPACING)
+        .into(),
+        BatteryFooter::Status(status) => label(status)
+            .font(STATUS_FONT)
+            .opacity(STATUS_OPACITY)
+            .ellipsize()
+            .align(Align::Start, Align::Center)
+            .into(),
+    }
+}
+
+fn battery_footer(state: u32, seconds: Option<i64>) -> Option<BatteryFooter> {
+    let remaining = seconds.filter(|&secs| secs > 0);
+    match state {
+        CHARGING => Some(match remaining {
+            Some(secs) => BatteryFooter::Estimate {
+                label: tr!("time-until-full"),
+                duration: format_battery_duration(secs),
+            },
+            None => BatteryFooter::Status(tr!("charging")),
+        }),
+        DISCHARGING | PENDING_DISCHARGE => Some(match remaining {
+            Some(secs) => BatteryFooter::Estimate {
+                label: tr!("time-until-empty"),
+                duration: format_battery_duration(secs),
+            },
+            None => BatteryFooter::Status(tr!("on-battery")),
+        }),
+        FULLY_CHARGED => Some(BatteryFooter::Status(tr!("fully-charged"))),
+        PENDING_CHARGE => Some(BatteryFooter::Status(tr!("not-charging"))),
         _ => None,
-    };
-    let joined: Vec<String> = status.into_iter().chain(time_left).collect();
-    (!joined.is_empty()).then(|| joined.join(" · "))
+    }
+}
+
+fn format_battery_duration(seconds: i64) -> String {
+    let minutes = seconds.saturating_add(30) / 60;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => tr!("under-a-minute"),
+        (0, minutes) => tr!("minutes-min", minutes = &minutes.to_string()),
+        (hours, 0) => tr!("hours-h", hours = &hours.to_string()),
+        (hours, minutes) => tr!(
+            "hours-h-minutes-min",
+            hours = &hours.to_string(),
+            minutes = &minutes.to_string()
+        ),
+    }
 }
 
 #[cfg(test)]

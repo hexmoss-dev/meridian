@@ -25,3 +25,26 @@ fn hdr_uses_slider_sizes_so_small_upgrades_to_medium() {
     assert_eq!(hdr.sizes, [Size::Medium, Size::Wide]);
     assert_eq!(hdr.size_for(Size::Small), Size::Medium);
 }
+
+#[test]
+fn profile_display_maps_known_power_modes() {
+    assert_eq!(
+        super::profile_display("power-saver"),
+        Some((
+            "power-profile-power-saver-symbolic",
+            "Power Saver".to_owned()
+        ))
+    );
+    assert_eq!(
+        super::profile_display("balanced"),
+        Some(("power-profile-balanced-symbolic", "Balanced".to_owned()))
+    );
+    assert_eq!(
+        super::profile_display("performance"),
+        Some((
+            "power-profile-performance-symbolic",
+            "Performance".to_owned()
+        ))
+    );
+    assert_eq!(super::profile_display("unknown"), None);
+}
