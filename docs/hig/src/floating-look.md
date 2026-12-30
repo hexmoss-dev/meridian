@@ -10,8 +10,9 @@ tabs on a pill or a search field at the bottom, a back button in a corner.
 The toolbar is {{#include values.txt:toolbar}} tall, with no ground of its own
 while a page sits at its top (or over un-scrolled `under_toolbar` media): its
 controls and the page title float over the page on capsules backed by physical
-crystal App Glass when enabled (or the sidebar's shade with a 1 px hairline
-when App Glass is off). Once a page scrolls past its top, a full-width docked
+crystal App Glass when enabled (or the sidebar's shade with a hairline border
+when App Glass is off; floating menus and cards use the shared double-hairline
+rim in both glass and solid modes). Once a page scrolls past its top, a full-width docked
 top header band with a 1 px bottom hairline frames the toolbar behind those
 lifted pills (frosted when App Glass is on, opaque window ground when App Glass
 is off).

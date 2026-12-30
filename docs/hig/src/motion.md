@@ -2,8 +2,10 @@
 
 Everything in Meridian moves on springs. A spring carries the speed a thing
 already has into where it is sent next, so turning a motion back half way, or
-letting go of something being dragged, leaves no jolt. From rest a spring
-never goes past its end: nothing bounces or overshoots.
+letting go of something being dragged, leaves no jolt. From rest, springs in
+the default Depth Peel and Stack Lift styles settle without bouncing or
+overshooting, while Magnetic Fan uses lightly underdamped springs for a subtle
+buoyant settle.
 
 There are four springs. Each is named by how long it seems to take, its
 response; it settles within about one and a half of that:
@@ -45,7 +47,7 @@ A wrong password shakes its field for {{#include values.txt:shake}}. Something
 dragged over a place that can open, such as an app's icon over a folder or a
 workspace, rests there {{#include values.txt:spring-loading}} before the
 place opens to take it. When the backdrop behind an adaptive glass surface (such as a dock plate, a
-transparent-bar hover pill, or floating video controls) crosses between bright
+panel bar, or a transparent-bar hover pill) crosses between bright
 and dark, its text, symbolic icons, spinners, and inset fills crossfade
 together over about 350 ms on a dedicated spring while layout animations keep
 running, with a 500 ms settle cooldown between consecutive flips and an

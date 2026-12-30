@@ -230,7 +230,8 @@ their name picks, so the same person always has the same color:
 
 A tooltip names what a control does, in a few words on a floating pill
 {{#include values.txt:tooltip}} tall (theme-toned frosted App Glass when
-enabled, or an opaque floating card with a 1 px rim when off), the words
+enabled, or an opaque floating card when off, both framed by the shared
+double-hairline rim), the words
 {{#include values.txt:tooltip-sides}} inside its ends. It shows once the pointer has rested on
 the control for {{#include values.txt:tooltip-wait}}, and goes when the
 control is pressed. Only the pointer rests on a control, so a finger never

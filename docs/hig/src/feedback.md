@@ -36,7 +36,10 @@ a button that does something about it: Connect, Turn On.
 
 A task that takes more than a moment shows how far it has got with a
 progress bar, where the task was started. A task whose length is not known
-shows a spinner instead, and only while it is running.
+shows a spinner instead, and only while it is running. While a launched
+application is starting up, the compositor switches the pointer to the system
+progress cursor after a 120 ms grace period until the app's window maps (or an
+8 second timeout expires).
 
 ## Empty pages
 

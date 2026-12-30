@@ -68,15 +68,15 @@ How round a part is follows from how large it is and what it holds:
 
 {{#include values.txt:radii}}
 
-Corners are continuous: the curve eases into the straight sides rather
-than meeting them as a quarter circle does, bending over
+Corners are continuous: the curve eases smoothly into the straight sides
+instead of meeting them as a quarter circle does, bending over
 {{#include values.txt:corner-span}} the radius along each side, which cuts
 about as deep as a round corner of that radius. Where the corners would
 bend past half the shorter side, all four shrink together. Controls,
 buttons, fields, switches, checks, slider knobs, tooltips, toasts, banners,
 avatars, swatches, and floating pills and popovers all use continuous squircle
-corners scaled by the configured corner size, capping at full squircle span rather
-than snapping to circular ends (Simple Corners reaches circular ends at
+corners scaled by the configured corner size, capping at full squircle span
+while keeping eased transitions (Simple Corners reaches circular ends at
 Largest). Only semantic circles (radios, a window's own buttons, and small
 indicator dots) stay circular at every corner size. A group holding rounded
 parts keeps its corners concentric with them so the gap between the two
@@ -115,6 +115,6 @@ sit beside the window's own buttons. Rows are at least
 {{#include values.txt:row}} tall under a pointer.
 
 Row height, menu item height, and control padding follow the static **Density**
-setting under Settings > Appearance > Layout (`Compact`, `Default`, or
+setting in the Layout section on Settings > Appearance (`Compact`, `Default`, or
 `Comfortable`), so targets can be made larger for touch screens without
 shifting layout when switching between touch and pointer input.
