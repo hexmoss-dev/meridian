@@ -439,6 +439,7 @@ impl OwnCanvas {
             raster: &drawing.raster,
             shape,
             stretch: Scale::from(1.0),
+            stretch_resolution: 1.0,
             display: false,
             defer_glass_corners: true,
         };
@@ -535,6 +536,7 @@ impl OwnCanvas {
             raster: &drawing.raster,
             shape: None,
             stretch: Scale::from(1.0),
+            stretch_resolution: 1.0,
             display: false,
             defer_glass_corners: false,
         };

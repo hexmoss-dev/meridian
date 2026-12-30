@@ -391,7 +391,7 @@ fn bake_stretched_run(
     layers: &mut Vec<Layer>,
     layer_index: &mut usize,
     look: &Look,
-    all: Rectangle<i32, Physical>,
+    (all, bake_scale): (Rectangle<i32, Physical>, f64),
 ) -> (StretchedRun, bool) {
     let opaque: Vec<_> = inner
         .iter()
@@ -413,7 +413,14 @@ fn bake_stretched_run(
         let layer = &mut layers[*layer_index];
         *layer_index += 1;
         cluster.reverse();
-        match layer.elements(renderer, cluster, look, (all, true), "stretched canvas") {
+        match layer.elements_scaled(
+            renderer,
+            cluster,
+            look,
+            (all, true),
+            bake_scale,
+            "stretched canvas",
+        ) {
             Ok(mut baked) => {
                 baked.reverse();
                 has_held |= baked.iter().any(|element| element.held.is_some());
@@ -565,6 +572,7 @@ fn build_stretched_runs(
         shape: None,
         stretch: Scale::from(1.0),
         defer_glass_corners: false,
+        stretch_resolution: 1.0,
         ..painting
     };
     let all = own.physical(whole(canvas));
@@ -590,6 +598,7 @@ fn build_stretched_runs(
     let mut cached_runs = Vec::with_capacity(split.len());
     let mut has_held = false;
     let mut layer_index = 0;
+    let bake_scale = painting.stretch_resolution;
     for run in split {
         let underlay_for = run.underlay_for;
         let (built_run, held) = bake_stretched_run(
@@ -598,7 +607,7 @@ fn build_stretched_runs(
             &mut canvas.pictures.stretched,
             &mut layer_index,
             &look,
-            all,
+            (all, bake_scale),
         );
         if let Some(pane_id) = underlay_for
             && let Some(pane) = canvas.glass.iter_mut().find(|pane| pane.id == pane_id)

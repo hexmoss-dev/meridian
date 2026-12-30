@@ -1,5 +1,6 @@
 use std::collections::hash_map::Entry;
 
+use foldhash::HashSet;
 use meridian_vulkan::{Renderer, VulkanError};
 
 use crate::{
@@ -7,12 +8,16 @@ use crate::{
     geometry::{Physical, Point, Rectangle, Size},
     glass::grown,
     rounded::faded,
-    scene::{Element, Id},
+    scene::{Draw, Element, Id},
 };
 
-use super::{Drawn, Layer, Look, Source, Tile, sampled};
+use super::{Drawn, Layer, Look, Source, Tile, sampled, sampled_area};
 
 const TILE: i32 = 512;
+// Keeps each stretched backing tile strictly below Vulkan's 4 MiB shared-heap
+// block threshold (including tiled/UBWC alignment) so Overview entries bind
+// into pre-warmed shared memory without synchronous kernel zero-clear stalls.
+const MAX_STRETCHED_TILE_PIXELS: i64 = 640 * 1024;
 // Quantizes edge tiles to 128 px steps so interactive resizes reuse Vulkan tile
 // textures across small dimension changes instead of reallocating every pixel.
 const TILE_STEP: i32 = 128;
@@ -324,4 +329,171 @@ fn span(start: i32, cut: bool, (from, length): (i32, i32)) -> Option<(i32, i32)>
     }
     let rounded = ((end - start + TILE_STEP - 1) / TILE_STEP * TILE_STEP).min(TILE);
     Some((start, rounded))
+}
+
+pub(super) fn scaled_tex_size(size: Size<i32, Physical>, bake_scale: f64) -> Size<i32, Physical> {
+    if bake_scale >= 1.0 {
+        return size;
+    }
+    Size::from((
+        ((f64::from(size.w) * bake_scale).ceil() as i32).max(1),
+        ((f64::from(size.h) * bake_scale).ceil() as i32).max(1),
+    ))
+}
+
+pub(super) fn stretched_tile_grid(tex_size: Size<i32, Physical>) -> (i32, i32) {
+    let (mut cols, mut rows) = (1i32, 1i32);
+    loop {
+        let tile_w = i64::from(tex_size.w.saturating_add(cols - 1) / cols);
+        let tile_h = i64::from(tex_size.h.saturating_add(rows - 1) / rows);
+        if tile_w.saturating_mul(tile_h) <= MAX_STRETCHED_TILE_PIXELS {
+            return (cols, rows);
+        }
+        if tile_w >= tile_h && cols < tex_size.w {
+            cols = cols.saturating_mul(2);
+        } else if rows < tex_size.h {
+            rows = rows.saturating_mul(2);
+        } else {
+            return (cols, rows);
+        }
+    }
+}
+
+fn stretched_subrect(
+    area: Rectangle<i32, Physical>,
+    (col, row): (i32, i32),
+    (cols, rows): (i32, i32),
+) -> Rectangle<i32, Physical> {
+    let x0 = area.loc.x + (i64::from(area.size.w) * i64::from(col) / i64::from(cols)) as i32;
+    let x1 = area.loc.x + (i64::from(area.size.w) * i64::from(col + 1) / i64::from(cols)) as i32;
+    let y0 = area.loc.y + (i64::from(area.size.h) * i64::from(row) / i64::from(rows)) as i32;
+    let y1 = area.loc.y + (i64::from(area.size.h) * i64::from(row + 1) / i64::from(rows)) as i32;
+    Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into())
+}
+
+impl Layer {
+    pub(super) fn elements_plain_scaled(
+        &mut self,
+        renderer: &mut Renderer,
+        inner: Vec<OutputElement>,
+        area: Rectangle<i32, Physical>,
+        (tex_size, opacity): (Size<i32, Physical>, f32),
+        what: &'static str,
+    ) -> Result<Vec<OutputElement>, VulkanError> {
+        self.tiles.clear();
+        self.kept = None;
+        self.empty.clear();
+        self.passes = None;
+        self.flat = None;
+        let drawn = match &mut self.drawn {
+            Some(drawn) if drawn.size() == tex_size => drawn,
+            unfit => unfit.insert(Drawn::new(renderer, tex_size, what)?),
+        };
+        let offset = Point::from((-area.loc.x, -area.loc.y));
+        let moved = inner
+            .into_iter()
+            .map(|element| element.moved(offset))
+            .collect();
+        drawn.update_in(renderer, moved, area.size)?;
+        let mut element = Element::new(
+            self.ids.picture,
+            area,
+            Draw::Texture(sampled_area(
+                &drawn.texture,
+                &drawn.history,
+                tex_size,
+                (0.0, 0.0),
+            )),
+        );
+        element.alpha = opacity;
+        Ok(vec![element])
+    }
+
+    pub(super) fn elements_plain_tiled(
+        &mut self,
+        renderer: &mut Renderer,
+        inner: &[OutputElement],
+        area: Rectangle<i32, Physical>,
+        ((cols, rows), bake_scale, opacity): ((i32, i32), f64, f32),
+        what: &'static str,
+    ) -> Result<Vec<OutputElement>, VulkanError> {
+        self.drawn = None;
+        self.passes = None;
+        self.flat = None;
+        self.kept = None;
+        self.empty.clear();
+        let mut active = HashSet::default();
+        let mut elements = Vec::with_capacity((cols * rows) as usize);
+        for row in 0..rows {
+            for col in 0..cols {
+                let rect = stretched_subrect(area, (col, row), (cols, rows));
+                if rect.is_empty() {
+                    continue;
+                }
+                if let Some(element) = self.draw_stretched_tile(
+                    renderer,
+                    inner,
+                    (col, row),
+                    rect,
+                    (bake_scale, opacity),
+                    what,
+                )? {
+                    active.insert((col, row));
+                    elements.push(element);
+                }
+            }
+        }
+        self.tiles.retain(|key, _| active.contains(key));
+        Ok(elements)
+    }
+
+    fn draw_stretched_tile(
+        &mut self,
+        renderer: &mut Renderer,
+        inner: &[OutputElement],
+        key: (i32, i32),
+        rect: Rectangle<i32, Physical>,
+        (bake_scale, opacity): (f64, f32),
+        what: &'static str,
+    ) -> Result<Option<OutputElement>, VulkanError> {
+        let offset = Point::from((-rect.loc.x, -rect.loc.y));
+        let within: Vec<_> = inner
+            .iter()
+            .filter(|element| element.area().is_some_and(|bound| bound.overlaps(rect)))
+            .map(|element| element.clone().clipped(rect).moved(offset))
+            .collect();
+        if within.is_empty() {
+            return Ok(None);
+        }
+        let tex_size = scaled_tex_size(rect.size, bake_scale);
+        let tile = match self.tiles.entry(key) {
+            Entry::Occupied(entry) if entry.get().drawn.size() == tex_size => entry.into_mut(),
+            Entry::Occupied(mut entry) => {
+                entry.insert(Tile {
+                    id: Id::new(),
+                    drawn: Drawn::new(renderer, tex_size, what)?,
+                    opaque: Vec::new(),
+                });
+                entry.into_mut()
+            }
+            Entry::Vacant(entry) => entry.insert(Tile {
+                id: Id::new(),
+                drawn: Drawn::new(renderer, tex_size, what)?,
+                opaque: Vec::new(),
+            }),
+        };
+        tile.drawn.update_in(renderer, within, rect.size)?;
+        let mut element = Element::new(
+            tile.id,
+            rect,
+            Draw::Texture(sampled_area(
+                &tile.drawn.texture,
+                &tile.drawn.history,
+                tex_size,
+                (0.0, 0.0),
+            )),
+        );
+        element.alpha = opacity;
+        Ok(Some(element))
+    }
 }

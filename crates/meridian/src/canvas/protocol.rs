@@ -710,6 +710,7 @@ impl State {
             raster: &gpu.assets.raster,
             shape: None,
             stretch: Scale::from(1.0),
+            stretch_resolution: 1.0,
             display: false,
             defer_glass_corners: false,
         };

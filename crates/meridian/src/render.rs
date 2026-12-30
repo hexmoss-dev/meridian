@@ -591,6 +591,7 @@ impl<'a> Painter<'a> {
             raster: &self.assets.raster,
             shape,
             stretch,
+            stretch_resolution: 1.0,
             display: true,
             defer_glass_corners: self.defer_glass_corners,
         };
