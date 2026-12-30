@@ -218,14 +218,6 @@ impl TransferInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PairingPrompt {
-    pub(crate) session_id: String,
-    pub(crate) peer_name: String,
-    pub(crate) code: Option<String>,
-    pub(crate) expires_at: Option<u64>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ConnectSnapshot {
     pub(crate) enabled: bool,
@@ -233,7 +225,6 @@ pub(crate) struct ConnectSnapshot {
     pub(crate) locked: bool,
     pub(crate) devices: Vec<PairedDeviceInfo>,
     pub(crate) transfers: Vec<TransferInfo>,
-    pub(crate) pairing_prompt: Option<PairingPrompt>,
 }
 
 impl ConnectSnapshot {
@@ -260,7 +251,6 @@ impl ConnectSnapshot {
 pub(crate) enum ConnectNotice {
     StateChanged,
     IncomingTransfer,
-    IncomingPairing,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -477,15 +467,6 @@ pub(crate) fn format_saved_path(path: &Path) -> String {
         }
     } else {
         path.display().to_string()
-    }
-}
-
-pub(crate) fn format_pairing_code(code: &str) -> String {
-    let trimmed = code.trim();
-    if trimmed.len() == 6 && trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
-        format!("{} {}", &trimmed[..3], &trimmed[3..])
-    } else {
-        trimmed.to_owned()
     }
 }
 

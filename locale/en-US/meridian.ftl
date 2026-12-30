@@ -1809,8 +1809,6 @@ connectivity-shelf-copy-path = Copy Path
 connectivity-shelf-copy-link = Copy Link
 connectivity-shelf-cancel-transfer = Cancel Transfer
 connectivity-shelf-remove = Remove from Shelf
-connectivity-shelf-pairing-request = { $device } wants to pair
-connectivity-shelf-pairing-code = Enter { $code } on { $device } to finish pairing
 connectivity-shelf-peers-online =
     { $count ->
         [one] { $count } online

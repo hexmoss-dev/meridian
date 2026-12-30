@@ -71,7 +71,7 @@ pub(crate) fn connectivity_tile_subtitle(
     dismissed: &HashSet<String>,
 ) -> String {
     let summary = summarize(snapshot, dismissed);
-    let awaiting = summary.ask_count + usize::from(snapshot.pairing_prompt.is_some());
+    let awaiting = summary.ask_count;
     if !snapshot.enabled {
         tr!("off")
     } else if summary.active_count > 0 {
