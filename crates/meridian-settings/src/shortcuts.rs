@@ -2,7 +2,10 @@
 
 mod dialogs;
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use meridian_config::groups::{AppShortcut, CustomShortcut, Shortcuts as Kept};
 use meridian_desktop::DesktopEntry;
@@ -333,6 +336,7 @@ pub enum Message {
     RemoveCustomNow(usize, CustomShortcut),
     RemoveApp(usize),
     RemoveAppNow(usize, String, String),
+    AllowDeniedApp(String),
     AppNames(Rc<HashMap<String, String>>),
 }
 
@@ -552,13 +556,18 @@ impl Shortcuts {
     }
 
     fn apps_group(&self) -> Option<View<Shown>> {
-        let rows: Vec<View<Shown>> = Self::app_shortcuts()
-            .into_iter()
+        self.apps_group_in(&config::get::<Kept>())
+    }
+
+    fn apps_group_in(&self, kept: &Kept) -> Option<View<Shown>> {
+        let mut rows: Vec<View<Shown>> = kept
+            .apps
+            .iter()
             .enumerate()
             .map(|(index, shortcut)| {
                 list_row(shortcut.description.clone())
                     .subtitle(self.app_name(&shortcut.app_id))
-                    .suffix(keycaps(&Self::accelerators_of(Holder::App(index))))
+                    .suffix(keycaps(&accelerators_in(kept, Holder::App(index))))
                     .suffix(row_button(
                         "user-trash-symbolic",
                         &tr!("remove"),
@@ -566,9 +575,26 @@ impl Shortcuts {
                     ))
                     .on_press(Shown::Shortcuts(Message::Record(Holder::App(index))))
                     .key(("app", index))
+                    .into()
             })
-            .map(Into::into)
             .collect();
+        let mut seen_denied = HashSet::new();
+        for (index, app_id) in kept.denied_apps.iter().enumerate() {
+            if app_id.is_empty() || !seen_denied.insert(app_id.as_str()) {
+                continue;
+            }
+            rows.push(
+                list_row(self.app_name(app_id))
+                    .subtitle(tr!("global-shortcuts-declined"))
+                    .suffix(
+                        meridian_toolkit::button(tr!("reset"))
+                            .on_press(Shown::Shortcuts(Message::AllowDeniedApp(app_id.clone())))
+                            .key("reset"),
+                    )
+                    .key(("denied-app", index))
+                    .into(),
+            );
+        }
         (!rows.is_empty()).then(|| {
             section(tr!("apps"))
                 .description(tr!("shortcuts-apps-were-allowed-to-have"))
@@ -682,6 +708,13 @@ impl Shortcuts {
             remove_app_in(kept, index, &app_id, &id);
         });
     }
+
+    fn allow_denied_app(app_id: &str) {
+        let app_id = app_id.to_owned();
+        config::change::<Kept>(move |kept| {
+            allow_denied_app_in(kept, &app_id);
+        });
+    }
 }
 
 impl Page for Shortcuts {
@@ -763,6 +796,7 @@ impl Page for Shortcuts {
             Message::RemoveCustomNow(index, expected) => Self::remove_custom_now(*index, expected),
             &Message::RemoveApp(index) => self.confirm_remove_app(index),
             Message::RemoveAppNow(index, app_id, id) => Self::remove_app_now(*index, app_id, id),
+            Message::AllowDeniedApp(app_id) => Self::allow_denied_app(app_id),
             Message::AppNames(names) => self.app_names = Rc::clone(names),
         }
     }
@@ -870,6 +904,12 @@ fn remove_app_in(kept: &mut Kept, index: usize, app_id: &str, id: &str) -> bool 
     };
     kept.apps.remove(position);
     true
+}
+
+fn allow_denied_app_in(kept: &mut Kept, app_id: &str) -> bool {
+    let before = kept.denied_apps.len();
+    kept.denied_apps.retain(|existing| existing != app_id);
+    kept.denied_apps.len() != before
 }
 
 const fn shortcut_modifiers(held: Modifiers) -> Modifiers {

@@ -287,6 +287,88 @@ fn confirmed_removal_tracks_identity_when_list_shifts_and_ignores_missing_entrie
     assert!(remove_app_in(&mut kept, 0, "org.example.Talk", "mute"));
     assert_eq!(kept.apps.len(), 1);
     assert_eq!(kept.apps[0].id, "other");
+    assert_eq!(
+        kept.denied_apps, [""; 0],
+        "removing an allowed app shortcut must not add the app to denied_apps"
+    );
     assert!(!remove_app_in(&mut kept, 0, "org.example.Talk", "mute"));
     assert_eq!(kept.apps.len(), 1);
+}
+
+struct AppsGroupHarness {
+    page: Shortcuts,
+    kept: Kept,
+}
+
+impl AppsGroupHarness {
+    fn new(sender: Sender<Shown>, kept: Kept, app_names: HashMap<String, String>) -> Self {
+        Self {
+            page: Shortcuts {
+                sender,
+                catalog: AppCatalog::new(),
+                app_names: Rc::new(app_names),
+                recording: None,
+                editing: None,
+            },
+            kept,
+        }
+    }
+}
+
+impl Component for AppsGroupHarness {
+    type Message = Shown;
+
+    fn update(&mut self, message: Shown) {
+        if let Shown::Shortcuts(Message::AllowDeniedApp(app_id)) = message {
+            allow_denied_app_in(&mut self.kept, &app_id);
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<Shown>> {
+        let body = self
+            .page
+            .apps_group_in(&self.kept)
+            .unwrap_or_else(meridian_toolkit::empty);
+        vec![window("shortcuts-apps", WindowOptions::default(), body)]
+    }
+}
+
+#[test]
+fn denied_apps_appear_without_allowed_shortcuts_and_reset_removes_only_target() {
+    let kept = Kept {
+        denied_apps: vec!["org.example.Talk".to_owned()],
+        ..Kept::default()
+    };
+    let names = HashMap::from([("org.example.Talk".to_owned(), "Talk".to_owned())]);
+    let mut driver = Driver::new(move |sender| AppsGroupHarness::new(sender, kept, names));
+
+    assert!(driver.shows(&tr!("apps")));
+    assert!(driver.shows("Talk"));
+    assert!(driver.shows(&tr!("global-shortcuts-declined")));
+    assert!(driver.shows(&tr!("reset")));
+
+    driver.press(&tr!("reset"));
+    assert_eq!(
+        driver.with(|harness| harness.kept.denied_apps.clone()),
+        [""; 0]
+    );
+    assert!(driver.with(|harness| harness.page.apps_group_in(&harness.kept).is_none()));
+
+    let mut multi = Kept {
+        apps: vec![AppShortcut {
+            app_id: "org.example.Music".to_owned(),
+            id: "play".to_owned(),
+            description: "Play".to_owned(),
+            accelerator: "<Control><Alt>p".to_owned(),
+        }],
+        denied_apps: vec![
+            "org.example.Talk".to_owned(),
+            "org.example.Notes".to_owned(),
+        ],
+        ..Kept::default()
+    };
+    assert!(allow_denied_app_in(&mut multi, "org.example.Talk"));
+    assert_eq!(multi.denied_apps, ["org.example.Notes"]);
+    assert_eq!(multi.apps.len(), 1);
+    assert!(!allow_denied_app_in(&mut multi, "org.example.Talk"));
 }

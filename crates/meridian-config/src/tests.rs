@@ -1339,6 +1339,63 @@ fn play_pause_defaults_include_audio_play_and_audio_media() {
 }
 
 #[test]
+fn shortcuts_denied_apps_round_trips_and_defaults_empty_for_legacy_configs() {
+    use crate::groups::Shortcuts;
+
+    let (_root, store) = store();
+    write(
+        &store.file("shortcuts"),
+        "[actions]\nterminal = [\"<Super>t\"]\n",
+    );
+    let legacy = store.read::<Shortcuts>();
+    assert!(
+        legacy.faults.is_empty(),
+        "legacy shortcuts.toml without denied-apps must read cleanly: {:?}",
+        legacy.faults
+    );
+    assert_eq!(legacy.value.of("terminal"), ["<Super>t"]);
+    assert_eq!(legacy.value.denied_apps, [""; 0]);
+
+    let shortcuts = Kind::of::<Shortcuts>();
+    let denied = toml::Value::Array(vec![
+        toml::Value::String("org.example.Talk".to_owned()),
+        toml::Value::String("org.example.Notes".to_owned()),
+    ]);
+    shortcuts
+        .set(&store, "denied-apps", denied.clone())
+        .expect("denied-apps key must be writable");
+    let text = fs::read_to_string(store.file("shortcuts")).expect("shortcuts file");
+    assert!(
+        text.contains("denied-apps = [\"org.example.Talk\", \"org.example.Notes\"]"),
+        "expected kebab-case denied-apps key in shortcuts.toml, got:\n{text}"
+    );
+    let (table, faults) = shortcuts.read(&store);
+    assert!(faults.is_empty(), "unexpected faults: {faults:?}");
+    assert_eq!(table.get("denied-apps"), Some(&denied));
+
+    let read = store.read::<Shortcuts>();
+    assert!(
+        read.faults.is_empty(),
+        "unexpected faults: {:?}",
+        read.faults
+    );
+    assert_eq!(
+        read.value.denied_apps,
+        ["org.example.Talk", "org.example.Notes"]
+    );
+
+    store
+        .update::<Shortcuts>(|kept| kept.denied_apps.clear())
+        .expect("clearing denied_apps must succeed");
+    assert_eq!(store.read::<Shortcuts>().value.denied_apps, [""; 0]);
+    assert!(
+        !fs::read_to_string(store.file("shortcuts"))
+            .expect("shortcuts file")
+            .contains("denied-apps")
+    );
+}
+
+#[test]
 fn round_trip_returns_typed_errors() {
     struct Unencodable;
 

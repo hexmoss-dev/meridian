@@ -151,7 +151,8 @@ recordings are saved, how they are compressed and how good recordings
 look, and whether they take in the pointer, the computer's sound and the
 microphone), `search` (calculator, open windows, Settings pages, and opt-in sorting of apps by launch frequency), `shortcuts` (each action's shortcuts where they
 differ from those in [shortcuts](shortcuts.md), commands of one's own on
-shortcuts, and the shortcuts apps were allowed), `sound` (the volume keys' step and slider, louder
+shortcuts, the shortcuts apps were allowed, and apps declined from requesting
+them), `sound` (the volume keys' step and slider, louder
 than 100%, the sound theme, whether alerts and apps' bells are heard, how
 loud the desktop's sounds are, vibration), `standalone-appearance` (corner
 size and simple corners for toolkit apps running under another compositor),

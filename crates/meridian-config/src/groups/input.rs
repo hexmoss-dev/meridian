@@ -265,6 +265,9 @@ pub struct Shortcuts {
     /// The shortcuts apps were allowed, which they asked for through the
     /// portal.
     pub apps: Vec<AppShortcut>,
+    /// Apps declined global shortcuts through the portal, kept from prompting
+    /// again until cleared in Settings.
+    pub denied_apps: Vec<String>,
 }
 
 impl Shortcuts {
