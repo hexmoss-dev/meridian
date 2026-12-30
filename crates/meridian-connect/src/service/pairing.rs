@@ -49,9 +49,18 @@ pub(super) struct OutboundPairRequest {
     pub(super) created_at: Instant,
 }
 
-struct ReservedAttempt {
+struct PeekedPairing {
     session_id: String,
     code: Zeroizing<String>,
+}
+
+enum PeekOutcome {
+    Active(PeekedPairing),
+    Reject { too_many: bool },
+}
+
+struct ReservedAttempt {
+    session_id: String,
     identity: Identity,
     local_hello: PairHello,
 }
@@ -90,7 +99,35 @@ enum ReserveOutcome {
     Reject { too_many: bool },
 }
 
-fn reserve_pairing_attempt(inner: &Arc<Mutex<ServiceInner>>) -> ReserveOutcome {
+fn peek_pairing_session(inner: &Arc<Mutex<ServiceInner>>) -> PeekOutcome {
+    let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    if !guard.config.enabled {
+        return PeekOutcome::Reject { too_many: false };
+    }
+    if guard
+        .active_pairing
+        .as_ref()
+        .is_some_and(|session| session.expires_at <= now)
+    {
+        guard.active_pairing = None;
+    }
+    let Some(session) = guard.active_pairing.as_ref() else {
+        return PeekOutcome::Reject { too_many: false };
+    };
+    if session.in_flight || session.attempts_used >= MAX_PAIR_ATTEMPTS {
+        return PeekOutcome::Reject { too_many: true };
+    }
+    PeekOutcome::Active(PeekedPairing {
+        session_id: session.session_id.clone(),
+        code: session.code.clone(),
+    })
+}
+
+fn reserve_pairing_attempt(
+    inner: &Arc<Mutex<ServiceInner>>,
+    expected_session_id: &str,
+) -> ReserveOutcome {
     let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
     if !guard.config.enabled {
@@ -106,6 +143,9 @@ fn reserve_pairing_attempt(inner: &Arc<Mutex<ServiceInner>>) -> ReserveOutcome {
     let Some(session) = guard.active_pairing.as_mut() else {
         return ReserveOutcome::Reject { too_many: false };
     };
+    if session.session_id != expected_session_id {
+        return ReserveOutcome::Reject { too_many: false };
+    }
     if session.in_flight || session.attempts_used >= MAX_PAIR_ATTEMPTS {
         return ReserveOutcome::Reject { too_many: true };
     }
@@ -113,7 +153,6 @@ fn reserve_pairing_attempt(inner: &Arc<Mutex<ServiceInner>>) -> ReserveOutcome {
     session.in_flight = true;
     let attempt = ReservedAttempt {
         session_id: session.session_id.clone(),
-        code: session.code.clone(),
         identity: guard.identity.clone(),
         local_hello: guard.local_pair_hello(),
     };
@@ -218,24 +257,38 @@ fn finalize_committed_pair(
 
 pub(super) async fn handle_incoming_pairing(
     inner: Arc<Mutex<ServiceInner>>,
-    stream: Async<TcpStream>,
+    mut stream: Async<TcpStream>,
     peer_addr: SocketAddr,
 ) {
-    let (attempt, _in_flight) = match reserve_pairing_attempt(&inner) {
+    let peeked = match peek_pairing_session(&inner) {
+        PeekOutcome::Active(peeked) => peeked,
+        PeekOutcome::Reject { too_many } => {
+            crypto::reject_pairing(stream, too_many).await;
+            return;
+        }
+    };
+    let Ok(msg_a) = crypto::read_pair_spake_msg(&mut stream).await else {
+        return;
+    };
+    let Ok(prepared) = crypto::prepare_spake_responder(&peeked.code, &msg_a) else {
+        tracing::debug!("dropped invalid SPAKE2 pairing message from {peer_addr}");
+        return;
+    };
+    let (attempt, _in_flight) = match reserve_pairing_attempt(&inner, &peeked.session_id) {
         ReserveOutcome::Ready(attempt, guard) => (attempt, guard),
         ReserveOutcome::Reject { too_many } => {
-            crypto::reject_pairing(stream, too_many).await;
+            crypto::write_pair_rejection(stream, too_many).await;
             return;
         }
     };
     let commit_inner = Arc::clone(&inner);
     let commit_session = attempt.session_id.clone();
     let peer_ip = peer_addr.ip().to_string();
-    let result = crypto::pair_respond(
+    let result = crypto::finish_pair_respond(
         stream,
         &attempt.identity,
         &attempt.local_hello,
-        &attempt.code,
+        &prepared,
         move |outcome| commit_incoming_pair(commit_inner, commit_session, peer_ip, outcome),
     )
     .await;

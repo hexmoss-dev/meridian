@@ -1,13 +1,11 @@
 use std::{
+    collections::HashMap,
     io,
     net::{
         IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpListener, TcpStream,
         ToSocketAddrs,
     },
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -36,6 +34,10 @@ use crate::crypto::{
 
 /// Maximum simultaneous unauthenticated inbound handshakes/pairing attempts.
 const MAX_PENDING_HANDSHAKES: usize = 16;
+/// Maximum simultaneous unauthenticated inbound handshakes per source IP.
+const MAX_PENDING_HANDSHAKES_PER_IP: usize = 4;
+/// Upper bound for reading the 1-byte connection mode preamble.
+const MODE_BYTE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Outbound TCP dial timeout.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// TCP listen backlog for inbound connections.
@@ -132,26 +134,48 @@ pub(super) fn start_network_tasks(inner: &Arc<Mutex<ServiceInner>>) -> Result<()
     Ok(())
 }
 
-struct PendingHandshakeGuard(Arc<AtomicUsize>);
+#[derive(Default)]
+struct PendingHandshakeCounts {
+    total: usize,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PendingHandshakes {
+    counts: Arc<Mutex<PendingHandshakeCounts>>,
+}
+
+pub(super) struct PendingHandshakeGuard {
+    counts: Arc<Mutex<PendingHandshakeCounts>>,
+    ip: IpAddr,
+}
 
 impl Drop for PendingHandshakeGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        counts.total = counts.total.saturating_sub(1);
+        if let Some(entry) = counts.per_ip.get_mut(&self.ip) {
+            *entry = entry.saturating_sub(1);
+            if *entry == 0 {
+                counts.per_ip.remove(&self.ip);
+            }
+        }
     }
 }
 
-fn try_acquire_pending_slot(counter: &Arc<AtomicUsize>) -> Option<PendingHandshakeGuard> {
-    loop {
-        let current = counter.load(Ordering::Acquire);
-        if current >= MAX_PENDING_HANDSHAKES {
+impl PendingHandshakes {
+    pub(super) fn try_acquire(&self, ip: IpAddr) -> Option<PendingHandshakeGuard> {
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let per_ip = counts.per_ip.get(&ip).copied().unwrap_or(0);
+        if counts.total >= MAX_PENDING_HANDSHAKES || per_ip >= MAX_PENDING_HANDSHAKES_PER_IP {
             return None;
         }
-        if counter
-            .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            return Some(PendingHandshakeGuard(Arc::clone(counter)));
-        }
+        counts.total += 1;
+        counts.per_ip.insert(ip, per_ip + 1);
+        Some(PendingHandshakeGuard {
+            counts: Arc::clone(&self.counts),
+            ip,
+        })
     }
 }
 
@@ -171,11 +195,13 @@ async fn run_accept_loop(
         pin_mut!(accept_fut, stop_fut);
         match select(accept_fut, stop_fut).await {
             Either::Left((Ok((stream, raw_addr)), _)) => {
-                let Some(slot) = try_acquire_pending_slot(&pending) else {
-                    tracing::debug!("dropped inbound connection: handshake cap reached");
+                let peer_addr = normalize_peer_addr(raw_addr);
+                let Some(slot) = pending.try_acquire(peer_addr.ip()) else {
+                    tracing::debug!(
+                        "dropped inbound connection from {peer_addr}: handshake cap reached"
+                    );
                     continue;
                 };
-                let peer_addr = normalize_peer_addr(raw_addr);
                 let conn_inner = Arc::clone(&inner);
                 meridian_loop::spawn(async move {
                     let _slot = slot;
@@ -202,14 +228,30 @@ fn normalize_peer_addr(addr: SocketAddr) -> SocketAddr {
 
 async fn handle_incoming_connection(
     inner: Arc<Mutex<ServiceInner>>,
+    stream: Async<TcpStream>,
+    peer_addr: SocketAddr,
+) {
+    let handshake = run_incoming_handshake(inner, stream, peer_addr);
+    let overall = Timer::after(HANDSHAKE_TIMEOUT);
+    pin_mut!(handshake, overall);
+    if matches!(select(handshake, overall).await, Either::Right(_)) {
+        tracing::debug!("dropped inbound connection from {peer_addr}: handshake timeout");
+    }
+}
+
+async fn run_incoming_handshake(
+    inner: Arc<Mutex<ServiceInner>>,
     mut stream: Async<TcpStream>,
     peer_addr: SocketAddr,
 ) {
     let mut mode = [0_u8; 1];
     let read_mode = async { stream.read_exact(&mut mode).await };
-    let timeout = Timer::after(HANDSHAKE_TIMEOUT);
-    pin_mut!(read_mode, timeout);
-    if !matches!(select(read_mode, timeout).await, Either::Left((Ok(()), _))) {
+    let mode_timeout = Timer::after(MODE_BYTE_TIMEOUT);
+    pin_mut!(read_mode, mode_timeout);
+    if !matches!(
+        select(read_mode, mode_timeout).await,
+        Either::Left((Ok(()), _))
+    ) {
         return;
     }
     match mode[0] {
@@ -506,3 +548,6 @@ pub(super) async fn dial_tcp(addr: SocketAddr) -> Result<Async<TcpStream>, Servi
         Either::Right(_) => Err(ServiceError::Unreachable(addr.to_string())),
     }
 }
+
+#[cfg(test)]
+mod tests;

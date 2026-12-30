@@ -56,6 +56,8 @@ const MAX_PAIR_HELLO_BYTES: usize = 1024;
 pub const MAX_PAIR_REQUEST_BYTES: usize = 512;
 /// Upper bound on any single handshake or pairing exchange.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Upper bound for reading the peer's initial SPAKE2 `msg_a` after `MODE_PAIR`.
+const PAIR_INIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Logical frame header size: 1-byte kind + 4-byte big-endian payload length.
 const FRAME_HEADER_BYTES: usize = 5;
 
@@ -444,6 +446,26 @@ async fn run_noise_pair_initiator(
     })
 }
 
+/// Validated SPAKE2 responder state computed before consuming a pairing attempt
+/// or writing a reply to the socket.
+pub struct PreparedSpake {
+    msg_b: Vec<u8>,
+    psk: Zeroizing<[u8; 32]>,
+}
+
+/// Writes a pairing rejection status byte when `msg_a` has already been read.
+pub async fn write_pair_rejection(mut stream: Async<TcpStream>, too_many: bool) {
+    let status = if too_many {
+        PAIR_STATUS_TOO_MANY_ATTEMPTS
+    } else {
+        PAIR_STATUS_NOT_PAIRING
+    };
+    let _ = with_timeout(Duration::from_secs(2), async {
+        write_status(&mut stream, status).await
+    })
+    .await;
+}
+
 /// Rejects an incoming `MODE_PAIR` stream when no active pairing session exists
 /// or attempts have been exhausted.
 pub async fn reject_pairing(mut stream: Async<TcpStream>, too_many: bool) {
@@ -454,11 +476,84 @@ pub async fn reject_pairing(mut stream: Async<TcpStream>, too_many: bool) {
     };
     let _ = with_timeout(Duration::from_secs(2), async {
         let _ = read_packet(&mut stream, SPAKE_MESSAGE_BYTES).await;
-        stream.write_all(&[status]).await?;
-        stream.flush().await?;
-        Ok(())
+        write_status(&mut stream, status).await
     })
     .await;
+}
+
+/// Reads the peer's 33-byte SPAKE2 `msg_a` packet after `MODE_PAIR`.
+///
+/// # Errors
+/// When the peer closes, times out, or sends a length other than 33 bytes.
+pub async fn read_pair_spake_msg(
+    stream: &mut Async<TcpStream>,
+) -> Result<[u8; SPAKE_MESSAGE_BYTES], CryptoError> {
+    with_timeout(PAIR_INIT_TIMEOUT, async {
+        let raw = read_packet(stream, SPAKE_MESSAGE_BYTES).await?;
+        raw.try_into()
+            .map_err(|_| CryptoError::Protocol("invalid SPAKE2 message length"))
+    })
+    .await
+}
+
+/// Validates `msg_a` as a SPAKE2 initiator message and derives the responder
+/// reply and PSK without writing anything to the wire.
+///
+/// # Errors
+/// When `msg_a` does not carry the initiator side prefix or a valid Ed25519 point.
+pub fn prepare_spake_responder(
+    expected_code: &str,
+    msg_a: &[u8; SPAKE_MESSAGE_BYTES],
+) -> Result<PreparedSpake, CryptoError> {
+    let (spake, msg_b) = Spake2::<Ed25519Group>::start_b(
+        &Password::new(expected_code.as_bytes()),
+        &SpakeId::new(SPAKE_INIT_IDENTITY),
+        &SpakeId::new(SPAKE_RESP_IDENTITY),
+    );
+    let raw = Zeroizing::new(spake.finish(msg_a).map_err(|_| CryptoError::WrongCode)?);
+    let key: [u8; 32] = raw
+        .as_slice()
+        .try_into()
+        .map_err(|_| CryptoError::WrongCode)?;
+    Ok(PreparedSpake {
+        msg_b,
+        psk: Zeroizing::new(key),
+    })
+}
+
+/// Completes a pairing response after `msg_a` has been validated and the single
+/// pairing attempt has been reserved.
+///
+/// # Errors
+/// When the peer fails Noise `XXpsk0` authentication, matches self, times out,
+/// or `commit` fails.
+pub async fn finish_pair_respond<F, Fut>(
+    mut stream: Async<TcpStream>,
+    identity: &Identity,
+    local_hello: &PairHello,
+    prepared: &PreparedSpake,
+    commit: F,
+) -> Result<PairOutcome, CryptoError>
+where
+    F: FnOnce(PairOutcome) -> Fut,
+    Fut: std::future::Future<Output = Result<(), CryptoError>>,
+{
+    with_timeout(HANDSHAKE_TIMEOUT, async {
+        write_status(&mut stream, PAIR_STATUS_OK).await?;
+        write_packet(&mut stream, &prepared.msg_b).await?;
+        let (transport, outcome) =
+            run_noise_pair_responder(&mut stream, identity, local_hello, &prepared.psk).await?;
+        if let Err(error) = commit(outcome.clone()).await {
+            let _ = write_status(&mut stream, PAIR_STATUS_COMMIT_FAILED).await;
+            return Err(error);
+        }
+        let mut out = vec![0_u8; MAX_PAIR_HANDSHAKE_BYTES];
+        let len = transport.write_message(0, PAIR_CONFIRM_BYTES, &mut out)?;
+        write_status(&mut stream, PAIR_STATUS_OK).await?;
+        write_packet(&mut stream, &out[..len]).await?;
+        Ok(outcome)
+    })
+    .await
 }
 
 /// Responds to an incoming `MODE_PAIR` stream using `expected_code`, invoking
@@ -477,45 +572,9 @@ where
     F: FnOnce(PairOutcome) -> Fut,
     Fut: std::future::Future<Output = Result<(), CryptoError>>,
 {
-    with_timeout(HANDSHAKE_TIMEOUT, async {
-        let psk = run_spake_responder(&mut stream, expected_code).await?;
-        let (transport, outcome) =
-            run_noise_pair_responder(&mut stream, identity, local_hello, &psk).await?;
-        if let Err(error) = commit(outcome.clone()).await {
-            let _ = write_status(&mut stream, PAIR_STATUS_COMMIT_FAILED).await;
-            return Err(error);
-        }
-        let mut out = vec![0_u8; MAX_PAIR_HANDSHAKE_BYTES];
-        let len = transport.write_message(0, PAIR_CONFIRM_BYTES, &mut out)?;
-        write_status(&mut stream, PAIR_STATUS_OK).await?;
-        write_packet(&mut stream, &out[..len]).await?;
-        Ok(outcome)
-    })
-    .await
-}
-
-async fn run_spake_responder(
-    stream: &mut Async<TcpStream>,
-    expected_code: &str,
-) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
-    let msg_a = read_packet(stream, SPAKE_MESSAGE_BYTES).await?;
-    if msg_a.len() != SPAKE_MESSAGE_BYTES {
-        let _ = write_status(stream, PAIR_STATUS_WRONG_CODE).await;
-        return Err(CryptoError::WrongCode);
-    }
-    let (spake, msg_b) = Spake2::<Ed25519Group>::start_b(
-        &Password::new(expected_code.as_bytes()),
-        &SpakeId::new(SPAKE_INIT_IDENTITY),
-        &SpakeId::new(SPAKE_RESP_IDENTITY),
-    );
-    write_status(stream, PAIR_STATUS_OK).await?;
-    write_packet(stream, &msg_b).await?;
-    let raw = Zeroizing::new(spake.finish(&msg_a).map_err(|_| CryptoError::WrongCode)?);
-    let key: [u8; 32] = raw
-        .as_slice()
-        .try_into()
-        .map_err(|_| CryptoError::WrongCode)?;
-    Ok(Zeroizing::new(key))
+    let msg_a = read_pair_spake_msg(&mut stream).await?;
+    let prepared = prepare_spake_responder(expected_code, &msg_a)?;
+    finish_pair_respond(stream, identity, local_hello, &prepared, commit).await
 }
 
 async fn run_noise_pair_responder(
