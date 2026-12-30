@@ -356,6 +356,10 @@ impl State {
         self.end_show_desktop();
         self.close_switcher(false);
         self.hide_scratchpad(true);
+        if let Some(fade) = self.shell.theme_fade.take() {
+            self.shell.keep_silent(Some(fade));
+            self.prune_dead_style_silent();
+        }
         let now = Instant::now();
         let before = self.shell.overview.take();
         let (at, velocity) = before.as_ref().map_or((0.0, 0.0), |overview| {
@@ -434,7 +438,12 @@ impl State {
         };
         overview.active = false;
         overview.hero = exit_hero;
-        overview.title_window = overview.selected;
+        if exit_hero == overview.selected {
+            overview.title_window = overview.selected;
+        } else {
+            overview.title = None;
+            overview.title_window = None;
+        }
         overview.selected = None;
         overview.pressed = None;
         overview.stream_closer = None;

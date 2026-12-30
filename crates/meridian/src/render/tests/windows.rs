@@ -1707,3 +1707,102 @@ fn extending_subsurface_check_applies_csd_surface_offset() {
     drop((state, event_loop));
     let _ = handle.join();
 }
+
+#[test]
+fn overview_click_exit_clears_stale_title_pill_when_choosing_other_window() {
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.animations.enabled = true;
+    state.shell.desktop.animations.speed = 1.0;
+
+    let (a_id, a_client) = spawn_window(&mut state, &mut event_loop, (480, 340), "Window Alpha");
+    let (b_id, b_client) = spawn_window(&mut state, &mut event_loop, (480, 340), "Window Beta");
+    state.focus(Some(b_id));
+
+    state.open_overview();
+    assert_eq!(
+        state
+            .shell
+            .overview
+            .as_ref()
+            .and_then(crate::overview::Overview::selected),
+        Some(b_id)
+    );
+    let title_pill_id = state.shell.overview.as_ref().expect("overview").title_pill;
+    let open_els = paint_elements(
+        &mut state,
+        &output,
+        Instant::now() + Duration::from_millis(200),
+    );
+    assert!(
+        open_els.iter().any(|el| el.id == title_pill_id),
+        "selected card should show title pill while Overview is open"
+    );
+
+    // Click unfocused card A to exit Overview: old card B's title pill must not
+    // linger beneath B during the exit animation.
+    state.close_overview(Some(a_id));
+    assert_eq!(
+        state
+            .shell
+            .overview
+            .as_ref()
+            .and_then(crate::overview::Overview::title_window),
+        None,
+        "choosing another card must clear the previously selected card's title_window"
+    );
+    let exit_els = paint_elements(
+        &mut state,
+        &output,
+        Instant::now() + Duration::from_millis(60),
+    );
+    assert!(
+        exit_els.iter().all(|el| el.id != title_pill_id),
+        "stale title pill must not paint during Overview click-exit onto another card"
+    );
+
+    drop((state, event_loop));
+    a_client.join().expect("a client");
+    b_client.join().expect("b client");
+}
+
+#[test]
+fn entering_overview_clears_active_theme_fade_snapshot() {
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.animations.enabled = true;
+    state.shell.desktop.animations.speed = 1.0;
+
+    let (_win_id, client) = spawn_window(&mut state, &mut event_loop, (480, 340), "Fade Test");
+    state.hold_pictures();
+    assert!(
+        state.shell.theme_fade.is_some(),
+        "hold_pictures must install an active theme_fade snapshot"
+    );
+    let fade_ids: Vec<scene::Id> = state
+        .shell
+        .theme_fade
+        .as_ref()
+        .expect("theme_fade")
+        .pictures
+        .iter()
+        .map(|pic| pic.id)
+        .collect();
+    assert_ne!(fade_ids.len(), 0);
+
+    state.open_overview();
+    assert!(
+        state.shell.theme_fade.is_none(),
+        "entering Overview must clear any active theme_fade snapshot"
+    );
+    let els = paint_elements(
+        &mut state,
+        &output,
+        Instant::now() + Duration::from_millis(60),
+    );
+    assert!(
+        els.iter().all(|el| !fade_ids.contains(&el.id)),
+        "frozen theme_fade picture must not paint over live Overview"
+    );
+
+    drop((state, event_loop));
+    client.join().expect("client");
+}
