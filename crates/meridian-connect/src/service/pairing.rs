@@ -10,7 +10,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{
-    PairingSessionInfo, ServiceError, ServiceEvent, ServiceInner, dial_tcp,
+    PairingSessionInfo, ServiceError, ServiceEvent, ServiceInner, dial_tcp, ensure_session,
     resolve_socket_addr_async,
 };
 use crate::{
@@ -204,6 +204,7 @@ fn finalize_committed_pair(
             .insert(outcome.peer_id.clone(), outcome.listen_port);
     }
     let peer_name = device.name.clone();
+    guard.reconnect_backoff.remove(&device.id);
     guard.paired_cache.insert(device.id.clone(), device);
     guard.emit(&ServiceEvent::PairingStateChanged {
         session_id,
@@ -407,17 +408,21 @@ pub(super) async fn pair_with_address_inner(
     .await
     .map_err(|_| ServiceError::Stopped)??;
 
-    let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
-    let recorded_port = if outcome.listen_port > 0 {
-        outcome.listen_port
-    } else {
-        port
-    };
-    guard
-        .known_ports
-        .insert(outcome.peer_id.clone(), recorded_port);
-    guard.paired_cache.insert(device.id.clone(), device.clone());
-    guard.emit(&ServiceEvent::DevicesChanged);
+    {
+        let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let recorded_port = if outcome.listen_port > 0 {
+            outcome.listen_port
+        } else {
+            port
+        };
+        guard
+            .known_ports
+            .insert(outcome.peer_id.clone(), recorded_port);
+        guard.reconnect_backoff.remove(&device.id);
+        guard.paired_cache.insert(device.id.clone(), device.clone());
+        guard.emit(&ServiceEvent::DevicesChanged);
+    }
+    let _ = ensure_session(inner, &device.id).await;
     Ok(device)
 }
 

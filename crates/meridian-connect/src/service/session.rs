@@ -160,6 +160,7 @@ fn register_session(
             stop,
         },
     );
+    guard.reconnect_backoff.remove(peer_id);
     let hello = SessionHello {
         protocol_version: PROTOCOL_VERSION,
         device_name: guard.effective_name(),
@@ -327,6 +328,13 @@ fn teardown_session(inner: &Arc<Mutex<ServiceInner>>, peer_id: &str, session_id:
     }
     if let Some(session) = guard.sessions.remove(peer_id) {
         session.stop.close();
+    }
+    if guard.config.enabled && guard.paired_cache.contains_key(peer_id) {
+        guard.reconnect_backoff.insert(
+            peer_id.to_owned(),
+            super::discovery::PeerBackoff::initial(Instant::now()),
+        );
+        guard.wake_reconnect();
     }
     guard.abort_peer_transfers(peer_id, "peer disconnected");
     guard.emit(&ServiceEvent::DevicesChanged);

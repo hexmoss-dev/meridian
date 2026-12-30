@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use async_channel::Receiver;
+use async_channel::{Receiver, Sender};
 use async_io::{Async, Timer};
 use futures_util::{
     AsyncReadExt,
@@ -26,7 +26,7 @@ use rustix::net::{
 
 use super::{
     MAX_ACTIVE_SESSIONS, ServiceError, ServiceInner,
-    discovery::{run_mdns_loop, run_tailscale_probe_loop},
+    discovery::{run_mdns_loop, run_peer_reconnect_loop},
     pairing::{handle_incoming_pair_request, handle_incoming_pairing},
     session::{SessionChannels, spawn_session},
 };
@@ -93,19 +93,19 @@ pub(super) fn start_network_tasks(inner: &Arc<Mutex<ServiceInner>>) -> Result<()
     let (listener_stop, listener_stop_rx) = async_channel::bounded::<()>(1);
     let (mdns_stop, mdns_stop_rx) = async_channel::bounded::<()>(1);
     let (mdns_refresh, mdns_refresh_rx) = async_channel::bounded::<()>(4);
-    let (ts_stop, ts_stop_rx) = async_channel::bounded::<()>(1);
+    let (reconnect_stop, reconnect_stop_rx) = async_channel::bounded::<()>(1);
+    let (reconnect_wake, reconnect_wake_rx) = async_channel::bounded::<()>(1);
 
     {
         let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.stop_network_tasks();
         guard.listen_port = actual_port;
         guard.listener_stop = Some(listener_stop);
+        guard.reconnect_stop = Some(reconnect_stop);
+        guard.reconnect_wake = Some(reconnect_wake);
         if enable_mdns {
             guard.mdns_stop = Some(mdns_stop);
             guard.mdns_refresh = Some(mdns_refresh);
-        }
-        if enable_ts {
-            guard.tailscale_stop = Some(ts_stop);
         }
     }
 
@@ -119,12 +119,16 @@ pub(super) fn start_network_tasks(inner: &Arc<Mutex<ServiceInner>>) -> Result<()
             run_mdns_loop(mdns_inner, mdns_stop_rx, mdns_refresh_rx).await;
         });
     }
-    if enable_ts {
-        let ts_inner = Arc::clone(inner);
-        meridian_loop::spawn(async move {
-            run_tailscale_probe_loop(ts_inner, ts_stop_rx).await;
-        });
-    }
+    let reconnect_inner = Arc::clone(inner);
+    meridian_loop::spawn(async move {
+        run_peer_reconnect_loop(
+            reconnect_inner,
+            reconnect_stop_rx,
+            reconnect_wake_rx,
+            enable_ts,
+        )
+        .await;
+    });
     Ok(())
 }
 
@@ -251,6 +255,79 @@ async fn handle_incoming_session(
     }
 }
 
+pub(super) struct InFlightDial {
+    pub(super) token: u64,
+    _done_tx: Sender<()>,
+    done_rx: Receiver<()>,
+}
+
+pub(super) struct DialGuard {
+    inner: Arc<Mutex<ServiceInner>>,
+    device_id: String,
+    token: u64,
+}
+
+impl Drop for DialGuard {
+    fn drop(&mut self) {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard
+            .in_flight_dials
+            .get(&self.device_id)
+            .is_some_and(|dial| dial.token == self.token)
+        {
+            guard.in_flight_dials.remove(&self.device_id);
+        }
+    }
+}
+
+pub(super) enum DialReservation {
+    Active(SessionChannels),
+    Wait(Receiver<()>),
+    Dial(DialGuard),
+}
+
+fn active_session_channels(guard: &ServiceInner, device_id: &str) -> Option<SessionChannels> {
+    guard
+        .sessions
+        .get(device_id)
+        .filter(|session| !session.channels.control.is_closed())
+        .map(|session| session.channels.clone())
+}
+
+pub(super) fn reserve_dial(
+    inner: &Arc<Mutex<ServiceInner>>,
+    device_id: &str,
+) -> Result<DialReservation, ServiceError> {
+    let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
+    if !guard.config.enabled {
+        return Err(ServiceError::Disabled);
+    }
+    if !guard.paired_cache.contains_key(device_id) {
+        return Err(ServiceError::NotPaired(device_id.to_owned()));
+    }
+    if let Some(active) = active_session_channels(&guard, device_id) {
+        return Ok(DialReservation::Active(active));
+    }
+    if let Some(in_flight) = guard.in_flight_dials.get(device_id) {
+        return Ok(DialReservation::Wait(in_flight.done_rx.clone()));
+    }
+    let token = guard.allocate_dial_token();
+    let (done_tx, done_rx) = async_channel::bounded(1);
+    guard.in_flight_dials.insert(
+        device_id.to_owned(),
+        InFlightDial {
+            token,
+            _done_tx: done_tx,
+            done_rx,
+        },
+    );
+    Ok(DialReservation::Dial(DialGuard {
+        inner: Arc::clone(inner),
+        device_id: device_id.to_owned(),
+        token,
+    }))
+}
+
 pub(super) async fn ensure_session(
     inner: &Arc<Mutex<ServiceInner>>,
     device_id: &str,
@@ -260,10 +337,15 @@ pub(super) async fn ensure_session(
             "invalid device id".to_owned(),
         ));
     }
+    let _dial_guard = match reserve_dial(inner, device_id)? {
+        DialReservation::Active(channels) => return Ok(channels),
+        DialReservation::Wait(rx) => {
+            let _ = rx.recv().await;
+            return after_in_flight_dial(inner, device_id);
+        }
+        DialReservation::Dial(guard) => guard,
+    };
     let (identity, mut candidates, hostnames, port) = collect_peer_targets(inner, device_id)?;
-    if let Some(active) = existing_session_channels(inner, device_id) {
-        return Ok(active);
-    }
     for host in hostnames {
         if let Ok(addr) = resolve_socket_addr_async(&host, port).await
             && !candidates.contains(&addr)
@@ -271,13 +353,38 @@ pub(super) async fn ensure_session(
             candidates.push(addr);
         }
     }
+    dial_candidates(inner, &identity, device_id, &candidates).await
+}
 
-    for addr in candidates {
+fn after_in_flight_dial(
+    inner: &Arc<Mutex<ServiceInner>>,
+    device_id: &str,
+) -> Result<SessionChannels, ServiceError> {
+    let guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
+    if !guard.config.enabled {
+        return Err(ServiceError::Disabled);
+    }
+    if let Some(active) = active_session_channels(&guard, device_id) {
+        return Ok(active);
+    }
+    Err(ServiceError::Unreachable(device_id.to_owned()))
+}
+
+async fn dial_candidates(
+    inner: &Arc<Mutex<ServiceInner>>,
+    identity: &crate::identity::Identity,
+    device_id: &str,
+    candidates: &[SocketAddr],
+) -> Result<SessionChannels, ServiceError> {
+    for &addr in candidates {
+        if let Some(active) = existing_session_channels(inner, device_id) {
+            return Ok(active);
+        }
         let Ok(stream) = dial_tcp(addr).await else {
             continue;
         };
         let lookup_inner = Arc::clone(inner);
-        let auth = crypto::connect_authenticated(stream, &identity, Some(device_id), move |key| {
+        let auth = crypto::connect_authenticated(stream, identity, Some(device_id), move |key| {
             let guard = lookup_inner.lock().unwrap_or_else(PoisonError::into_inner);
             guard
                 .config
@@ -288,6 +395,9 @@ pub(super) async fn ensure_session(
         .await;
         match auth {
             Ok((encrypted, device)) => {
+                if let Some(active) = existing_session_channels(inner, device_id) {
+                    return Ok(active);
+                }
                 if let Some(channels) = spawn_session(Arc::clone(inner), &device, addr, encrypted) {
                     return Ok(channels);
                 }
@@ -301,16 +411,12 @@ pub(super) async fn ensure_session(
     Err(ServiceError::Unreachable(device_id.to_owned()))
 }
 
-fn existing_session_channels(
+pub(super) fn existing_session_channels(
     inner: &Arc<Mutex<ServiceInner>>,
     device_id: &str,
 ) -> Option<SessionChannels> {
     let guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
-    guard
-        .sessions
-        .get(device_id)
-        .filter(|session| !session.channels.control.is_closed())
-        .map(|session| session.channels.clone())
+    active_session_channels(&guard, device_id)
 }
 
 fn collect_peer_targets(
@@ -324,15 +430,22 @@ fn collect_peer_targets(
     let Some(device) = guard.paired_cache.get(device_id) else {
         return Err(ServiceError::NotPaired(device_id.to_owned()));
     };
-    let mut direct = Vec::new();
-    if let Some(found) = guard.discovery.get(device_id, Instant::now()) {
-        direct.push(SocketAddr::V4(SocketAddrV4::new(found.address, found.port)));
-    }
-    let port = guard
-        .known_ports
-        .get(device_id)
-        .copied()
+    let discovered = guard.discovery.get(device_id, Instant::now());
+    let port = discovered
+        .as_ref()
+        .map(|found| found.port)
+        .filter(|&p| p > 0)
+        .or_else(|| guard.known_ports.get(device_id).copied())
         .unwrap_or(DEFAULT_PORT);
+    let mut direct = Vec::new();
+    if let Some(found) = discovered {
+        for ip in found.addresses {
+            let addr = SocketAddr::V4(SocketAddrV4::new(ip, found.port));
+            if !direct.contains(&addr) {
+                direct.push(addr);
+            }
+        }
+    }
     let mut hostnames = Vec::new();
     for address in device
         .lan_addresses

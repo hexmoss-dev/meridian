@@ -1195,3 +1195,252 @@ fn loopback_clipboard_png_sync_and_lock_pause() {
         ));
     });
 }
+
+#[test]
+fn loopback_pairing_connects_session_immediately_for_both_sides() {
+    block_on(async {
+        let alpha = TestNode::new("Alpha", DeviceKind::Laptop, true);
+        let beta = TestNode::new("Beta", DeviceKind::Desktop, true);
+        let alpha_events = alpha.service.handle().subscribe();
+        let beta_events = beta.service.handle().subscribe();
+
+        pair_nodes(&alpha, &beta).await;
+
+        if alpha.service.handle().list_online_devices().is_empty() {
+            let ready =
+                next_event_matching(&alpha_events, Duration::from_secs(2), |event| match event {
+                    ServiceEvent::DevicesChanged
+                        if !alpha.service.handle().list_online_devices().is_empty() =>
+                    {
+                        Some(())
+                    }
+                    _ => None,
+                })
+                .await;
+            assert_eq!(ready, Some(()), "Alpha should become online after pairing");
+        }
+        if beta.service.handle().list_online_devices().is_empty() {
+            let ready =
+                next_event_matching(&beta_events, Duration::from_secs(2), |event| match event {
+                    ServiceEvent::DevicesChanged
+                        if !beta.service.handle().list_online_devices().is_empty() =>
+                    {
+                        Some(())
+                    }
+                    _ => None,
+                })
+                .await;
+            assert_eq!(ready, Some(()), "Beta should become online after pairing");
+        }
+        assert_eq!(alpha.service.handle().list_online_devices().len(), 1);
+        assert_eq!(beta.service.handle().list_online_devices().len(), 1);
+    });
+}
+
+#[test]
+fn loopback_paired_lan_peer_connects_automatically_on_startup() {
+    block_on(async {
+        let alpha_root = tempfile::tempdir().expect("tempdir");
+        let alpha_paired_dir = alpha_root.path().join("paired");
+        let alpha_receive_dir = alpha_root.path().join("receive");
+        let beta = TestNode::new("Beta", DeviceKind::Desktop, true);
+        let beta_port = beta.service.handle().listen_port();
+        let beta_id = beta.service.handle().device_id();
+
+        let spawn_alpha = || {
+            let store = PairedStore::in_directory(alpha_paired_dir.clone());
+            let config = Connectivity {
+                enabled: true,
+                device_name: "Alpha".to_owned(),
+                receive_dir: alpha_receive_dir.to_string_lossy().into_owned(),
+                ..Connectivity::default()
+            };
+            ThreadedService::spawn(ServiceOptions {
+                store,
+                config,
+                device_kind: DeviceKind::Laptop,
+                bind_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
+                enable_mdns: false,
+                enable_tailscale_probe: false,
+            })
+            .expect("spawn Alpha")
+        };
+
+        // Pair Alpha and Beta, then shut down Alpha while preserving its trust store
+        // with Beta's exact loopback port.
+        let alpha_initial = spawn_alpha();
+        let pairing = beta.service.handle().start_pairing().await.unwrap();
+        let mut device = alpha_initial
+            .handle()
+            .pair_with_address("127.0.0.1".to_owned(), beta_port, pairing.code)
+            .await
+            .unwrap();
+        drop(alpha_initial);
+
+        device.lan_addresses = vec![format!("127.0.0.1:{beta_port}")];
+        PairedStore::in_directory(alpha_paired_dir.clone())
+            .save(&device)
+            .expect("save paired peer with loopback port");
+
+        // Starting a fresh Alpha instance must auto-connect to Beta without manual connect_peer.
+        let alpha_restarted = spawn_alpha();
+        let alpha_events = alpha_restarted.handle().subscribe();
+        if alpha_restarted.handle().list_online_devices().is_empty() {
+            let ready =
+                next_event_matching(&alpha_events, Duration::from_secs(3), |event| match event {
+                    ServiceEvent::DevicesChanged
+                        if !alpha_restarted.handle().list_online_devices().is_empty() =>
+                    {
+                        Some(())
+                    }
+                    _ => None,
+                })
+                .await;
+            assert_eq!(ready, Some(()), "Alpha should auto-connect on startup");
+        }
+        let online = alpha_restarted.handle().list_online_devices();
+        assert_eq!(online.len(), 1);
+        assert_eq!(online[0].device.id, beta_id);
+    });
+}
+
+#[test]
+fn loopback_ensure_session_skips_unreachable_addresses_and_falls_back() {
+    block_on(async {
+        let alpha_root = tempfile::tempdir().expect("tempdir");
+        let alpha_paired_dir = alpha_root.path().join("paired");
+        let alpha_receive_dir = alpha_root.path().join("receive");
+        let beta = TestNode::new("Beta", DeviceKind::Desktop, true);
+        let beta_port = beta.service.handle().listen_port();
+        let beta_id = beta.service.handle().device_id();
+
+        // Reserve a closed localhost port to simulate a dead virtual bridge address ahead
+        // of the reachable LAN address.
+        let dead_listener =
+            TcpListener::bind(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+
+        let spawn_alpha = |enabled: bool| {
+            let store = PairedStore::in_directory(alpha_paired_dir.clone());
+            let config = Connectivity {
+                enabled,
+                device_name: "Alpha".to_owned(),
+                receive_dir: alpha_receive_dir.to_string_lossy().into_owned(),
+                ..Connectivity::default()
+            };
+            ThreadedService::spawn(ServiceOptions {
+                store,
+                config,
+                device_kind: DeviceKind::Laptop,
+                bind_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
+                enable_mdns: false,
+                enable_tailscale_probe: false,
+            })
+            .expect("spawn Alpha")
+        };
+
+        let alpha_initial = spawn_alpha(true);
+        let pairing = beta.service.handle().start_pairing().await.unwrap();
+        let mut device = alpha_initial
+            .handle()
+            .pair_with_address("127.0.0.1".to_owned(), beta_port, pairing.code)
+            .await
+            .unwrap();
+        drop(alpha_initial);
+
+        device.lan_addresses = vec![dead_addr.to_string(), format!("127.0.0.1:{beta_port}")];
+        PairedStore::in_directory(alpha_paired_dir.clone())
+            .save(&device)
+            .expect("save paired peer with dead + live addresses");
+
+        let alpha_restarted = spawn_alpha(true);
+        alpha_restarted
+            .handle()
+            .connect_peer(beta_id.clone())
+            .await
+            .expect("connect_peer should skip the dead address and connect to the live one");
+        let online = alpha_restarted.handle().list_online_devices();
+        assert_eq!(online.len(), 1);
+        assert_eq!(online[0].device.id, beta_id);
+        assert_eq!(online[0].port, beta_port);
+    });
+}
+
+#[test]
+fn loopback_concurrent_connect_peer_deduplicates_in_flight_dials() {
+    block_on(async {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let paired_dir = root.path().join("paired");
+        let peer_root = tempfile::tempdir().expect("peer tempdir");
+        let peer_identity =
+            Identity::load(&PairedStore::in_directory(peer_root.path().join("paired")))
+                .expect("peer identity");
+
+        // Custom counting listener that holds the TCP socket briefly before closing so
+        // concurrent connect_peer calls overlap while the first dial is in flight.
+        let listener =
+            TcpListener::bind(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let listener_addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_bg = Arc::clone(&accepts);
+        let server_thread = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_millis(600);
+            let mut held = Vec::new();
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        accepts_bg.fetch_add(1, Ordering::AcqRel);
+                        held.push(stream);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            drop(held);
+        });
+
+        let mut peer_device = meridian_paired::PairedDevice::new(
+            peer_identity.public_key(),
+            "SlowPeer",
+            DeviceKind::Desktop,
+        );
+        peer_device.lan_addresses = vec![listener_addr.to_string()];
+        let store = PairedStore::in_directory(paired_dir);
+        store.save(&peer_device).expect("save peer");
+
+        let alpha = ThreadedService::spawn(ServiceOptions {
+            store,
+            config: Connectivity {
+                enabled: true,
+                device_name: "Alpha".to_owned(),
+                ..Connectivity::default()
+            },
+            device_kind: DeviceKind::Laptop,
+            bind_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
+            enable_mdns: false,
+            enable_tailscale_probe: false,
+        })
+        .expect("spawn Alpha");
+
+        let calls: Vec<_> = (0..6)
+            .map(|_| alpha.handle().connect_peer(peer_device.id.clone()))
+            .collect();
+        let results = join_all(calls).await;
+        assert!(results.iter().all(Result::is_err));
+        server_thread.join().unwrap();
+        assert_eq!(
+            accepts.load(Ordering::Acquire),
+            1,
+            "6 concurrent connect_peer calls must produce only 1 TCP dial"
+        );
+    });
+}
