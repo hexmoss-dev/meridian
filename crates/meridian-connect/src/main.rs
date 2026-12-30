@@ -55,7 +55,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let transfers_bridge = TransfersBridge::start(session.clone(), service.clone());
     let wayland_clip = start_clipboard_bridge(&initial, &service);
     let _lock_follower = follow_lock_state(service.clone());
-    spawn_config_watcher(&store, service.clone(), wayland_clip.clone());
+    let _config_follower = spawn_config_watcher(&store, service.clone(), wayland_clip.clone());
     spawn_event_dispatcher(
         service.clone(),
         session.clone(),
@@ -156,30 +156,20 @@ fn spawn_config_watcher(
     store: &Store,
     service: ServiceHandle,
     wayland_clip: Option<Rc<WaylandClipboard>>,
-) {
-    let Ok(watcher) = store.watch() else {
+) -> Option<meridian_loop::Source> {
+    let (notify_tx, notify_rx) = async_channel::bounded::<()>(1);
+    let source = meridian_loop::follow(store, &[Connectivity::NAME], move |_| {
+        let _ = notify_tx.try_send(());
+    });
+    if source.is_none() {
         tracing::warn!("cannot watch connectivity.toml for live updates");
-        return;
-    };
-    let (tx, rx) = async_channel::bounded::<Connectivity>(4);
-    let watch_store = store.clone();
-    let _ = std::thread::Builder::new()
-        .name("connect-config".to_owned())
-        .spawn(move || {
-            let mut watcher = watcher;
-            loop {
-                let changed = watcher.changed();
-                if changed.is_every() || changed.names().any(|name| name == Connectivity::NAME) {
-                    let next = watch_store.get::<Connectivity>();
-                    if tx.send_blocking(next).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
+        return None;
+    }
 
+    let watch_store = store.clone();
     meridian_loop::spawn(async move {
-        while let Ok(next) = rx.recv().await {
+        while notify_rx.recv().await.is_ok() {
+            let next = watch_store.get::<Connectivity>();
             if let Some(clip) = &wayland_clip {
                 let cfg = ClipboardConfig {
                     images_enabled: next.clipboard_images,
@@ -192,6 +182,7 @@ fn spawn_config_watcher(
             }
         }
     });
+    source
 }
 
 fn spawn_event_dispatcher(
@@ -234,3 +225,6 @@ fn spawn_event_dispatcher(
         }
     });
 }
+
+#[cfg(test)]
+mod tests;
