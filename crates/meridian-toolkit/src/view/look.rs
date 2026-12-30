@@ -379,7 +379,6 @@ pub(crate) struct Look {
     pub(crate) fade: Option<FadeTransition>,
     pub(crate) fade_on_load: Option<Spring>,
     pub(crate) held: Option<Point>,
-    pub(crate) follow_sibling: Option<std::num::NonZeroU16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -452,7 +451,6 @@ impl Look {
         drop_border: None,
         opacity: 1.0,
         keep_opacity_when_disabled: false,
-        follow_sibling: None,
         glass: None,
         glass_scope: None,
         box_shadow: None,

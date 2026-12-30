@@ -509,3 +509,45 @@ fn tab_bar_arrow_keys_step_strictly_across_tabs_skipping_close_buttons() {
     driver.shortcut("Return");
     assert_eq!(driver.with(|s| s.active), 1);
 }
+
+#[test]
+fn tab_bar_uses_filled_active_pill_without_underline_indicator() {
+    let make = |shown: usize| -> View<usize> {
+        tab_bar_items(
+            [
+                TabItem::new("First").key(1_u64),
+                TabItem::new("Second").key(2_u64),
+                TabItem::new("Third").key(3_u64),
+            ],
+            shown,
+            |i| i,
+            |i| 10 + i,
+        )
+        .into()
+    };
+
+    let root = drawn(make(0), 600.0, 50.0);
+    assert!(
+        !find_key(&root, Key::of("tab-active-indicator")),
+        "TabBar must not render an active-tab underline indicator"
+    );
+    let mut tabs = Vec::new();
+    find_tabs(&root, Frame::SURFACE, &mut tabs);
+    assert_eq!(tabs.len(), 3);
+    assert!(
+        tabs[0].1.look.fill.is_some(),
+        "active tab must render its filled capsule surface"
+    );
+    assert!(
+        tabs[1].1.look.fill.is_none() && tabs[2].1.look.fill.is_none(),
+        "inactive tabs must stay unfilled at rest"
+    );
+
+    let root = drawn(make(1), 600.0, 50.0);
+    assert!(!find_key(&root, Key::of("tab-active-indicator")));
+    tabs.clear();
+    find_tabs(&root, Frame::SURFACE, &mut tabs);
+    assert!(tabs[0].1.look.fill.is_none());
+    assert!(tabs[1].1.look.fill.is_some());
+    assert!(tabs[2].1.look.fill.is_none());
+}

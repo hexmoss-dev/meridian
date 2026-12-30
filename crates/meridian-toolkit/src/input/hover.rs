@@ -392,9 +392,6 @@ fn mark_in<M>(
             within |= child_within;
             dirty |= child_dirty;
         }
-        let (follow_within, follow_dirty) = sync_follow_siblings(node);
-        within |= follow_within;
-        dirty |= follow_dirty;
     }
     if dirty {
         node.sent.subtree_clean = false;
@@ -410,33 +407,6 @@ fn mark_in<M>(
             || within,
         dirty,
     )
-}
-
-fn sync_follow_siblings<M>(node: &mut Node<M>) -> (bool, bool) {
-    if !matches!(node.shown, Shown::Overlay) || node.children.len() < 2 {
-        return (false, false);
-    }
-    let (first, rest) = node.children.split_at_mut(1);
-    let row = &first[0];
-    let mut within = false;
-    let mut dirty = false;
-    for child in rest {
-        let Some(target_idx) = child.look.follow_sibling else {
-            continue;
-        };
-        let drag_x = row
-            .children
-            .get((target_idx.get() - 1) as usize)
-            .and_then(|target| target.touched.lens_drag_x)
-            .map(|bits| (f32::from_bits(bits) + row.place.x + child.layout.margin.left).to_bits());
-        if child.touched.lens_drag_x != drag_x {
-            child.touched.lens_drag_x = drag_x;
-            child.sent.subtree_clean = false;
-            dirty = true;
-        }
-        within |= drag_x.is_some();
-    }
-    (within, dirty)
 }
 
 fn node_holds_lens_press<M>(node: &Node<M>) -> bool {
