@@ -177,3 +177,20 @@ fn authenticated_session_rejects_unpaired_and_transfers_multi_chunk_frames() {
         assert!(matches!(recv, Err(CryptoError::FrameTooLarge { .. })));
     });
 }
+
+#[test]
+fn prepare_spake_responder_rejects_wrong_prefix_and_non_point() {
+    let wrong_prefix = [b'B'; SPAKE_MESSAGE_BYTES];
+    assert!(matches!(
+        prepare_spake_responder("123456", &wrong_prefix),
+        Err(CryptoError::WrongCode)
+    ));
+
+    let mut non_point = [0_u8; SPAKE_MESSAGE_BYTES];
+    non_point[0] = b'A';
+    non_point[1] = 0x02;
+    assert!(matches!(
+        prepare_spake_responder("123456", &non_point),
+        Err(CryptoError::WrongCode)
+    ));
+}

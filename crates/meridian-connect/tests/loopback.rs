@@ -1548,3 +1548,192 @@ fn single_wrong_code_invalidates_session_and_retry_uses_fresh_code() {
         assert_eq!(paired.id, beta.service.handle().device_id());
     });
 }
+
+#[test]
+fn junk_pair_connections_do_not_burn_active_pairing_attempt() {
+    use futures_util::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    block_on(async {
+        let alpha = TestNode::new("Alpha", DeviceKind::Laptop, true);
+        let beta = TestNode::new("Beta", DeviceKind::Desktop, true);
+        let beta_port = beta.service.handle().listen_port();
+        let beta_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, beta_port));
+
+        let pairing = beta
+            .service
+            .handle()
+            .start_pairing()
+            .await
+            .expect("start pairing");
+
+        // 1. 1-byte MODE_PAIR followed by immediate EOF.
+        {
+            let mut s = Async::<TcpStream>::connect(beta_addr).await.unwrap();
+            s.write_all(&[crypto::MODE_PAIR]).await.unwrap();
+            s.flush().await.unwrap();
+        }
+        // 2. MODE_PAIR followed by truncated msg_a packet.
+        {
+            let mut s = Async::<TcpStream>::connect(beta_addr).await.unwrap();
+            s.write_all(&[crypto::MODE_PAIR, 0x00, 33, b'A', 0x01, 0x02])
+                .await
+                .unwrap();
+            s.flush().await.unwrap();
+        }
+        // 3. MODE_PAIR followed by wrong-side-prefix 33-byte msg_a.
+        {
+            let mut s = Async::<TcpStream>::connect(beta_addr).await.unwrap();
+            let mut payload = vec![crypto::MODE_PAIR, 0x00, 33];
+            payload.extend_from_slice(&[b'B'; 33]);
+            s.write_all(&payload).await.unwrap();
+            s.flush().await.unwrap();
+            let mut buf = [0_u8; 1];
+            let _ = s.read(&mut buf).await;
+        }
+        // 4. MODE_PAIR followed by non-point 33-byte msg_a (y = 2 is not on Ed25519).
+        {
+            let mut s = Async::<TcpStream>::connect(beta_addr).await.unwrap();
+            let mut payload = vec![crypto::MODE_PAIR, 0x00, 33, b'A', 0x02];
+            payload.extend_from_slice(&[0x00_u8; 31]);
+            s.write_all(&payload).await.unwrap();
+            s.flush().await.unwrap();
+            let mut buf = [0_u8; 1];
+            let _ = s.read(&mut buf).await;
+        }
+
+        Timer::after(Duration::from_millis(100)).await;
+
+        let paired = alpha
+            .service
+            .handle()
+            .pair_with_address("127.0.0.1".to_owned(), beta_port, pairing.code)
+            .await;
+        assert!(
+            paired.is_ok(),
+            "junk MODE_PAIR probes must not cancel the active pairing session: {paired:?}"
+        );
+
+        // A real peer with a wrong code must still consume the single attempt and lock out retries.
+        let second = beta
+            .service
+            .handle()
+            .start_pairing()
+            .await
+            .expect("start second pairing");
+        let wrong_code = if second.code == "000000" {
+            "111111"
+        } else {
+            "000000"
+        };
+        let stranger = TestNode::new("Stranger", DeviceKind::Phone, true);
+        let wrong_err = stranger
+            .service
+            .handle()
+            .pair_with_address("127.0.0.1".to_owned(), beta_port, wrong_code.to_owned())
+            .await;
+        assert!(matches!(
+            wrong_err,
+            Err(ServiceError::Crypto(CryptoError::WrongCode))
+        ));
+        let locked_err = stranger
+            .service
+            .handle()
+            .pair_with_address("127.0.0.1".to_owned(), beta_port, second.code)
+            .await;
+        assert!(matches!(
+            locked_err,
+            Err(ServiceError::Crypto(
+                CryptoError::NotPairing | CryptoError::TooManyAttempts
+            ))
+        ));
+    });
+}
+
+#[test]
+fn silent_connection_drops_after_mode_timeout_and_per_ip_cap_isolates_peers() {
+    use futures_util::AsyncReadExt as _;
+
+    block_on(async {
+        let beta = TestNode::with_bind(
+            "Beta",
+            DeviceKind::Desktop,
+            true,
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)),
+        );
+        let beta_port = beta.service.handle().listen_port();
+        let target = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, beta_port));
+
+        let connect_from = |local_ip: Ipv4Addr| -> Async<TcpStream> {
+            let sock = rustix::net::socket_with(
+                rustix::net::AddressFamily::INET,
+                rustix::net::SocketType::STREAM,
+                rustix::net::SocketFlags::CLOEXEC,
+                None,
+            )
+            .expect("socket");
+            rustix::net::bind(
+                &sock,
+                &rustix::net::SocketAddrAny::from(SocketAddr::V4(SocketAddrV4::new(local_ip, 0))),
+            )
+            .expect("bind local loopback IP");
+            rustix::net::connect(&sock, &rustix::net::SocketAddrAny::from(target))
+                .expect("connect");
+            let std_stream = TcpStream::from(sock);
+            std_stream.set_nonblocking(true).expect("nonblocking");
+            Async::new(std_stream).expect("async tcp")
+        };
+
+        // Hold all 4 per-IP pending handshake slots from 127.0.0.1 without sending any bytes.
+        let started = std::time::Instant::now();
+        let mut held: Vec<Async<TcpStream>> =
+            (0..4).map(|_| connect_from(Ipv4Addr::LOCALHOST)).collect();
+        Timer::after(Duration::from_millis(50)).await;
+
+        // A 5th connection from 127.0.0.1 must be dropped immediately by the per-IP cap.
+        let mut fifth = connect_from(Ipv4Addr::LOCALHOST);
+        let mut byte = [0_u8; 1];
+        let fifth_read = fifth.read(&mut byte);
+        let fast_limit = Timer::after(Duration::from_millis(500));
+        pin_mut!(fifth_read, fast_limit);
+        match select(fifth_read, fast_limit).await {
+            Either::Left((Ok(0) | Err(_), _)) => {}
+            other => panic!("5th pending connection from same IP must drop immediately: {other:?}"),
+        }
+
+        // A second IP (127.0.0.2) must still complete pairing while 127.0.0.1 is saturated.
+        let pairing = beta
+            .service
+            .handle()
+            .start_pairing()
+            .await
+            .expect("start pairing");
+        let other_dir = tempfile::tempdir().expect("tempdir");
+        let other_id = Identity::load_in(other_dir.path()).expect("identity");
+        let other_hello = crypto::PairHello {
+            name: "OtherIP".to_owned(),
+            kind: DeviceKind::Laptop,
+            listen_port: 0,
+        };
+        let other_stream = connect_from(Ipv4Addr::new(127, 0, 0, 2));
+        let paired =
+            crypto::pair_initiate(other_stream, &other_id, &other_hello, &pairing.code).await;
+        assert!(
+            paired.is_ok(),
+            "distinct peer IP must not be starved by 127.0.0.1's pending cap: {paired:?}"
+        );
+
+        // Silent sockets must be dropped by MODE_BYTE_TIMEOUT (3 s), well before HANDSHAKE_TIMEOUT (15 s).
+        let read_eof = held[0].read(&mut byte);
+        let timeout_budget = Timer::after(Duration::from_secs(6));
+        pin_mut!(read_eof, timeout_budget);
+        match select(read_eof, timeout_budget).await {
+            Either::Left((Ok(0) | Err(_), _)) => {}
+            other => panic!("silent socket was not closed after MODE_BYTE_TIMEOUT: {other:?}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "silent socket should close around 3s MODE_BYTE_TIMEOUT, elapsed {:?}",
+            started.elapsed()
+        );
+    });
+}

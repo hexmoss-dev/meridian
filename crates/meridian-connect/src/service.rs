@@ -10,10 +10,7 @@ use std::{
     io,
     net::{Ipv6Addr, SocketAddr, SocketAddrV6},
     path::PathBuf,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -27,7 +24,10 @@ use meridian_paired::{
 pub use self::handle::{ServiceHandle, ThreadedService};
 use self::{
     discovery::PeerBackoff,
-    net::{InFlightDial, dial_tcp, ensure_session, resolve_socket_addr_async, start_network_tasks},
+    net::{
+        InFlightDial, PendingHandshakes, dial_tcp, ensure_session, resolve_socket_addr_async,
+        start_network_tasks,
+    },
     pairing::{
         ActivePairing, OutboundPairRequest, PendingPairRequest, accept_pairing_request_inner,
         cancel_pairing_inner, confirm_pairing_inner, pair_with_address_inner,
@@ -180,7 +180,7 @@ struct ServiceInner {
     mdns_refresh: Option<Sender<()>>,
     reconnect_stop: Option<Sender<()>>,
     reconnect_wake: Option<Sender<()>>,
-    pending_handshakes: Arc<AtomicUsize>,
+    pending_handshakes: PendingHandshakes,
     next_session_id: u64,
     next_dial_token: u64,
     sessions: HashMap<String, ActiveSession>,
@@ -471,7 +471,7 @@ fn build_service_inner(options: ServiceOptions) -> Result<ServiceInner, ServiceE
         mdns_refresh: None,
         reconnect_stop: None,
         reconnect_wake: None,
-        pending_handshakes: Arc::new(AtomicUsize::new(0)),
+        pending_handshakes: PendingHandshakes::default(),
         next_session_id: 1,
         next_dial_token: 1,
         sessions: HashMap::new(),
