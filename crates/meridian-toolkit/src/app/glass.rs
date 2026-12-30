@@ -273,7 +273,6 @@ fn fold_scrim_light(raw_light: u8, scrim: Option<(u8, u8)>) -> u8 {
 struct ScrimState {
     luma: f32,
     alpha: f32,
-    has_image: bool,
     reached_glass: bool,
 }
 
@@ -318,9 +317,6 @@ fn walk_intra_canvas_backdrop<M>(
         return;
     }
     if width > 0.0 && height > 0.0 && rect_covers_center(rect, target) {
-        if matches!(node.shown, crate::tree::Shown::Picture(_)) {
-            state.has_image = true;
-        }
         let fill_color = match node.look.fill {
             Some(crate::view::Fill::Paint(crate::view::Paint::Color(color))) => Some(color),
             Some(crate::view::Fill::Gradient { top, bottom }) => Some([
@@ -360,7 +356,6 @@ fn intra_canvas_scrim<M>(root: &Node<M>, target: GaugeRect) -> Option<(u8, u8)> 
     let mut state = ScrimState {
         luma: 0.0,
         alpha: 0.0,
-        has_image: false,
         reached_glass: false,
     };
     walk_intra_canvas_backdrop(root, Frame::SURFACE, 1.0, target, &mut state);
@@ -370,23 +365,6 @@ fn intra_canvas_scrim<M>(root: &Node<M>, target: GaugeRect) -> Option<(u8, u8)> 
     let luma = (state.luma * 255.0).round().clamp(0.0, 255.0) as u8;
     let alpha = (state.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
     (alpha > 0).then_some((luma, alpha))
-}
-
-pub(crate) fn has_intra_canvas_image_behind_glass<M>(
-    root: &Node<M>,
-    surface_size: (u32, u32),
-) -> bool {
-    let Some(target) = active_glass_bounds(root, surface_size) else {
-        return false;
-    };
-    let mut state = ScrimState {
-        luma: 0.0,
-        alpha: 0.0,
-        has_image: false,
-        reached_glass: false,
-    };
-    walk_intra_canvas_backdrop(root, Frame::SURFACE, 1.0, target, &mut state);
-    state.has_image
 }
 
 pub(crate) fn next_probe_wake<M>(shown: &[Shown<M>]) -> Option<Instant> {
@@ -873,6 +851,16 @@ pub(crate) fn sync_shown_glass_gauge<M>(shown: &mut Shown<M>, base_style: &Style
         return;
     }
     let active = shown_glass_gauge_active(shown, base_style);
+    // ext-session-lock-v1 rejects commits without a mapped buffer, so lock
+    // surfaces stage gauge updates atomically on real drawn frames only.
+    if matches!(shown.surface, Shell::Lock { .. }) {
+        if !active && shown.glass_gauged.take().is_some() {
+            shown.glass_polarity.reset();
+            shown.glass_snap = false;
+        }
+        sync_popup_glass_gauges(&mut shown.drawn.popups, &shown.root, active);
+        return;
+    }
     let preserve_polarity = preserves_polarity_while_inactive(shown, base_style);
     if shown.told_behind.is_none() {
         let wanted = active
@@ -929,6 +917,16 @@ fn sync_popup_glass_gauges<M>(popups: &mut [Popup], root: &Node<M>, parent_activ
 /// Immediately clears any active glass gauges on `shown` and its popups.
 pub(crate) fn clear_shown_glass_gauge<M>(shown: &mut Shown<M>) {
     let probe_node = shown.glass_probe.reset();
+    if matches!(shown.surface, Shell::Lock { .. }) {
+        if let Some(node) = probe_node {
+            shown.drawn.ids.release(node);
+        }
+        shown.glass_gauged = None;
+        shown.glass_polarity.reset();
+        shown.glass_snap = false;
+        clear_popup_glass_gauges(&mut shown.drawn.popups);
+        return;
+    }
     if let Some(node) = probe_node
         && !shown.surface.closed()
     {

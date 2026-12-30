@@ -5,8 +5,8 @@ use meridian_toolkit::{
     Align, Context, Display, Paint, Side, View, WidgetLayout, WidgetLook, column, empty, overlay,
     style::{self, Scheme, Tier},
     surface::{
-        Anchor, Component, Glass, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
-        WidgetMaterial, WindowOptions, layer, window,
+        Anchor, Component, Glass, KeyboardInteractivity, Layer, LayerOptions, Locking, Running,
+        SessionLock, Surface, WidgetMaterial, WindowOptions, layer, lock_surface, window,
     },
 };
 
@@ -383,6 +383,142 @@ fn app_window_floating_glass_adapts_ink_while_keeping_window_theme() {
                 let pill_ink = shot.pixel(240, 300);
                 ground[0] <= 0x38 && ground[1] <= 0x38 && ground[2] <= 0x38 && is_dark_ink(pill_ink)
             },
+        );
+    })
+    .unwrap();
+}
+
+#[derive(Clone)]
+enum LockMsg {
+    Locked(Locking),
+    Glass(bool),
+    Hidden(bool),
+    DropSurface,
+    Unlock,
+}
+
+struct GlassLock {
+    lock: SessionLock,
+    output: String,
+    glass: bool,
+    hidden: bool,
+    show_surface: bool,
+    finished: bool,
+}
+
+impl Component for GlassLock {
+    type Message = LockMsg;
+
+    fn update(&mut self, message: LockMsg) {
+        match message {
+            LockMsg::Locked(Locking::Finished) => self.finished = true,
+            LockMsg::Locked(Locking::Locked) => {}
+            LockMsg::Glass(glass) => self.glass = glass,
+            LockMsg::Hidden(hidden) => self.hidden = hidden,
+            LockMsg::DropSurface => self.show_surface = false,
+            LockMsg::Unlock => self.lock.unlock(),
+        }
+    }
+
+    fn choices(&self, session: style::Choices) -> style::Choices {
+        style::Choices {
+            scheme: Scheme::Dark,
+            glass: self.glass,
+            ..session
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<LockMsg>> {
+        if !self.show_surface {
+            return Vec::new();
+        }
+        let swatch = empty()
+            .min_size(40.0, 40.0)
+            .background(Paint::Foreground(1.0))
+            .align(Align::Center, Align::Center);
+        let card = overlay![swatch]
+            .min_size(240.0, 160.0)
+            .radius(20.0)
+            .adaptive_bar()
+            .align(Align::Center, Align::Center);
+        let content = overlay![empty().background(WHITE), card];
+        vec![lock_surface(&self.lock, &self.output, content).hidden(self.hidden)]
+    }
+}
+
+#[test]
+fn lock_surface_with_adaptive_glass_never_commits_null_buffer() {
+    let session = Session::builder().dark().glass().start();
+    let compositor = session.compositor();
+    let output_name = compositor.outputs()[0].name.clone();
+    let (cx, cy) = (
+        compositor.outputs()[0].width / 2,
+        compositor.outputs()[0].height / 2,
+    );
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).unwrap();
+        let lost = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mark_lost = std::rc::Rc::clone(&lost);
+        display.on_lost(move || mark_lost.set(true));
+        let app = Running::new(&display, |sender| GlassLock {
+            lock: SessionLock::new(&display, &sender, LockMsg::Locked),
+            output: output_name.clone(),
+            glass: true,
+            hidden: false,
+            show_surface: true,
+            finished: false,
+        });
+        let sender = app.sender();
+
+        let assert_clean = |step: &str| {
+            if let Some(error) = display.connection().protocol_error() {
+                panic!("unexpected Wayland protocol error after {step}: {error}");
+            }
+        };
+
+        // Real lock surface with adaptive glass over solid white backdrop must
+        // lock cleanly and adapt ink to dark without triggering NullBuffer.
+        run_until(
+            "session locks cleanly with dark ink over white lock screen",
+            || {
+                app.with(|state| state.lock.locked() && !state.finished)
+                    && is_dark_ink(compositor.screenshot().pixel(cx, cy))
+            },
+        );
+        assert_clean("initial lock");
+
+        // Toggling hidden and glass on an active lock surface must never emit
+        // Edit::Root(None) or a bare null-buffer commit.
+        sender.send(LockMsg::Hidden(true));
+        turn_for(Duration::from_millis(80));
+        assert_clean("hide");
+        sender.send(LockMsg::Glass(false));
+        turn_for(Duration::from_millis(80));
+        assert_clean("disable glass");
+        sender.send(LockMsg::Hidden(false));
+        sender.send(LockMsg::Glass(true));
+        turn_for(Duration::from_millis(80));
+        assert_clean("restore glass");
+
+        // Retiring the lock surface before unlocking must not commit null buffer.
+        sender.send(LockMsg::DropSurface);
+        turn_for(Duration::from_millis(80));
+        assert_clean("retire");
+        assert!(
+            !lost.get() && app.with(|state| state.lock.locked() && !state.finished),
+            "lock surface must remain alive without protocol errors across hide/glass/retire"
+        );
+        sender.send(LockMsg::Unlock);
+        run_until("session unlocks cleanly", || {
+            app.with(|state| !state.lock.locked())
+        });
+        assert_clean("unlock");
+        assert!(!lost.get());
+        compositor.settle();
+        let pixel = compositor.screenshot().pixel(cx, cy);
+        assert!(
+            !(pixel[0] > 180 && pixel[1] < 40 && pixel[2] < 40),
+            "compositor must not be stuck on fail-closed red lock screen, got {pixel:?}"
         );
     })
     .unwrap();

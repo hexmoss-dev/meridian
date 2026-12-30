@@ -644,7 +644,8 @@ impl<M: 'static> Shown<M> {
         let Some(size) = self.size(typesetter) else {
             return;
         };
-        let shows = !self.hidden || self.leaving.is_some();
+        let shows =
+            matches!(&self.surface, Shell::Lock { .. }) || !self.hidden || self.leaving.is_some();
         // A window framed by the toolkit itself shows its view inside the
         // room for its shadow.
         let room = match &self.surface {
@@ -768,11 +769,9 @@ impl<M: 'static> Shown<M> {
         if !self.glass_probe.needs_check() {
             return false;
         }
-        let is_lock = matches!(&self.surface, Shell::Lock { .. });
         let eligible = match &self.surface {
             Shell::Layer { surface, .. } => !surface.covered(),
-            Shell::Lock { .. } => true,
-            Shell::Window { .. } | Shell::Copy { .. } => false,
+            Shell::Lock { .. } | Shell::Window { .. } | Shell::Copy { .. } => false,
         } && super::glass::surface_uses_dynamic_glass(&self.surface, base_style)
             && self.told_behind.is_none()
             && shows
@@ -793,13 +792,6 @@ impl<M: 'static> Shown<M> {
             };
             self.drawn
                 .allocate_with_file_pictures(&probe_on, &mut self.root, display, typesetter);
-            // A lock surface with an intra-canvas wallpaper image has nothing
-            // drawn behind it in the locked session; skip the empty-root probe
-            // so the real canvas draws first and its first reading crossfades.
-            if is_lock && super::glass::has_intra_canvas_image_behind_glass(&self.root, size) {
-                self.glass_probe = super::glass::GlassProbe::Done;
-                return false;
-            }
         }
         super::glass::probe_step(
             &mut self.glass_probe,
