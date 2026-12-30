@@ -1842,3 +1842,46 @@ fn overview_frosted_backdrop_never_exposes_fill_color_across_sdr_hdr_and_slots()
         }
     }
 }
+
+#[test]
+fn match_glass_tint_rejects_mismatched_fill_rotation() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((640, 400).into());
+    let pane_rect = Rectangle::new((120, 80).into(), (240, 120).into());
+    let fill_id = Id::new();
+    let pane_id = Id::new();
+    let bg_id = Id::new();
+    let mut fill = OutputElement::new(fill_id, pane_rect, Draw::Solid([0.1, 0.2, 0.3, 0.4]));
+    fill.set_rotation(crate::scene::Rotation::new(
+        0.15,
+        Point::from((240.0, 140.0)),
+    ));
+    let mut elements = vec![
+        fill,
+        OutputElement::new(pane_id, pane_rect, Draw::Solid([0.0; 4])),
+        OutputElement::new(bg_id, whole, Draw::Solid([0.2, 0.5, 0.8, 1.0])),
+    ];
+    let mut found = dock_glass_found(pane_rect);
+    found.index = 1;
+    found.behind = 2;
+    found.placed[0].radii = [0.0; 4];
+
+    let mut panes = Panes::default();
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 1.0),
+        vec![found],
+        ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut elements,
+    );
+    let kept_fill = elements
+        .iter()
+        .find(|el| el.id == fill_id)
+        .expect("fill element present");
+    assert!(
+        kept_fill.alpha > 0.0 && kept_fill.geometry.size == pane_rect.size,
+        "fill with different rotation than glass pane must not be absorbed as surface_tint"
+    );
+}

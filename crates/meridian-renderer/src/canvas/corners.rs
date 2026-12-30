@@ -14,6 +14,7 @@ use crate::{
     OutputElement,
     geometry::{Physical, Rectangle},
     rounded::Radii,
+    scene::Rotation,
 };
 
 type CornerSlots = [Option<Rectangle<i32, Physical>>; 4];
@@ -385,13 +386,20 @@ pub(super) fn cut_to(
     kept
 }
 
+fn local_area(element: &OutputElement) -> Option<Rectangle<i32, Physical>> {
+    match element.clip {
+        Some(clip) => element.geometry.intersection(clip),
+        None => (!element.geometry.is_empty()).then_some(element.geometry),
+    }
+}
+
 fn bake_deferred_corners(
     layers: &mut [Layer],
     renderer: &mut Renderer,
     look: &Look,
     corners: CornerSlots,
     inner_slice: &[OutputElement],
-    ceiling_clip: Option<Rectangle<i32, Physical>>,
+    (ceiling_clip, ceiling_rotation): (Option<Rectangle<i32, Physical>>, Option<Rotation>),
 ) -> (Vec<OutputElement>, Vec<Rectangle<i32, Physical>>) {
     let mut replacement = Vec::new();
     let mut deferred_rects = Vec::with_capacity(4);
@@ -402,8 +410,12 @@ fn bake_deferred_corners(
         deferred_rects.push(corner);
         let under: Vec<_> = inner_slice
             .iter()
-            .filter(|element| element.area().is_some_and(|area| area.overlaps(corner)))
+            .filter(|element| local_area(element).is_some_and(|area| area.overlaps(corner)))
             .cloned()
+            .map(|mut element| {
+                element.rotation = None;
+                element
+            })
             .collect();
         let before = replacement.len();
         bake_corner(
@@ -414,10 +426,13 @@ fn bake_deferred_corners(
             under,
             &mut replacement,
         );
-        if let Some(clip) = ceiling_clip {
-            replacement[before..]
-                .iter_mut()
-                .for_each(|element| element.clip_to(clip));
+        for element in &mut replacement[before..] {
+            if let Some(clip) = ceiling_clip {
+                element.clip_to(clip);
+            }
+            if let Some(rotation) = ceiling_rotation {
+                element.set_rotation(rotation);
+            }
         }
     }
     (replacement, deferred_rects)
@@ -430,7 +445,7 @@ fn clip_drained_around_corners(
 ) {
     let mut overlapping = Vec::with_capacity(4);
     for element in drained.into_iter().skip(1) {
-        let Some(area) = element.area() else {
+        let Some(area) = local_area(&element) else {
             replacement.push(element);
             continue;
         };
@@ -445,13 +460,22 @@ fn clip_drained_around_corners(
             replacement.push(element);
             continue;
         }
+        let rotation = element.rotation;
         for piece_rect in Rectangle::subtract_rects_many([area], overlapping.iter().copied()) {
-            let mut piece = element.clone().clipped(piece_rect);
-            piece.opaque = piece
-                .opaque
-                .into_iter()
-                .filter_map(|opaque| opaque.intersection(piece_rect))
-                .collect();
+            let mut piece = element.clone();
+            if let Some(rot) = rotation {
+                piece.rotation = None;
+                piece.clip_to(piece_rect);
+                piece.opaque.clear();
+                piece.rotation = Some(rot);
+            } else {
+                piece.clip_to(piece_rect);
+                piece.opaque = piece
+                    .opaque
+                    .into_iter()
+                    .filter_map(|opaque| opaque.intersection(piece_rect))
+                    .collect();
+            }
             replacement.push(piece);
         }
     }
@@ -474,6 +498,7 @@ pub fn shape_corners(
         .position(|element| element.id == canvas.content_floor || element.id == canvas.floor)
         .map_or(elements.len(), |offset| ceiling_idx + 1 + offset);
     let ceiling_clip = elements[ceiling_idx].clip;
+    let ceiling_rotation = elements[ceiling_idx].rotation;
     let look = corner_look(pending.whole, pending.radii);
     canvas.pictures.shaped.resize_with(1, Default::default);
     let (mut replacement, deferred_rects) = bake_deferred_corners(
@@ -482,7 +507,7 @@ pub fn shape_corners(
         &look,
         pending.corners,
         &elements[ceiling_idx + 1..end_idx],
-        ceiling_clip,
+        (ceiling_clip, ceiling_rotation),
     );
     let old_len = end_idx - ceiling_idx;
     let drained: Vec<_> = elements.drain(ceiling_idx..end_idx).collect();

@@ -314,7 +314,7 @@ fn emit_cluster_member(
         && member.found.behind_end.is_none()
         && clear[3] >= 1.0
         && *target == Target::SDR;
-    let tint = if count == 1 && index > 0 {
+    let tint = if count == 1 && index > 0 && elements[index - 1].rotation == rotation {
         let matched = match_glass_tint(&elements[index - 1], &member.found.placed[0], clip);
         if matched.is_some() {
             let fill = &mut elements[index - 1];
