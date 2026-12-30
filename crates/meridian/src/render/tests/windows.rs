@@ -284,9 +284,20 @@ fn tiled_window_at_rest_records_cover_and_culls_covered_window_shadow_and_border
         )
     };
     let lower = state.shell.window(lower_id).expect("lower");
+    let lower_surface_id = crate::scene::surface_id(lower.wl_surface());
+    let upper_surface_id =
+        crate::scene::surface_id(state.shell.window(upper_id).expect("upper").wl_surface());
     assert!(
         !has_chrome(&painted.elements, lower),
         "floating window covered behind a tiled window at rest must emit zero border or shadow"
+    );
+    assert!(
+        painted.elements.iter().any(|el| el.id == upper_surface_id),
+        "covering foreground window must emit its surface"
+    );
+    assert!(
+        !painted.elements.iter().any(|el| el.id == lower_surface_id),
+        "completely covered background window must skip surface emission"
     );
 
     drop((state, event_loop));
@@ -1451,4 +1462,162 @@ fn stack_lift_workspace_switch_insets_and_lifts_without_clipping() {
     drop((state, event_loop));
     c1.join().expect("c1");
     c2.join().expect("c2");
+}
+
+struct SubClient {
+    compositor: Option<WlCompositor>,
+    subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    shm: Option<WlShm>,
+    wm_base: Option<XdgWmBase>,
+    configured: bool,
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for SubClient {
+    fn event(
+        state: &mut Self,
+        reg: &WlRegistry,
+        event: wayland_client::protocol::wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        {
+            match interface.as_str() {
+                "wl_compositor" => {
+                    state.compositor = Some(reg.bind(name, version.min(6), qh, ()));
+                }
+                "wl_subcompositor" => {
+                    state.subcompositor = Some(reg.bind(name, version.min(1), qh, ()));
+                }
+                "wl_shm" => state.shm = Some(reg.bind(name, version.min(1), qh, ())),
+                "xdg_wm_base" => state.wm_base = Some(reg.bind(name, version.min(6), qh, ())),
+                _ => {}
+            }
+        }
+    }
+}
+
+wayland_client::delegate_noop!(SubClient: ignore WlCompositor);
+wayland_client::delegate_noop!(SubClient: ignore wayland_client::protocol::wl_subcompositor::WlSubcompositor);
+wayland_client::delegate_noop!(SubClient: ignore WlSurface);
+wayland_client::delegate_noop!(SubClient: ignore wayland_client::protocol::wl_subsurface::WlSubsurface);
+wayland_client::delegate_noop!(SubClient: ignore WlShm);
+wayland_client::delegate_noop!(SubClient: ignore WlShmPool);
+wayland_client::delegate_noop!(SubClient: ignore WlBuffer);
+wayland_client::delegate_noop!(SubClient: ignore XdgToplevel);
+
+impl Dispatch<XdgWmBase, ()> for SubClient {
+    fn event(
+        _: &mut Self,
+        wm: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for SubClient {
+    fn event(
+        state: &mut Self,
+        surface: &XdgSurface,
+        event: xdg_surface::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+            state.configured = true;
+        }
+    }
+}
+
+fn spawn_csd_subsurface_client(stream: UnixStream) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let conn = Connection::from_socket(stream).expect("conn");
+        let (globals, mut queue) = registry_queue_init::<SubClient>(&conn).expect("reg");
+        let qh = queue.handle();
+        let mut client = SubClient {
+            compositor: globals.bind(&qh, 1..=6, ()).ok(),
+            subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
+            shm: globals.bind(&qh, 1..=1, ()).ok(),
+            wm_base: globals.bind(&qh, 1..=6, ()).ok(),
+            configured: false,
+        };
+        let comp = client.compositor.clone().expect("comp");
+        let subcomp = client.subcompositor.clone().expect("subcomp");
+        let shm = client.shm.clone().expect("shm");
+        let wm = client.wm_base.clone().expect("wm");
+        let root = comp.create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&root, &qh, ());
+        let _top = xdg.get_toplevel(&qh, ());
+        let sub_s = comp.create_surface(&qh, ());
+        let sub = subcomp.get_subsurface(&sub_s, &root, &qh, ());
+        sub.set_position(24, 24);
+        root.commit();
+        while !client.configured {
+            queue.blocking_dispatch(&mut client).expect("configure");
+        }
+        let make_buf = |w: i32, h: i32| {
+            let mut file = tempfile::tempfile().expect("tmp");
+            file.write_all(&vec![0xffu8; (w * h * 4) as usize])
+                .expect("write");
+            let pool = shm.create_pool(file.as_fd(), w * h * 4, &qh, ());
+            let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, &qh, ());
+            (file, pool, buf)
+        };
+        let sub_buf = make_buf(100, 80);
+        sub_s.attach(Some(&sub_buf.2), 0, 0);
+        sub_s.commit();
+        let root_buf = make_buf(348, 248);
+        root.attach(Some(&root_buf.2), 0, 0);
+        xdg.set_window_geometry(24, 24, 300, 200);
+        root.commit();
+        let _ = queue.roundtrip(&mut client);
+        while queue.blocking_dispatch(&mut client).is_ok() {}
+    })
+}
+
+#[test]
+fn extending_subsurface_check_applies_csd_surface_offset() {
+    let (mut event_loop, mut state, _output) = headless_state();
+    let (server, client_stream) = UnixStream::pair().expect("socket pair");
+    state.add_client(server);
+    let handle = spawn_csd_subsurface_client(client_stream);
+
+    turn_until(&mut state, &mut event_loop, |state| {
+        state.shell.windows.first().is_some_and(|w| w.mapped)
+    });
+    let window = &state.shell.windows[0];
+    let geometry = window.geometry();
+    assert_eq!(geometry.loc, Point::from((24, 24)));
+    let surface_offset = Point::default() - geometry.loc;
+    assert!(
+        !super::super::window::has_extending_subsurface(
+            window.wl_surface(),
+            surface_offset,
+            geometry.size,
+        ),
+        "interior subsurface aligned with CSD geometry.loc must not be treated as extending"
+    );
+    assert!(
+        super::super::window::has_extending_subsurface(
+            window.wl_surface(),
+            Point::from((-40, -40)),
+            geometry.size,
+        ),
+        "subsurface extending before geometry.loc under larger CSD offset must be preserved"
+    );
+    drop((state, event_loop));
+    let _ = handle.join();
 }

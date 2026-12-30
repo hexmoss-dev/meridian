@@ -43,6 +43,21 @@ pub struct WorkspaceThumbnail {
 }
 
 impl WorkspaceThumbnail {
+    #[cfg(test)]
+    pub(crate) fn for_test(output: Output, workspace: WorkspaceId) -> Self {
+        Self {
+            output,
+            workspace,
+            frame: Rectangle::new((0.0, 0.0).into(), (80.0, 60.0).into()),
+            texture: None,
+            element: Id::new(),
+            ring: Id::new(),
+            ring_rim: Id::new(),
+            mark: Id::new(),
+            drawn: None,
+        }
+    }
+
     pub(crate) fn picture_of(
         &self,
         frame: Rectangle<i32, Logical>,

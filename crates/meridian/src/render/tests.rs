@@ -172,3 +172,107 @@ fn window_covers_interior_requires_full_uncut_opaque_coverage() {
     let tiny = Rectangle::new((0.0, 0.0).into(), (2.0, 2.0).into());
     assert!(!window_covers_interior(tiny, 0.0, false, &[]));
 }
+
+#[test]
+fn opaque_intra_glass_covers_interior_while_behind_window_holes_preserve_sidebar_region() {
+    use super::window::{
+        inscribe_rotated_rect, subtract_behind_window_holes, window_covers_interior_with_glass,
+    };
+
+    let content = Rectangle::new((200.0, 100.0).into(), (500.0, 300.0).into());
+    let mut right_body = OutputElement::new(
+        Id::new(),
+        Rectangle::new((350, 100).into(), (350, 300).into()),
+        Draw::Solid([0.1, 0.1, 0.1, 1.0]),
+    );
+    right_body.opaque = vec![Rectangle::new((350, 100).into(), (350, 300).into())];
+
+    assert!(!window_covers_interior(
+        content,
+        18.0,
+        false,
+        &[right_body.clone()]
+    ));
+    let intra_glass = Rectangle::new((200, 100).into(), (150, 300).into());
+    assert!(window_covers_interior_with_glass(
+        content,
+        18.0,
+        false,
+        &[right_body],
+        &[intra_glass],
+    ));
+
+    // Subtracting a behind_window sidebar hole keeps the opaque right body as a cover region.
+    let frame = Rectangle::new((0.0, 0.0).into(), (1600.0, 900.0).into());
+    let sidebar_hole = Rectangle::new((-48.0, -48.0).into(), (336.0, 996.0).into());
+    let remaining = subtract_behind_window_holes(frame, &[sidebar_hole]);
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining[0].loc.x >= 288.0);
+    assert!(remaining[0].size.w >= 1300.0);
+
+    // Inscribed rotated frame and off-center sub-rect stay strictly inside
+    // their rotated source quads about the window pivot.
+    let angle = 2.5_f64.to_radians();
+    let pivot = Point::from((
+        frame.loc.x + frame.size.w * 0.5,
+        frame.loc.y + frame.size.h * 0.5,
+    ));
+    let assert_inside_rotated =
+        |source: Rectangle<f64, Logical>, inscribed: Rectangle<f64, Logical>| {
+            let (sin, cos) = (-angle).sin_cos();
+            for (x, y) in [
+                (inscribed.loc.x, inscribed.loc.y),
+                (inscribed.loc.x + inscribed.size.w, inscribed.loc.y),
+                (
+                    inscribed.loc.x + inscribed.size.w,
+                    inscribed.loc.y + inscribed.size.h,
+                ),
+                (inscribed.loc.x, inscribed.loc.y + inscribed.size.h),
+            ] {
+                let (dx, dy) = (x - pivot.x, y - pivot.y);
+                let (rx, ry) = (pivot.x + dx * cos - dy * sin, pivot.y + dx * sin + dy * cos);
+                assert!(
+                    rx >= source.loc.x
+                        && rx <= source.loc.x + source.size.w
+                        && ry >= source.loc.y
+                        && ry <= source.loc.y + source.size.h,
+                    "inscribed corner ({rx}, {ry}) must lie inside source rect {source:?}"
+                );
+            }
+        };
+    let inscribed = inscribe_rotated_rect(frame, angle, pivot).expect("inscribed");
+    assert_inside_rotated(frame, inscribed);
+    assert!(frame_covered_by(
+        Rectangle::new((120.0, 120.0).into(), (1200.0, 600.0).into()),
+        12.0,
+        &[(inscribed, 0.0)],
+    ));
+
+    let off_center = remaining[0];
+    let inscribed_sub = inscribe_rotated_rect(off_center, angle, pivot).expect("inscribed sub");
+    assert_inside_rotated(off_center, inscribed_sub);
+    let sub_center_y = off_center.loc.y + off_center.size.h * 0.5;
+    let inscribed_center_y = inscribed_sub.loc.y + inscribed_sub.size.h * 0.5;
+    assert!(
+        (inscribed_center_y - sub_center_y) > 5.0,
+        "off-center sub-rect must rotate around window pivot, not its own center"
+    );
+}
+
+#[test]
+fn intra_backing_requires_non_transparent_elements_behind_pane() {
+    use super::window::intra_backing_covers;
+
+    let pane = Rectangle::new((100, 50).into(), (200, 80).into());
+    assert!(!intra_backing_covers(pane, &[]));
+
+    let transparent_solid = OutputElement::new(Id::new(), pane, Draw::Solid([0.0, 0.0, 0.0, 0.0]));
+    assert!(!intra_backing_covers(pane, &[transparent_solid]));
+
+    let translucent_solid = OutputElement::new(Id::new(), pane, Draw::Solid([0.1, 0.1, 0.1, 0.5]));
+    assert!(intra_backing_covers(pane, &[translucent_solid]));
+
+    let mut zero_alpha = OutputElement::new(Id::new(), pane, Draw::Solid([0.2, 0.2, 0.2, 1.0]));
+    zero_alpha.alpha = 0.0;
+    assert!(!intra_backing_covers(pane, &[zero_alpha]));
+}

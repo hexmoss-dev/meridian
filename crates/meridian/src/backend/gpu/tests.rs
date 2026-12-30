@@ -479,3 +479,45 @@ fn idle_hardware_cursor_plane_capture_short_circuits_until_cursor_moves() {
         (1, None)
     );
 }
+
+#[test]
+fn active_gauge_canvases_skips_during_overview_animation_and_filters_app_windows_when_still() {
+    use crate::outputs::tests::{MappedHarness, TestWindowSpec, headless_state_with};
+
+    let (mut event_loop, mut state) = headless_state_with(1, (800, 600), true);
+    let (_client, ids) =
+        MappedHarness::spawn(&mut state, &mut event_loop, vec![TestWindowSpec::default()]);
+    let app_surface = state
+        .shell
+        .window(ids[0])
+        .expect("window")
+        .wl_surface()
+        .clone();
+    state.shell.canvases.push(app_surface.clone());
+
+    let now = Instant::now();
+    assert_eq!(super::active_gauge_canvases(&state.shell, now).len(), 1);
+
+    state.open_overview();
+    let animating_now = Instant::now();
+    assert!(
+        super::active_gauge_canvases(&state.shell, animating_now).is_empty(),
+        "active overview animation must pause all gauge readbacks"
+    );
+
+    let settled_at = animating_now + std::time::Duration::from_secs(5);
+    assert!(
+        super::active_gauge_canvases(&state.shell, settled_at).is_empty(),
+        "settled overview must keep app window canvases excluded from gauge readbacks"
+    );
+
+    state.close_overview(None);
+    state
+        .shell
+        .finish_animations(settled_at + std::time::Duration::from_secs(5));
+    assert_eq!(
+        super::active_gauge_canvases(&state.shell, settled_at + std::time::Duration::from_secs(5))
+            .len(),
+        1
+    );
+}

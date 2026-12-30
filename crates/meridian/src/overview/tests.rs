@@ -720,3 +720,96 @@ fn reduced_motion_with_magnetic_fan_eliminates_stagger_and_oscillation() {
     }
     assert!(overview.open_still(now + Duration::from_millis(1200)));
 }
+
+#[test]
+fn card_scale_is_invariant_under_hover_selection_lift_and_subpixel_tilt_snaps_to_zero() {
+    let now = Instant::now();
+    let (mut overview, desktop) = staged_overview(MotionStyle::MagneticFan, now);
+    let id = WindowId(1);
+    let frame = desktop[0].frame.to_i32_round();
+    let scale_unselected = overview.card_scale(id, frame).expect("card scale");
+    overview.selected = Some(id);
+    let scale_selected = overview.card_scale(id, frame).expect("card scale");
+    assert!((scale_unselected - scale_selected).abs() < f64::EPSILON);
+
+    let mid_pose = effect::compose_window_pose(
+        effect::WindowPoseContext {
+            effect: MotionStyle::MagneticFan,
+            direction: effect::Direction::Exit,
+            z_norm: 0.5,
+            is_focused: false,
+            stage: Rectangle::new((0.0, 0.0).into(), (1440.0, 900.0).into()),
+            reduced: false,
+        },
+        desktop[0],
+        Pose::at(overview.places[0].frame, true),
+        0.5,
+        0.0,
+    );
+    assert!(mid_pose.rotation.abs() > 0.001);
+
+    // Near the end of MagneticFan settle, sub-pixel corner tilt snaps to exact 0.0.
+    let tail_pose = effect::compose_window_pose(
+        effect::WindowPoseContext {
+            effect: MotionStyle::MagneticFan,
+            direction: effect::Direction::Exit,
+            z_norm: 0.5,
+            is_focused: false,
+            stage: Rectangle::new((0.0, 0.0).into(), (1440.0, 900.0).into()),
+            reduced: false,
+        },
+        desktop[0],
+        Pose::at(overview.places[0].frame, true),
+        0.001,
+        0.0,
+    );
+    assert_eq!(tail_pose.rotation, 0.0);
+}
+
+#[test]
+fn overview_strip_cache_retains_thumbnails_across_close_and_clears_on_gpu_drop() {
+    let now = Instant::now();
+    let (mut overview, _) = staged_overview(MotionStyle::DepthPeel, now);
+    let output = crate::outputs::Output::new(
+        "STRIP-CACHE".to_owned(),
+        crate::outputs::PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: crate::outputs::Subpixel::Unknown,
+            make: String::new(),
+            model: String::new(),
+            serial_number: String::new(),
+        },
+    );
+    let workspace = overview.places[0].workspace;
+    let before_len = overview.strip.len();
+    overview.strip.push(WorkspaceThumbnail {
+        output: output.clone(),
+        workspace,
+        frame: Rectangle::new((20.0, 10.0).into(), (160.0, 100.0).into()),
+        texture: None,
+        element: Id::new(),
+        ring: Id::new(),
+        ring_rim: Id::new(),
+        mark: Id::new(),
+        drawn: Some(42),
+    });
+    overview.active = false;
+    overview.shown = Animated::at(0.0);
+    overview.veil = Channel::at(0.0, now);
+    for place in &mut overview.places {
+        place.enter = Channel::at(0.0, now);
+        place.lift = Channel::at(0.0, now);
+    }
+    let mut shell = crate::state::Shell::default();
+    shell.overview = Some(overview);
+    shell.finish_animations(now);
+    assert!(shell.overview.is_none());
+    assert_eq!(shell.overview_strip_cache.len(), before_len + 1);
+    assert_eq!(
+        shell.overview_strip_cache.last().and_then(|t| t.drawn),
+        Some(42)
+    );
+
+    shell.drop_gpu_caches();
+    assert!(shell.overview_strip_cache.is_empty());
+}

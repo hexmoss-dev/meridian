@@ -16,6 +16,9 @@ use crate::{
 
 const MAX_FAN_TILT_DEG: f64 = 2.5;
 const ROTATION_SNAP_RAD: f64 = 1e-4;
+// Snaps sub-pixel spring-tail tilts (under a quarter logical pixel at the
+// card's farthest corner) back to the axis-aligned draw path.
+const SUBPIXEL_ROTATION_PX: f64 = 0.25;
 const WALLPAPER_BREATH_SCALE: f64 = 0.03;
 
 /// Whether the active overview transition is opening or closing.
@@ -546,7 +549,12 @@ pub(super) fn compose_window_pose(
             bell,
         ),
     };
-    if p_win <= 1e-4 || (p_win - 1.0).abs() <= 1e-4 || rotation.abs() < ROTATION_SNAP_RAD {
+    let half_diag = 0.5 * frame.size.w.hypot(frame.size.h);
+    if p_win <= 1e-4
+        || (p_win - 1.0).abs() <= 1e-4
+        || rotation.abs() < ROTATION_SNAP_RAD
+        || rotation.abs() * half_diag < SUBPIXEL_ROTATION_PX
+    {
         rotation = 0.0;
     }
     Pose {

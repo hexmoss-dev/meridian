@@ -24,6 +24,10 @@ struct Covered {
     id: Id,
 }
 
+// Cards targeting at most half their resting size bake stretched canvases at
+// half resolution, keeping Overview cards sharp while quartering VRAM.
+const HALF_RES_CARD_SCALE: f64 = 0.55;
+
 type WallpaperTexture = Option<(Id, Texture)>;
 
 impl Painter<'_> {
@@ -133,7 +137,13 @@ impl Painter<'_> {
         }
         let chrome_end = self.elements.len();
         self.rotate_elements(chrome_start..chrome_end, pose);
+        let prev_resolution = self.stretch_resolution;
+        self.stretch_resolution = overview
+            .card_scale(window.id, window.frame())
+            .filter(|&scale| scale <= HALF_RES_CARD_SCALE)
+            .map_or(1.0, |_| 0.5);
         self.window(window, pose, dimmed);
+        self.stretch_resolution = prev_resolution;
     }
 
     fn overview_close_button(&mut self, overview: &Overview, pose: Pose, glass: bool) {

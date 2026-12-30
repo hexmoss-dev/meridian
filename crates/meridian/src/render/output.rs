@@ -51,6 +51,8 @@ pub fn output_elements(
     painter.live_corner_scale = shell.live_corner_scale(now);
     painter.blackout = blackout;
     painter.defer_glass_corners = true;
+    painter.glass = shell.desktop.glass;
+    painter.glass_apps_active_only = shell.desktop.glass_apps_active_only;
     painter.curtain(output, shell.curtain.as_ref());
     painter.idle_dim(output, shell.idle_dim.as_ref());
     let cursor_start = painter.elements.len();

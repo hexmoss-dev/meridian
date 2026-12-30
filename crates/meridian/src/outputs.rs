@@ -188,6 +188,9 @@ impl State {
         }
         crate::render::wallpaper::forget(output);
         self.backend.gpu_mut().forget_output(&output.name());
+        self.shell
+            .overview_strip_cache
+            .retain(|thumbnail| thumbnail.output != *output);
         if let Some(fade) = self.shell.theme_fade.as_mut() {
             fade.pictures.retain(|picture| picture.output != *output);
         }
@@ -589,6 +592,9 @@ impl State {
         self.shell
             .switcher_leaving
             .take_if(|switcher| switcher.output == *output);
+        self.shell
+            .overview_strip_cache
+            .retain(|thumbnail| thumbnail.output != *output);
         self.shell.unlit.retain(|other| other != output);
         self.reconsider_accelerometer();
         self.power_gone(output);
