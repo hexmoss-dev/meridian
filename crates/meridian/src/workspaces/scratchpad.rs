@@ -25,7 +25,7 @@ pub(super) struct ScratchpadTransition {
     progress: Animated,
     bank_dir: Animated,
     style: MotionStyle,
-    reduced: bool,
+    pub(super) reduced: bool,
     spring: Spring,
     start: Instant,
     start_value: f64,
@@ -144,24 +144,30 @@ impl ScratchpadTransition {
     }
 }
 
+/// Extra vertical margin (logical px) above the output top edge so a hidden
+/// opaque scratchpad window and its drop shadow clear the screen completely.
+const TOP_CLEARANCE: f64 = 48.0;
+
 /// Applies the spatial scratchpad enter/exit choreography to a scratchpad
-/// window pose; opacity is applied separately via `window_opacity`.
-pub fn apply_scratchpad_pose(pose: &mut Pose, scratchpad: ScratchpadPose) {
+/// window pose; under reduced motion the window stays in place and crossfades
+/// via `window_opacity`.
+pub fn apply_scratchpad_pose(pose: &mut Pose, scratchpad: ScratchpadPose, output_top: f64) {
     if scratchpad.reduced {
         return;
     }
     let away = 1.0 - scratchpad.progress;
+    let clearance = (pose.frame.loc.y - output_top + pose.frame.size.h + TOP_CLEARANCE).max(0.0);
     match scratchpad.style {
         MotionStyle::DepthPeel => {
             if away.abs() > 1e-4 {
                 pose.frame = scale_rect_around_center(pose.frame, 1.0 - 0.06 * away);
-                pose.frame.loc.y -= 10.0 * away;
+                pose.frame.loc.y -= (clearance + 10.0) * away;
             }
         }
         MotionStyle::MagneticFan => {
             if away.abs() > 1e-4 {
                 pose.frame = scale_rect_around_center(pose.frame, 1.0 - 0.09 * away);
-                pose.frame.loc.y -= 26.0 * away;
+                pose.frame.loc.y -= (clearance + 26.0) * away;
             }
             let bell = (PI * scratchpad.progress.clamp(0.0, 1.0)).sin();
             let bank = (1.8 * bell * scratchpad.bank_dir).to_radians();
@@ -172,7 +178,7 @@ pub fn apply_scratchpad_pose(pose: &mut Pose, scratchpad: ScratchpadPose) {
         MotionStyle::StackLift => {
             if away.abs() > 1e-4 {
                 pose.frame = scale_rect_around_center(pose.frame, 1.0 - 0.04 * away);
-                pose.frame.loc.y -= 20.0 * away;
+                pose.frame.loc.y -= (clearance + 20.0) * away;
             }
         }
     }

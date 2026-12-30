@@ -125,24 +125,25 @@ impl Painter<'_> {
         scratchpad: Option<ScratchpadPose>,
         (opacity, style, depth): (f32, MotionStyle, f64),
     ) {
+        let area = output_area(output).to_f64();
         let mut pose = window.pose(self.now);
         pose.frame.loc.x += travel.offset;
         pose.alpha *= opacity;
         if let Some(scratchpad) = scratchpad {
-            apply_scratchpad_pose(&mut pose, scratchpad);
+            apply_scratchpad_pose(&mut pose, scratchpad, area.loc.y);
         }
         apply_workspace_travel(&mut pose, travel, style, depth);
         let start = self.elements.len();
         let covers_before = self.covered_frames.len();
         self.window(window, pose, dimmed);
-        if travel.offset == 0.0 && travel.travel_factor <= 1e-4 && travel.lift <= 1e-4 {
+        let traveling = travel.offset != 0.0 || travel.travel_factor > 1e-4 || travel.lift > 1e-4;
+        if !traveling && scratchpad.is_none() {
             return;
         }
-        let area = output_area(output).to_f64();
-        let clip_rect = if style == MotionStyle::DepthPeel && !travel.incoming {
-            area
-        } else {
+        let clip_rect = if traveling {
             Rectangle::new(area.loc + Point::from((travel.offset, 0.0)), area.size)
+        } else {
+            area
         };
         let mut idx = covers_before;
         while idx < self.covered_frames.len() {
@@ -943,7 +944,6 @@ pub(super) fn apply_workspace_travel(
             if !travel.incoming {
                 let dist = travel.apart.abs().clamp(0.0, 1.0);
                 pose.frame = scale_rect_around_center(pose.frame, 1.0 - 0.10 * dist);
-                pose.alpha *= (1.0 - 0.40 * dist) as f32;
                 pose.frame.loc.x -= travel.offset * 0.28;
             }
         }

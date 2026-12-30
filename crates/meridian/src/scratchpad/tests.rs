@@ -166,7 +166,7 @@ fn sample_scratchpad_enter(
             round: 1.0,
             rotation: 0.0,
         };
-        apply_scratchpad_pose(&mut pose, sp);
+        apply_scratchpad_pose(&mut pose, sp, 0.0);
         let scale = pose.frame.size.w / base_frame.size.w;
         let dy = (pose.frame.loc.y + pose.frame.size.h * 0.5) - base_center_y;
         min_scale = min_scale.min(scale);
@@ -248,20 +248,21 @@ fn scratchpad_enter_and_exit_differentiate_all_three_presets_and_keep_desktop_at
         state.show_scratchpad(&output);
         let (min_scale, max_scale, min_center_dy, max_rot_deg) =
             sample_scratchpad_enter(&state, enter_start, base_frame);
+        let clearance = base_frame.loc.y + base_frame.size.h + 48.0;
         match style {
             MotionStyle::DepthPeel => {
                 assert!((min_scale - 0.94).abs() < 0.015 && max_scale <= 1.0005);
-                assert!((min_center_dy + 10.0).abs() < 1.5);
+                assert!((min_center_dy + clearance + 10.0).abs() < 2.0);
                 assert_eq!(max_rot_deg, 0.0);
             }
             MotionStyle::MagneticFan => {
                 assert!((min_scale - 0.91).abs() < 0.02 && max_scale > 1.0005);
-                assert!((min_center_dy + 26.0).abs() < 2.5);
+                assert!((min_center_dy + clearance + 26.0).abs() < 3.0);
                 assert!((1.5..=2.0).contains(&max_rot_deg));
             }
             MotionStyle::StackLift => {
                 assert!((min_scale - 0.96).abs() < 0.015 && max_scale <= 1.0005);
-                assert!((min_center_dy + 20.0).abs() < 2.0);
+                assert!((min_center_dy + clearance + 20.0).abs() < 2.5);
                 assert_eq!(max_rot_deg, 0.0);
             }
         }
@@ -303,6 +304,94 @@ fn scratchpad_enter_and_exit_differentiate_all_three_presets_and_keep_desktop_at
 }
 
 #[test]
+fn scratchpad_show_and_hide_keep_live_window_opaque_and_clear_top_edge() {
+    use std::time::{Duration, Instant};
+
+    use crate::{
+        animation::MotionStyle,
+        render::{output_elements, target::Target},
+        scene,
+    };
+
+    for style in MotionStyle::ALL {
+        let (mut event_loop, mut state) = headless_state_with(1, (1280, 720), true);
+        state.shell.desktop.animations.style = style;
+        let output = state.shell.outputs[0].clone();
+        let (client, ids) = MappedHarness::spawn(
+            &mut state,
+            &mut event_loop,
+            vec![TestWindowSpec {
+                app_id: "org.example.ScratchOpaque",
+                ..TestWindowSpec::default()
+            }],
+        );
+        let scratch_id = ids[0];
+        state.focus(Some(scratch_id));
+        state.move_to_scratchpad();
+        state
+            .shell
+            .finish_animations(Instant::now() + Duration::from_secs(5));
+
+        let enter_start = Instant::now();
+        state.show_scratchpad(&output);
+        let mid = enter_start + Duration::from_millis(60);
+        let gpu = state.backend.gpu_mut();
+        let elements = output_elements(
+            &mut gpu.renderer,
+            &gpu.assets,
+            &output,
+            &Target::SDR,
+            &mut state.shell,
+            mid,
+            false,
+            None,
+        )
+        .elements;
+        let scratch_surf = scene::surface_id(
+            state
+                .shell
+                .window(scratch_id)
+                .expect("scratch")
+                .wl_surface(),
+        );
+        let scratch_el = elements
+            .iter()
+            .find(|el| el.id == scratch_surf)
+            .expect("scratchpad window painted mid-enter");
+        assert!(
+            (scratch_el.alpha - 1.0).abs() < 1e-4,
+            "{style:?} scratchpad live window must stay opaque mid-enter (alpha=1.0), got {}",
+            scratch_el.alpha
+        );
+
+        // At progress == 0.0 (start of enter / end of hide), the opaque window
+        // must clear the output top edge completely so it never pops out onscreen.
+        let at_zero = {
+            let gpu = state.backend.gpu_mut();
+            output_elements(
+                &mut gpu.renderer,
+                &gpu.assets,
+                &output,
+                &Target::SDR,
+                &mut state.shell,
+                enter_start,
+                false,
+                None,
+            )
+            .elements
+        };
+        if let Some(el) = at_zero.iter().find(|el| el.id == scratch_surf) {
+            let visible_h = el.area().map_or(0, |area| area.size.h);
+            assert_eq!(
+                visible_h, 0,
+                "{style:?} scratchpad window at progress 0 must clear output top edge, visible_h={visible_h}"
+            );
+        }
+        drop(client);
+    }
+}
+
+#[test]
 fn scratchpad_mid_flight_reversal_carries_pose_smoothly_without_pop() {
     use std::time::{Duration, Instant};
 
@@ -338,7 +427,7 @@ fn scratchpad_mid_flight_reversal_carries_pose_smoothly_without_pop() {
             round: 1.0,
             rotation: 0.0,
         };
-        apply_scratchpad_pose(&mut pose, sp);
+        apply_scratchpad_pose(&mut pose, sp, 0.0);
         pose
     };
 
@@ -426,7 +515,7 @@ fn scratchpad_reduced_motion_fades_in_place_and_disabled_animations_snap() {
         round: 1.0,
         rotation: 0.0,
     };
-    apply_scratchpad_pose(&mut pose, sp);
+    apply_scratchpad_pose(&mut pose, sp, 0.0);
     assert_eq!(
         pose.frame, base_frame,
         "reduced motion must stay strictly in place"
@@ -527,7 +616,7 @@ fn move_to_and_from_scratchpad_animates_tuck_hide_and_smooth_pull_out() {
             let mut pose = win.pose(now_before);
             pose.alpha *= state.shell.workspaces.window_opacity(win, now_before);
             if let Some(sp) = state.shell.workspaces.scratchpad_pose(now_before) {
-                crate::workspaces::apply_scratchpad_pose(&mut pose, sp);
+                crate::workspaces::apply_scratchpad_pose(&mut pose, sp, 0.0);
             }
             pose
         };

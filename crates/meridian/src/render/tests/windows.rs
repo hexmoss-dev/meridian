@@ -1298,8 +1298,8 @@ fn depth_peel_workspace_switch_recedes_outgoing_behind_incoming() {
         "DepthPeel must not rotate windows"
     );
     assert!(
-        w1_el.alpha < 0.90 && (w2_el.alpha - 1.0).abs() < 1e-4,
-        "DepthPeel outgoing must dim ({}) while incoming stays full alpha ({})",
+        (w1_el.alpha - 1.0).abs() < 1e-4 && (w2_el.alpha - 1.0).abs() < 1e-4,
+        "DepthPeel outgoing ({}) and incoming ({}) must both stay opaque",
         w1_el.alpha,
         w2_el.alpha
     );
@@ -1312,6 +1312,92 @@ fn depth_peel_workspace_switch_recedes_outgoing_behind_incoming() {
 
     drop((state, event_loop));
     c1.join().expect("c1");
+    c2.join().expect("c2");
+}
+
+#[test]
+fn depth_peel_workspace_switch_keeps_outgoing_opaque_occludes_stack_and_clips_without_popout() {
+    use crate::animation::MotionStyle;
+
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.animations.enabled = true;
+    state.shell.desktop.animations.speed = 1.0;
+    state.shell.desktop.animations.style = MotionStyle::DepthPeel;
+
+    let (back, back_client) = spawn_window(&mut state, &mut event_loop, (600, 420), "WS0-BG");
+    let (front, front_client) = spawn_window(&mut state, &mut event_loop, (800, 560), "WS0-FG");
+    for (id, x, y) in [(back, 260, 140), (front, 200, 100)] {
+        if let Some(window) = state.shell.window_mut(id) {
+            window.location = (x, y).into();
+            window.motion = None;
+        }
+    }
+    state.focus(Some(front));
+    state.shell.workspaces.grow_to(&output.name(), 2);
+    state.switch_workspace(1);
+    let (w2, c2) = spawn_window(&mut state, &mut event_loop, (480, 340), "WS1");
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+    state.switch_workspace(0);
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+
+    // Mid-switch: outgoing front window stays 100% opaque and occludes the
+    // stacked background window behind it on the same workspace.
+    state.switch_workspace(1);
+    let mid = Instant::now() + Duration::from_millis(80);
+    let els = paint_elements(&mut state, &output, mid);
+    let front_pos =
+        surface_paint_pos(&els, state.shell.window(front).expect("front")).expect("front");
+    let w2_pos = surface_paint_pos(&els, state.shell.window(w2).expect("w2")).expect("w2");
+    assert!(
+        w2_pos < front_pos,
+        "incoming WS1 must paint in front of WS0"
+    );
+    assert!(
+        (els[front_pos].alpha - 1.0).abs() < 1e-4,
+        "DepthPeel outgoing window must stay opaque (alpha=1.0), got {}",
+        els[front_pos].alpha
+    );
+    assert!(
+        surface_paint_pos(&els, state.shell.window(back).expect("back")).is_none(),
+        "occluded background window on outgoing DepthPeel workspace must not bleed through"
+    );
+
+    // Near end of switch (`apart = -0.99` while WS0 is outgoing): even a full-width
+    // outgoing window must clip cleanly to the incoming workspace edge (~1% of output
+    // width onscreen), preventing abrupt pop-out at `apart == 1.0`.
+    state.switch_workspace(0);
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+    if let Some(window) = state.shell.window_mut(front) {
+        window.location = (0, 100).into();
+    }
+    state
+        .shell
+        .workspaces
+        .row_mut(&output.name())
+        .expect("row")
+        .hold(0.99, false);
+    let near_end = paint_elements(&mut state, &output, Instant::now());
+    let screen = Rectangle::from_size((1280, 800).into());
+    if let Some(pos) = surface_paint_pos(&near_end, state.shell.window(front).expect("front")) {
+        let visible_w = near_end[pos]
+            .area()
+            .and_then(|area| area.intersection(screen))
+            .map_or(0, |area| area.size.w);
+        assert!(
+            visible_w <= 20,
+            "DepthPeel outgoing window at 99% must clip cleanly to incoming edge (<= 20px onscreen), got {visible_w}px"
+        );
+    }
+
+    drop((state, event_loop));
+    back_client.join().expect("back client");
+    front_client.join().expect("front client");
     c2.join().expect("c2");
 }
 
