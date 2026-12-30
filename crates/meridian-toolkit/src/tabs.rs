@@ -28,7 +28,6 @@ use crate::{
 
 pub(crate) const TAB_LEAST: f32 = 120.0;
 pub(crate) const TAB_MOST: f32 = 220.0;
-pub(crate) const TAB_CLOSE: f32 = 22.0;
 pub(crate) const TABS_SPACING: f32 = 6.0;
 const TAB_ICON: f32 = 14.0;
 const TAB_SIDES: f32 = 12.0;
@@ -605,7 +604,7 @@ fn tab_face<M: Clone + 'static>(spec: TabFaceSpec<'_, M>) -> View<M> {
         .then(|| tab_close_button(spec.close, spec.chosen, spec.focusable));
     let tab_height = crate::density::density_metrics().small_button;
     let right_margin = if spec.closable {
-        ((tab_height - TAB_CLOSE) / 2.0).max(0.0)
+        ((tab_height - crate::window_buttons::CIRCLE) / 2.0).max(0.0)
     } else {
         TAB_SIDES
     };
@@ -686,7 +685,7 @@ fn tab_close_button<M: Clone + 'static>(
             if chosen { btn } else { btn.reveal_on_hover() }
         }
         None => crate::overlay![icon("window-close-symbolic", 12.0)]
-            .min_size(TAB_CLOSE, TAB_CLOSE)
+            .min_size(crate::window_buttons::CIRCLE, crate::window_buttons::CIRCLE)
             .align(Align::End, Align::Center)
             .into(),
     }
