@@ -133,9 +133,11 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>, dock_bridge: u64) -> List
         .display
         .on_outputs(move |outputs| told.send(Message::Outputs(outputs.to_vec())));
     let told = sender.clone();
-    let control_lock = meridian_control::follow(&["lock"], move |event| {
-        if event["event"] == "lock" {
-            told.send(Message::SessionLock(event["locked"] == true));
+    let control_lock = meridian_control::follow(&["lock", "overview"], move |event| {
+        match event["event"].as_str() {
+            Some("lock") => told.send(Message::SessionLock(event["locked"] == true)),
+            Some("overview") => told.send(Message::Overview(event["open"] == true)),
+            _ => {}
         }
     });
     let told = sender.clone();
@@ -175,6 +177,7 @@ enum Message {
     WindowsMoved,
     WindowDragSettled,
     SessionLock(bool),
+    Overview(bool),
     Outputs(Vec<Output>),
     SensorHover(Option<String>, bool),
     SensorDragOver(Option<String>),
@@ -216,6 +219,7 @@ struct ShelfApp {
     hovered_tile: Option<String>,
     open_menu: Option<MenuTarget>,
     session_locked: bool,
+    overview_active: bool,
     window_drag_active: bool,
     window_frames: HashMap<u32, Option<Rect>>,
     dwell_timer: Option<Timer>,
@@ -243,6 +247,7 @@ impl ShelfApp {
             hovered_tile: None,
             open_menu: None,
             session_locked: false,
+            overview_active: false,
             window_drag_active: false,
             window_frames: HashMap::new(),
             dwell_timer: None,
@@ -289,6 +294,7 @@ impl ShelfApp {
         let dnd = config::get::<groups::Toggles>().do_not_disturb;
         ShelfSuppression {
             fullscreen,
+            overview: self.overview_active,
             bar_menu_open,
             window_drag_active: self.window_drag_active,
             dnd,
@@ -543,6 +549,10 @@ impl ShelfApp {
             }
             Message::SessionLock(locked) => {
                 self.session_locked = locked;
+                self.sync_suppression()
+            }
+            Message::Overview(open) => {
+                self.overview_active = open;
                 self.sync_suppression()
             }
             Message::Outputs(outputs) => {

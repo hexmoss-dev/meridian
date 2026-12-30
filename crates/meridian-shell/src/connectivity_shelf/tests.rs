@@ -8,12 +8,12 @@ use std::{
 use meridian_loop::bus::{Properties, owned};
 
 use super::{
-    Message,
+    DropTarget, Message,
     client::{
         BUS_NAME, CONNECT_UNIT, ConnectClient, INTERFACE_NAME, OBJECT_PATH, ShelfCommand,
         sync_service_unit_on,
     },
-    menus::{MenuAction, device_context_menu},
+    menus::{MenuAction, device_context_menu, tile_hover_popover},
     model::{
         ConnectNotice, ConnectSnapshot, PairedDeviceInfo, TransferDirection, TransferInfo,
         TransferKind, TransferState, TransportKind, extract_drop_link, format_bytes, format_eta,
@@ -30,6 +30,7 @@ use super::{
         CancelDispatch, INTERNAL_SENDER, active_dock_transfers, install as install_dock_bridge,
         route_cancel, sync_into_dock,
     },
+    view::{SHELF_WIDTH, ShelfCardState, build_shelf_card},
 };
 
 fn enabled_config() -> ShelfConfig {
@@ -252,6 +253,10 @@ fn hover_dwell_is_suppressed_by_fullscreen_bar_menu_window_drag_and_lock() {
             ..ShelfSuppression::default()
         },
         ShelfSuppression {
+            overview: true,
+            ..ShelfSuppression::default()
+        },
+        ShelfSuppression {
             locked: true,
             ..ShelfSuppression::default()
         },
@@ -265,6 +270,63 @@ fn hover_dwell_is_suppressed_by_fullscreen_bar_menu_window_drag_and_lock() {
             "hover dwell must stay suppressed for {suppression:?}"
         );
     }
+}
+
+#[test]
+fn overview_suppresses_shelf_auto_show_toggle_and_closes_open_shelf() {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    machine.open();
+    assert!(machine.is_open());
+
+    let entered = machine.set_suppression(ShelfSuppression {
+        overview: true,
+        ..ShelfSuppression::default()
+    });
+    assert!(entered.changed);
+    assert!(!machine.is_open());
+
+    assert!(!machine.toggle().changed && !machine.is_open());
+    assert!(!machine.open().changed && !machine.is_open());
+    assert!(!machine.sensor_drag_enter().changed && !machine.is_open());
+
+    let incoming = machine.incoming_activity();
+    assert!(incoming.changed);
+    assert!(!machine.is_open());
+    assert_eq!(machine.queued_incoming(), 1);
+
+    let exited = machine.set_suppression(ShelfSuppression::default());
+    assert!(exited.changed);
+    assert!(machine.is_open());
+    assert_eq!(machine.queued_incoming(), 0);
+}
+
+#[test]
+fn explicit_fullscreen_toggle_stays_open_across_unrelated_suppression_updates() {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    machine.set_suppression(ShelfSuppression {
+        fullscreen: true,
+        ..ShelfSuppression::default()
+    });
+    let opened = machine.toggle();
+    assert!(opened.opened && machine.is_open());
+
+    // An unrelated suppression change while still fullscreen keeps the explicitly toggled shelf open.
+    machine.set_suppression(ShelfSuppression {
+        fullscreen: true,
+        dnd: true,
+        ..ShelfSuppression::default()
+    });
+    assert!(machine.is_open());
+
+    // Entering fullscreen from desktop still closes an open shelf.
+    machine.set_suppression(ShelfSuppression::default());
+    machine.open();
+    assert!(machine.is_open());
+    let closed = machine.set_suppression(ShelfSuppression {
+        fullscreen: true,
+        ..ShelfSuppression::default()
+    });
+    assert!(closed.changed && !machine.is_open());
 }
 
 #[test]
@@ -370,7 +432,26 @@ fn paired_device_parsing_sorts_online_first_and_selects_transport_tags() {
 
     assert_eq!(parsed[2].name, "phone");
     assert_eq!(parsed[2].transport, TransportKind::Offline);
-    assert_eq!(parsed[2].transport.tag(), "off");
+    assert_eq!(parsed[2].transport.tag(), "OFF");
+
+    let light = meridian_toolkit::style::Style::new(meridian_toolkit::style::Choices {
+        scheme: meridian_toolkit::style::Scheme::Light,
+        ..meridian_toolkit::style::Choices::default()
+    });
+    let dark = meridian_toolkit::style::Style::new(meridian_toolkit::style::Choices {
+        scheme: meridian_toolkit::style::Scheme::Dark,
+        ..meridian_toolkit::style::Choices::default()
+    });
+    let light_ts = super::menus::tailscale_text_color(&light);
+    let dark_ts = super::menus::tailscale_text_color(&dark);
+    assert!(
+        meridian_toolkit::style::contrast_ratio(light_ts, light.card.background) >= 4.5,
+        "Tailscale tag in Light mode must meet WCAG AA contrast"
+    );
+    assert!(
+        meridian_toolkit::style::contrast_ratio(dark_ts, dark.card.background) >= 4.5,
+        "Tailscale tag in Dark mode must meet WCAG AA contrast"
+    );
 }
 
 #[test]
@@ -773,6 +854,275 @@ fn sample_transfer(
         created_at: 1,
         updated_at: 1,
     }
+}
+
+#[test]
+fn transfer_tiles_keep_uniform_height_and_show_only_icon_and_title() {
+    let ask = sample_transfer(
+        "t-ask",
+        "mockup.png",
+        TransferState::PendingApproval,
+        Vec::new(),
+    );
+    let mut running = sample_transfer(
+        "t-run",
+        "archive.tar.gz",
+        TransferState::Running,
+        Vec::new(),
+    );
+    running.bytes_done = 1_000_000;
+    running.speed_bps = 10_000_000;
+    running.eta_secs = Some(12);
+    let done = sample_transfer(
+        "t-done",
+        "slides.pdf",
+        TransferState::Done,
+        vec![PathBuf::from("/tmp/slides.pdf")],
+    );
+    let failed = sample_transfer("t-fail", "broken.bin", TransferState::Failed, Vec::new());
+    let snapshot = ConnectSnapshot {
+        enabled: true,
+        available: true,
+        locked: false,
+        devices: vec![sample_device(true, "both")],
+        transfers: vec![ask, running, done, failed],
+        pairing_prompt: None,
+    };
+    let driver = meridian_toolkit::testing::Driver::with_size(524.0, 200.0, move |_| TileHarness {
+        snapshot,
+        accepted: Vec::new(),
+        denied: Vec::new(),
+    });
+    let heights: Vec<f32> = ["t-ask", "t-run", "t-done", "t-fail"]
+        .into_iter()
+        .map(|id| {
+            driver
+                .drawn_background_of_key(("transfer-tile", id.to_owned()))
+                .expect("drawn tile")
+                .rect
+                .height
+        })
+        .collect();
+    assert!(
+        heights
+            .windows(2)
+            .all(|pair| (pair[0] - pair[1]).abs() < 0.5),
+        "all transfer tile states must share one height, got {heights:?}"
+    );
+    assert!(driver.shows("slides.pdf"));
+    assert!(
+        !driver.shows("pipa"),
+        "peer name must live in hover popover, not on grid tile"
+    );
+    assert!(
+        !driver.shows("2.0 MB"),
+        "size metadata must live in hover popover, not on grid tile"
+    );
+}
+
+struct ShelfCardHarness {
+    snapshot: ConnectSnapshot,
+    dismissed: HashSet<String>,
+    drag_target: Option<DropTarget>,
+    hovered_device: Option<String>,
+    hovered_tile: Option<String>,
+}
+
+impl meridian_toolkit::surface::Component for ShelfCardHarness {
+    type Message = Message;
+
+    fn update(&mut self, _: Message) {}
+
+    fn view(
+        &self,
+        _: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<Message>> {
+        use meridian_toolkit::{Align, WidgetLayout};
+        let state = ShelfCardState {
+            snapshot: &self.snapshot,
+            dismissed: &self.dismissed,
+            drag_target: self.drag_target.as_ref(),
+            hovered_device: self.hovered_device.as_deref(),
+            hovered_tile: self.hovered_tile.as_deref(),
+            open_menu: None,
+        };
+        let card = build_shelf_card(&state, SHELF_WIDTH, meridian_motion::MotionStyle::DepthPeel)
+            .align(Align::Start, Align::Start);
+        vec![meridian_toolkit::surface::window(
+            "shelf-card-probe",
+            meridian_toolkit::surface::WindowOptions::default(),
+            card,
+        )]
+    }
+}
+
+struct TilePopoverHost(TransferInfo, PairedDeviceInfo);
+
+impl meridian_toolkit::surface::Component for TilePopoverHost {
+    type Message = Message;
+
+    fn update(&mut self, _: Message) {}
+
+    fn view(
+        &self,
+        _: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<Message>> {
+        vec![meridian_toolkit::surface::window(
+            "tile-pop",
+            meridian_toolkit::surface::WindowOptions::default(),
+            tile_hover_popover(&self.0, Some(&self.1)),
+        )]
+    }
+}
+
+fn measure_shelf_card(
+    snapshot: ConnectSnapshot,
+    drag_target: Option<DropTarget>,
+    hovered_device: Option<&str>,
+    hovered_tile: Option<&str>,
+) -> (f32, f32, Option<f32>) {
+    let driver =
+        meridian_toolkit::testing::Driver::with_size(640.0, 420.0, move |_| ShelfCardHarness {
+            snapshot,
+            dismissed: HashSet::new(),
+            drag_target,
+            hovered_device: hovered_device.map(str::to_owned),
+            hovered_tile: hovered_tile.map(str::to_owned),
+        });
+    let card = driver
+        .drawn_background_of_key("shelf-card")
+        .expect("drawn shelf card");
+    let first_pill_w = driver
+        .drawn_background_of_key(("device", "dev-0".to_owned()))
+        .map(|rect| rect.rect.width);
+    (card.rect.width, card.rect.height, first_pill_w)
+}
+
+fn make_long_devices(count: usize) -> Vec<PairedDeviceInfo> {
+    (0..count)
+        .map(|idx| PairedDeviceInfo {
+            id: format!("dev-{idx}"),
+            name: format!("Very-Long-Tablet-Device-Name-{idx}"),
+            kind: "tablet".to_owned(),
+            lan_addresses: vec![format!("192.168.1.{}", 20 + idx)],
+            tailscale_addresses: Vec::new(),
+            last_seen: 100,
+            file_sharing: "ask".to_owned(),
+            clipboard: "both".to_owned(),
+            allow_streaming: false,
+            online: true,
+            transport: if idx % 2 == 0 {
+                TransportKind::Lan
+            } else {
+                TransportKind::Tailscale
+            },
+        })
+        .collect()
+}
+
+#[test]
+fn shelf_card_size_stays_stable_across_hover_drag_progress_and_finished_states() {
+    let (base_w, base_h, _) = measure_shelf_card(
+        ConnectSnapshot {
+            enabled: true,
+            available: true,
+            ..ConnectSnapshot::default()
+        },
+        None,
+        None,
+        None,
+    );
+    assert!((base_w - SHELF_WIDTH).abs() < 0.5, "base_w={base_w}");
+
+    let six_devices = make_long_devices(6);
+    let empty_six = ConnectSnapshot {
+        enabled: true,
+        available: true,
+        devices: six_devices.clone(),
+        ..ConnectSnapshot::default()
+    };
+    let (w_six, h_six, pill_rest_w) = measure_shelf_card(empty_six.clone(), None, None, None);
+    assert!((w_six - base_w).abs() < 0.5 && (h_six - base_h).abs() < 0.5);
+
+    let (w_drag_empty, h_drag_empty, _) =
+        measure_shelf_card(empty_six.clone(), Some(DropTarget::EmptyGrid), None, None);
+    assert!((w_drag_empty - base_w).abs() < 0.5 && (h_drag_empty - base_h).abs() < 0.5);
+
+    let (w_hover_dev, h_hover_dev, pill_hover_w) =
+        measure_shelf_card(empty_six.clone(), None, Some("dev-0"), None);
+    assert!((w_hover_dev - base_w).abs() < 0.5 && (h_hover_dev - base_h).abs() < 0.5);
+
+    let (w_drag_dev, h_drag_dev, pill_drag_w) = measure_shelf_card(
+        empty_six,
+        Some(DropTarget::Device("dev-0".to_owned())),
+        None,
+        None,
+    );
+    assert!((w_drag_dev - base_w).abs() < 0.5 && (h_drag_dev - base_h).abs() < 0.5);
+    assert!(
+        (pill_rest_w.unwrap() - pill_hover_w.unwrap()).abs() < 0.5
+            && (pill_rest_w.unwrap() - pill_drag_w.unwrap()).abs() < 0.5,
+        "device pill width must not jump across rest/hover/drag-over: {pill_rest_w:?} vs {pill_hover_w:?} vs {pill_drag_w:?}"
+    );
+
+    let ask = sample_transfer(
+        "t-ask",
+        "mockup.png",
+        TransferState::PendingApproval,
+        Vec::new(),
+    );
+    let mut running = sample_transfer(
+        "t-run",
+        "archive.tar.gz",
+        TransferState::Running,
+        Vec::new(),
+    );
+    running.bytes_done = 500_000;
+    running.speed_bps = 12_000_000;
+    running.eta_secs = Some(8);
+    let done = sample_transfer(
+        "t-done",
+        "slides.pdf",
+        TransferState::Done,
+        vec![PathBuf::from("/tmp/slides.pdf")],
+    );
+    let failed = sample_transfer("t-fail", "broken.bin", TransferState::Failed, Vec::new());
+
+    let (w_active, h_active, _) = measure_shelf_card(
+        ConnectSnapshot {
+            enabled: true,
+            available: true,
+            devices: six_devices.clone(),
+            transfers: vec![ask.clone(), running.clone()],
+            ..ConnectSnapshot::default()
+        },
+        None,
+        None,
+        None,
+    );
+    assert!((w_active - base_w).abs() < 0.5 && (h_active - base_h).abs() < 0.5);
+
+    running.bytes_done = 1_980_000;
+    let mixed = ConnectSnapshot {
+        enabled: true,
+        available: true,
+        devices: six_devices,
+        transfers: vec![ask, running, done.clone(), failed],
+        ..ConnectSnapshot::default()
+    };
+    let (w_mixed, h_mixed, _) = measure_shelf_card(mixed.clone(), None, None, None);
+    assert!((w_mixed - base_w).abs() < 0.5 && (h_mixed - base_h).abs() < 0.5);
+
+    let (w_tile_hover, h_tile_hover, _) = measure_shelf_card(mixed, None, None, Some("t-done"));
+    assert!((w_tile_hover - base_w).abs() < 0.5 && (h_tile_hover - base_h).abs() < 0.5);
+
+    let pop_driver = meridian_toolkit::testing::Driver::with_size(360.0, 220.0, |_| {
+        TilePopoverHost(done, sample_device(true, "both"))
+    });
+    assert!(pop_driver.shows("slides.pdf"));
+    assert!(pop_driver.shows("pipa · LAN"));
+    assert!(pop_driver.shows("1.9 MB"));
+    assert!(pop_driver.shows(&meridian_locale::tr!("connectivity-shelf-drag-hint")));
 }
 
 #[test]
