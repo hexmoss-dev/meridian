@@ -16,7 +16,7 @@ which the compositor starts and manages itself.
 [Human Interface Guidelines](https://meridian.hexmoss.org/hig/) ·
 [Toolkit Book](https://meridian.hexmoss.org/toolkit-book/)
 
-![Meridian desktop in dark style with the top panel, dock, Settings, and file manager](docs/screenshots/hero-dark.webp)
+![Meridian desktop in light style with the top panel, dock, Settings, and file manager](docs/screenshots/desktop-light.webp)
 
 ## Why another desktop
 
