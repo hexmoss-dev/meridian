@@ -4,17 +4,14 @@
 //! a whole bar floating clear of the edge, or hung from the edge with its
 //! ends flaring into it.
 
-use std::{
-    sync::LazyLock,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use meridian_toolkit::{
     Align, BoxShadow, Insets, Paint, Segment, Spring, Trace, View, WidgetInput, WidgetLayout,
     WidgetLook, WidgetMotion,
     canvas::{Color, Point},
     empty, overlay, path,
-    style::{BackdropPolarity, Choices, Scheme, Style, Tier},
+    style::{GLASS_DARK_INK_THRESHOLD, SWITCH_SETTLE, Style, Tier},
     surface::WidgetMaterial,
 };
 
@@ -62,101 +59,104 @@ pub enum Shade {
     Light,
 }
 
-static PLATELESS_DARK_STYLE: LazyLock<Style> = LazyLock::new(|| {
-    Style::new(Choices {
-        scheme: Scheme::Dark,
-        glass: true,
-        ..Choices::default()
-    })
-});
+// Plateless bars have no frosted plate behind their text, so a tighter
+// 155..=165 hysteresis band lets mid-tone wallpapers return to light ink once
+// a bright overlay or window leaves while keeping 11 levels plus SWITCH_SETTLE
+// against flicker.
+const PLATELESS_LIGHT_INK_THRESHOLD: u8 = 154;
 
-static PLATELESS_LIGHT_STYLE: LazyLock<Style> = LazyLock::new(|| {
-    Style::new(Choices {
-        scheme: Scheme::Light,
-        glass: true,
-        ..Choices::default()
-    })
-});
-
-fn plateless_style(scheme: Scheme) -> &'static Style {
-    match scheme {
-        Scheme::Dark => &PLATELESS_DARK_STYLE,
-        Scheme::Light => &PLATELESS_LIGHT_STYLE,
-    }
-}
-
-/// Active session shell scheme matching [`Choices::for_shell`].
-pub fn shell_scheme() -> Scheme {
-    let appearance = crate::config::get::<meridian_config::groups::Appearance>();
-    if appearance.shell_dark || appearance.style == meridian_config::groups::Style::Dark {
-        Scheme::Dark
+const fn plateless_shade(previous: Option<Shade>, light: u8) -> Shade {
+    if light >= GLASS_DARK_INK_THRESHOLD {
+        Shade::Light
+    } else if light <= PLATELESS_LIGHT_INK_THRESHOLD {
+        Shade::Dark
     } else {
-        Scheme::Light
+        match previous {
+            Some(shade) => shade,
+            None => Shade::Dark,
+        }
     }
 }
 
 /// Hysteresis and settle-cooldown tracker for plateless bars
-/// (`Look::Transparent`, `Look::AppColor`), backed by [`BackdropPolarity`].
+/// (`Look::Transparent`, `Look::AppColor`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ShadeTracker {
-    polarity: BackdropPolarity,
+    measured: Option<Shade>,
+    last_flip: Option<Instant>,
+    pending: Option<Shade>,
 }
 
 impl ShadeTracker {
     pub const fn new() -> Self {
         Self {
-            polarity: BackdropPolarity::new(),
+            measured: None,
+            last_flip: None,
+            pending: None,
         }
     }
 
-    pub const fn shade(self, scheme: Scheme) -> Shade {
-        match self.polarity.measured() {
-            Some(true) => Shade::Light,
-            Some(false) => Shade::Dark,
-            None => Shade::for_scheme(scheme),
+    pub const fn shade(self) -> Shade {
+        match self.measured {
+            Some(shade) => shade,
+            None => Shade::Dark,
         }
     }
 
-    pub fn update_at(
-        &mut self,
-        scheme: Scheme,
-        light: f32,
-        now: Instant,
-    ) -> (bool, Option<Duration>) {
+    fn next_wake(self, now: Instant) -> Option<Duration> {
+        self.pending
+            .and_then(|_| self.last_flip.map(|at| at + SWITCH_SETTLE))
+            .map(|at| at.saturating_duration_since(now))
+    }
+
+    pub fn update_at(&mut self, light: f32, now: Instant) -> (bool, Option<Duration>) {
         let reading = (light.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let changed = self
-            .polarity
-            .update_at(plateless_style(scheme), reading, now)
-            .changed();
-        let wake = self
-            .polarity
-            .next_wake()
-            .map(|at| at.saturating_duration_since(now));
-        (changed, wake)
+        let Some(current) = self.measured else {
+            let next = plateless_shade(None, reading);
+            self.measured = Some(next);
+            self.pending = None;
+            self.last_flip = None;
+            return (next != Shade::Dark, None);
+        };
+        let wanted = plateless_shade(Some(current), reading);
+        if wanted == current {
+            self.pending = None;
+            return (false, None);
+        }
+        if self
+            .last_flip
+            .is_some_and(|at| now.saturating_duration_since(at) < SWITCH_SETTLE)
+        {
+            self.pending = Some(wanted);
+            return (false, self.next_wake(now));
+        }
+        self.measured = Some(wanted);
+        self.last_flip = Some(now);
+        self.pending = None;
+        (true, None)
     }
 
-    pub fn tick_at(&mut self, scheme: Scheme, now: Instant) -> (bool, Option<Duration>) {
-        let changed = self
-            .polarity
-            .tick_at(plateless_style(scheme), now)
-            .changed();
-        let wake = self
-            .polarity
-            .next_wake()
-            .map(|at| at.saturating_duration_since(now));
-        (changed, wake)
+    pub fn tick_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
+        let Some(wanted) = self.pending else {
+            return (false, None);
+        };
+        if self
+            .last_flip
+            .is_some_and(|at| now.saturating_duration_since(at) < SWITCH_SETTLE)
+        {
+            return (false, self.next_wake(now));
+        }
+        self.pending = None;
+        if self.measured == Some(wanted) {
+            return (false, None);
+        }
+        self.measured = Some(wanted);
+        self.last_flip = Some(now);
+        (true, None)
     }
 }
 
 impl Shade {
-    /// Default shade before a backdrop reading arrives for `scheme`.
-    pub const fn for_scheme(scheme: Scheme) -> Self {
-        match scheme {
-            Scheme::Light => Self::Light,
-            Scheme::Dark => Self::Dark,
-        }
-    }
-
     /// What `color` reads as, by whichever of white and black shows more
     /// on it.
     pub fn of(color: Color) -> Self {
