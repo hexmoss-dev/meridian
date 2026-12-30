@@ -452,6 +452,7 @@ impl Bars {
             };
             btn = btn
                 .popover(Side::Bottom, card)
+                .popover_align(Align::Start)
                 .popover_offset(0.0, self.menu_gap(spot))
                 .on_popover_dismissed(Message::MenuClosed);
         }
@@ -516,6 +517,7 @@ impl Bars {
                 );
                 overflow_btn = overflow_btn
                     .popover(Side::Bottom, card)
+                    .popover_align(Align::Start)
                     .popover_offset(0.0, self.menu_gap(spot))
                     .on_popover_dismissed(Message::MenuClosed);
             }
