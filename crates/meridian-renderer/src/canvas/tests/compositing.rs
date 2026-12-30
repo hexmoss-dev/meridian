@@ -3275,6 +3275,82 @@ fn deferred_glass_corners_compose_once_and_restore_from_element_cache() {
 }
 
 #[test]
+fn deferred_glass_corners_preserve_rotation_and_local_corner_cutouts() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let spot = Spot {
+        origin: Point::from((40.0, 40.0)),
+        scale: Scale::from(1.0),
+        alpha: 1.0,
+    };
+    let shape = (
+        Rectangle::new((40.0, 40.0).into(), (240.0, 180.0).into()),
+        Radii::all(15.0),
+    );
+    let painting = Painting {
+        shape: Some(shape),
+        defer_glass_corners: true,
+        ..painting_at(now, &drawing)
+    };
+    let mut rot = crate::scene::Rotation::new(0.18, Point::from((160.0, 130.0)));
+    rot.clip = Some(Rectangle::new((0, 0).into(), (DISPLAY.0, DISPLAY.1).into()));
+
+    let mut plain_model = deferred_sidebar_model(false);
+    let mut plain_els = elements(
+        &mut plain_model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting,
+    );
+    for element in &mut plain_els {
+        element.compose_rotation(rot);
+    }
+    let plain_px = shown(&mut gpu, plain_els);
+
+    let mut deferred_model = deferred_sidebar_model(true);
+    let mut deferred_els = elements(
+        &mut deferred_model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting,
+    );
+    assert!(deferred_model.has_pending_corners());
+    for element in &mut deferred_els {
+        element.compose_rotation(rot);
+    }
+    let splice =
+        crate::canvas::shape_corners(&mut deferred_model, &mut gpu.renderer, &mut deferred_els)
+            .expect("shape_corners must resolve rotated deferred corners");
+    assert!(splice.new_len > 0);
+    for element in &deferred_els[splice.start..splice.start + splice.new_len] {
+        assert_eq!(
+            element.rotation,
+            Some(rot),
+            "every element emitted by shape_corners must preserve rotation and screen clip"
+        );
+    }
+    let deferred_px = shown(&mut gpu, deferred_els);
+
+    let mut max_diff = 0_u8;
+    for y in 16..240 {
+        for x in 16..300 {
+            let offset = ((y * DISPLAY.0 + x) * 4) as usize;
+            for ch in 0..4 {
+                max_diff = max_diff.max(plain_px[offset + ch].abs_diff(deferred_px[offset + ch]));
+            }
+        }
+    }
+    assert!(
+        max_diff <= 2,
+        "rotated deferred glass corners must match rotated reference rendering, max_diff={max_diff}"
+    );
+}
+
+#[test]
 fn rim_nodes_set_glass_skip_below_for_preceding_outer_shadow_and_rim() {
     let mut gpu = Gpu::any().expect("a GPU");
     let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
