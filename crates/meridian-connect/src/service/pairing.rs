@@ -75,6 +75,7 @@ impl Drop for InFlightGuard {
         }
         if locked_out {
             guard.active_pairing = None;
+            guard.last_pair_request_at = None;
             guard.emit(&ServiceEvent::PairingStateChanged {
                 session_id: self.session_id.clone(),
                 state: "failed".to_owned(),
@@ -492,13 +493,21 @@ pub(super) async fn confirm_pairing_inner(
     let Some((address, port)) = target else {
         return Err(ServiceError::UnknownPairingSession(session_id.to_owned()));
     };
-    let device = pair_with_address_inner(inner, &address, port, code).await?;
-    inner
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .outbound_pair_requests
-        .remove(session_id);
-    Ok(device)
+    let result = pair_with_address_inner(inner, &address, port, code).await;
+    if matches!(
+        result,
+        Ok(_)
+            | Err(ServiceError::Crypto(
+                CryptoError::WrongCode | CryptoError::TooManyAttempts
+            ))
+    ) {
+        inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .outbound_pair_requests
+            .remove(session_id);
+    }
+    result
 }
 
 pub(super) fn cancel_pairing_inner(inner: &Arc<Mutex<ServiceInner>>, session_id: &str) {

@@ -47,8 +47,9 @@ const MAX_PAIR_HANDSHAKE_BYTES: usize = 2048;
 const SPAKE_MESSAGE_BYTES: usize = 33;
 /// Number of decimal digits in a pairing verification code.
 pub const PAIR_CODE_DIGITS: u32 = 6;
-/// Maximum wrong pairing codes accepted before a pairing session closes.
-pub const MAX_PAIR_ATTEMPTS: u32 = 3;
+/// Pairing codes are single-attempt: one failed attempt closes the session so
+/// retries must generate a fresh verification code.
+pub const MAX_PAIR_ATTEMPTS: u32 = 1;
 /// Caps pairing metadata JSON payload exchanged inside Noise `XXpsk0`.
 const MAX_PAIR_HELLO_BYTES: usize = 1024;
 /// Caps unauthenticated pairing request JSON payload.
