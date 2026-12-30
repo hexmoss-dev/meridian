@@ -401,6 +401,7 @@ impl meridian_toolkit::surface::Component for StandaloneHost {
             icon("audio-x-generic-symbolic", 16.0).into(),
             "Player".to_owned(),
             (1.2, 1.5),
+            false,
         );
         let card = menu_card(
             column![output, app]
@@ -575,6 +576,7 @@ impl meridian_toolkit::surface::Component for KnobHost {
             icon("audio-x-generic-symbolic", 16.0).into(),
             "Player".to_owned(),
             (self.app, 1.5),
+            false,
         );
         let card = menu_card(
             column![output, input, app]
@@ -953,5 +955,93 @@ fn app_level_rows_display_localized_desktop_name_and_fall_back_to_raw_name() {
             driver.shows("custom-synth"),
             "compact={compact}: unmatched stream must keep its raw PipeWire name"
         );
+    }
+}
+
+#[test]
+fn muted_app_stream_shows_zero_level_and_unmute_control_with_bottom_padding() {
+    use meridian_toolkit::{
+        column,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    use crate::bar::{Message, control_center::Event};
+
+    struct MutedAppHost {
+        compact: bool,
+        events: Vec<Event>,
+    }
+
+    impl Component for MutedAppHost {
+        type Message = Message;
+
+        fn update(&mut self, message: Message) {
+            if let Message::Center(event) = message {
+                self.events.push(event);
+            }
+        }
+
+        fn view(&self, _: &meridian_toolkit::Context) -> Vec<Surface<Message>> {
+            let playing = vec![
+                (
+                    10_u32,
+                    "Video Player".to_owned(),
+                    String::new(),
+                    String::new(),
+                    0.85_f64,
+                    false,
+                    String::new(),
+                ),
+                (
+                    11_u32,
+                    "Audio Player".to_owned(),
+                    String::new(),
+                    String::new(),
+                    0.40_f64,
+                    true,
+                    String::new(),
+                ),
+            ];
+            let rows = super::app_level_rows(playing, &[], self.compact, 1.0, |_, v| v);
+            vec![window("muted-apps", WindowOptions::new(), column(rows))]
+        }
+    }
+
+    const {
+        assert!(
+            super::COMPACT_APP_PADDING.bottom >= 6.0,
+            "compact app rows must leave bottom clearance for the slider thumb"
+        );
+    }
+
+    for compact in [true, false] {
+        let mut driver = Driver::with_size(320.0, 400.0, move |_| MutedAppHost {
+            compact,
+            events: Vec::new(),
+        });
+        let unmuted = driver
+            .numeric_value_of("Video Player")
+            .expect("unmuted app slider");
+        let muted = driver
+            .numeric_value_of("Audio Player")
+            .expect("muted app slider");
+        assert!(
+            (unmuted - 85.0).abs() < 1e-3,
+            "compact={compact}: unmuted stream must show 85%, got {unmuted}"
+        );
+        assert!(
+            muted.abs() < 1e-3,
+            "compact={compact}: muted stream must display 0% instead of active {muted}%"
+        );
+        driver.press(&meridian_locale::tr!("unmute"));
+        driver.with(|host| {
+            assert!(
+                host.events
+                    .iter()
+                    .any(|event| matches!(event, Event::AppMute(11, false))),
+                "compact={compact}: clicking unmute on muted stream must emit AppMute(11, false)"
+            );
+        });
     }
 }
