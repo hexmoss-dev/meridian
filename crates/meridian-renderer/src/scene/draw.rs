@@ -199,7 +199,7 @@ pub fn draw_view(
         view,
     };
     for (element, rects) in &drawn.draws {
-        element_into(frame, projection, clip, element, rects)?;
+        element_into(frame, projection, clip, element, rects, &drawn.damage)?;
     }
     for held in &drawn.held {
         frame.hand_back(held.clone());
@@ -452,9 +452,10 @@ fn element_into(
     clip: FrameClip,
     element: &Element<Texture>,
     rects: &[Rectangle<i32, Physical>],
+    damage: &[Rectangle<i32, Physical>],
 ) -> Result<(), VulkanError> {
     if let Some(rotation) = element.rotation {
-        return draw_rotated_element(frame, projection, clip, element, rotation, rects);
+        return draw_rotated_element(frame, projection, clip, element, rotation, (rects, damage));
     }
     let size = clip.size;
     let dst = element.geometry;
