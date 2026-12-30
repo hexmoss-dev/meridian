@@ -683,7 +683,7 @@ impl State {
 
 fn apply_avrcp_origin(action: Action, code: Keycode, origin: KeyOrigin) -> Action {
     if origin == KeyOrigin::BluetoothAvrcp
-        && matches!(code.raw(), PLAY_CD | PLAY)
+        && matches!(code.raw(), PLAY_PAUSE | PLAY_CD | PLAY)
         && action == Action::Shell(ShellAction::PlayPause)
     {
         Action::Shell(ShellAction::AvrcpPlay)
