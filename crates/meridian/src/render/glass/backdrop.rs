@@ -480,81 +480,7 @@ pub(super) fn tracked_within(
     cluster: &Cluster,
     intra_window: bool,
 ) -> Option<Rectangle<i32, Physical>> {
-    let single_app_behind = !intra_window
-        && cluster.app
-        && cluster.members.len() == 1
-        && cluster.members[0].found.behind_window;
-    (intra_window || single_app_behind)
-        .then_some(cluster.within)
-        .flatten()
-}
-
-fn stretched_behind_required(
-    sample_bounds: Rectangle<i32, Physical>,
-    new_within: Rectangle<i32, Physical>,
-    area: Rectangle<i32, Physical>,
-    valid: Rectangle<i32, Physical>,
-) -> Rectangle<i32, Physical> {
-    let left = if valid.loc.x <= area.loc.x {
-        sample_bounds.loc.x.max(new_within.loc.x)
-    } else {
-        sample_bounds.loc.x
-    };
-    let top = if valid.loc.y <= area.loc.y {
-        sample_bounds.loc.y.max(new_within.loc.y)
-    } else {
-        sample_bounds.loc.y
-    };
-    let right = if valid.loc.x + valid.size.w >= area.loc.x + area.size.w {
-        (sample_bounds.loc.x + sample_bounds.size.w).min(new_within.loc.x + new_within.size.w)
-    } else {
-        sample_bounds.loc.x + sample_bounds.size.w
-    };
-    let bottom = if valid.loc.y + valid.size.h >= area.loc.y + area.size.h {
-        (sample_bounds.loc.y + sample_bounds.size.h).min(new_within.loc.y + new_within.size.h)
-    } else {
-        sample_bounds.loc.y + sample_bounds.size.h
-    };
-    Rectangle::new(
-        (left, top).into(),
-        ((right - left).max(1), (bottom - top).max(1)).into(),
-    )
-}
-
-fn reuse_stretched_behind_window_backdrop(
-    glazed: &mut Glazed,
-    cluster: &Cluster,
-    (cluster_needed, base_within, new_within): (
-        Rectangle<i32, Physical>,
-        Rectangle<i32, Physical>,
-        Rectangle<i32, Physical>,
-    ),
-) -> bool {
-    if !cluster.stretched
-        || !glazed.backdrop.is_drawn()
-        || !blur_at_least(
-            (glazed.backdrop.halvings, glazed.backdrop.spread),
-            cluster.blur,
-        )
-    {
-        return false;
-    }
-    if glazed.backdrop.is_solid() {
-        glazed.display_area = Some(cluster_needed);
-        return true;
-    }
-    let Some(sample_bounds) = cluster.sample_bounds else {
-        return false;
-    };
-    let valid = glazed.backdrop.valid_area();
-    let mapped_valid = map_rect(valid, base_within, new_within);
-    let required =
-        stretched_behind_required(sample_bounds, new_within, glazed.backdrop.area, valid);
-    if !grown(mapped_valid, SCALED_VALID_SLACK).contains_rect(required) {
-        return false;
-    }
-    glazed.display_area = Some(map_rect(glazed.backdrop.area, base_within, new_within));
-    true
+    intra_window.then_some(cluster.within).flatten()
 }
 
 #[derive(Clone, Copy)]
@@ -571,6 +497,9 @@ fn shift_intra_window_backdrop(
     (fourcc, intra_window, now): (DrmFourcc, bool, Instant),
     below: &[OutputElement],
 ) -> bool {
+    if !intra_window {
+        return false;
+    }
     let Some(new_within) = area.tracked_within else {
         return false;
     };
@@ -583,17 +512,6 @@ fn shift_intra_window_backdrop(
     let Some(base_within) = glazed.base_within else {
         return false;
     };
-    if !intra_window {
-        if !cluster.stretched {
-            glazed.display_area = None;
-            return false;
-        }
-        return reuse_stretched_behind_window_backdrop(
-            glazed,
-            cluster,
-            (area.needed, base_within, new_within),
-        );
-    }
     if new_within.size != base_within.size {
         return blur_at_least(
             (glazed.backdrop.halvings, glazed.backdrop.spread),

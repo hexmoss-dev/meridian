@@ -1366,8 +1366,7 @@ fn stretched_sidebar_pair_scene(
 }
 
 #[test]
-fn stretched_behind_window_app_sidebar_reuses_backdrop_across_overview_scales_and_refreshes_at_rest()
- {
+fn stretched_behind_window_app_sidebars_keep_separate_anchors_and_blur_live() {
     let mut renderer = renderer::open_test_software();
     let whole = Rectangle::from_size((1600, 900).into());
     let optics = GlassOptics::default();
@@ -1407,34 +1406,34 @@ fn stretched_behind_window_app_sidebar_reuses_backdrop_across_overview_scales_an
     assert!(!panes.surfaces[&left_sb].backdrop.is_solid());
     assert!(!panes.surfaces[&right_sb].backdrop.is_solid());
     let left_id = panes.surfaces[&left_sb].id;
-    let left_count = panes.surfaces[&left_sb].backdrop.history.count();
-    let right_count = panes.surfaces[&right_sb].backdrop.history.count();
+    let mut prev_right_count = panes.surfaces[&right_sb].backdrop.history.count();
 
-    for scale in [0.90_f64, 0.72, 0.48, 0.72] {
-        run(
-            &mut renderer,
-            &mut panes,
-            scale,
-            true,
-            [0.85, 0.2, 0.15, 1.0],
-        );
+    for (scale, color) in [
+        (0.90_f64, [0.75, 0.25, 0.20, 1.0]),
+        (0.72, [0.55, 0.35, 0.35, 1.0]),
+        (0.48, [0.25, 0.45, 0.70, 1.0]),
+        (0.72, [0.65, 0.30, 0.25, 1.0]),
+    ] {
+        run(&mut renderer, &mut panes, scale, true, color);
         assert!(
             panes.surfaces.contains_key(&left_sb) && panes.surfaces.contains_key(&right_sb),
             "scale {scale}: stretched overview behind_window cards must not coalesce"
         );
         assert_eq!(panes.surfaces[&left_sb].id, left_id);
-        assert_eq!(
-            panes.surfaces[&left_sb].backdrop.history.count(),
-            left_count,
-            "scale {scale}: flush-left stretched behind_window sidebar must skip re-blur mid-flight"
+        assert!(
+            panes.surfaces[&left_sb].display_area.is_none()
+                && panes.surfaces[&right_sb].display_area.is_none(),
+            "scale {scale}: behind_window sidebars must never freeze via display_area remap"
         );
-        assert_eq!(
-            panes.surfaces[&right_sb].backdrop.history.count(),
-            right_count,
-            "scale {scale}: moving stretched behind_window sidebar must skip re-blur mid-flight"
+        let right_count = panes.surfaces[&right_sb].backdrop.history.count();
+        assert!(
+            right_count > prev_right_count,
+            "scale {scale}: moving stretched behind_window sidebar must re-blur live"
         );
+        prev_right_count = right_count;
     }
 
+    let before_rest = panes.surfaces[&left_sb].backdrop.history.count();
     run(&mut renderer, &mut panes, 1.0, false, [0.1, 0.8, 0.2, 1.0]);
     let glazed_left = panes
         .surfaces
@@ -1442,11 +1441,404 @@ fn stretched_behind_window_app_sidebar_reuses_backdrop_across_overview_scales_an
         .expect("left_sb remains anchored when overlapping right_win at rest");
     assert_eq!(glazed_left.id, left_id);
     assert!(
-        glazed_left.backdrop.history.count() > left_count,
-        "settling at 1.0x must resume live behind-window blur"
+        glazed_left.backdrop.history.count() > before_rest,
+        "settling at 1.0x must keep blurring live behind-window content"
     );
     assert!(
         glazed_left.display_area.is_none(),
-        "settling at 1.0x must clear stretched display_area"
+        "settling at 1.0x must keep display_area clear"
     );
+}
+
+#[test]
+fn stretched_behind_window_sidebar_tracks_live_backdrop_across_overview_enter_and_exit() {
+    use crate::settings::{Shading, Wallpaper};
+
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((1200, 800).into());
+    let output = frosted_test_output("OV-SIDEBAR-LIVE", (1200, 800));
+    let uploaded = wallpaper::Uploaded::default();
+    let wp = Wallpaper {
+        primary: [0.88, 0.22, 0.16, 1.0],
+        secondary: [0.14, 0.42, 0.86, 1.0],
+        shading: Shading::Vertical,
+        ..Wallpaper::default()
+    };
+    let bounds = Rectangle::from_size((1200, 800).into());
+    let _ = wallpaper::elements(&mut renderer, &uploaded, &output, &wp, None, bounds, None)
+        .expect("paint wallpaper");
+    let dark_scrim = crate::overview::backdrop_color(true);
+    assert!(wallpaper::warm_frosted(&mut renderer, &output, Some(dark_scrim)).expect("warm frost"));
+    let info = wallpaper::painted_info(&renderer, &output).expect("painted info");
+    let frosted = info.frosted.expect("frosted wallpaper");
+
+    let sb_id = Id::new();
+    let body_id = Id::new();
+    let dim_id = Id::new();
+    let mut panes = Panes::default();
+
+    let mut render_sidebar = |win: Rectangle<i32, Physical>,
+                              scale: f64,
+                              stretched: bool,
+                              blur_alpha: f32,
+                              wp_scale: f64|
+     -> [u8; 4] {
+        let sidebar = Rectangle::new(win.loc, ((220.0 * scale).round() as i32, win.size.h).into());
+        let mut elements = vec![
+            OutputElement::new(
+                sb_id,
+                Rectangle::new(sidebar.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(body_id, win, Draw::Solid([0.14, 0.16, 0.19, 1.0])),
+        ];
+        if blur_alpha > 0.0 {
+            let mut dim = zoomed_frosted_element(&frosted.encoded, whole, wp_scale);
+            dim.id = dim_id;
+            dim.alpha = blur_alpha;
+            if blur_alpha < 1.0 {
+                dim.opaque.clear();
+            }
+            elements.push(dim);
+        }
+        if blur_alpha < 1.0 {
+            let mut sharp = zoomed_frosted_element(&info.texture, whole, wp_scale);
+            sharp.id = info.desktop;
+            elements.push(sharp);
+        }
+        let mut found = behind_window_found(0, 2, sidebar, scale);
+        found.within = Some(win);
+        found.stretched = stretched;
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![found],
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+            (None, Some(&output)),
+            &mut panes,
+            &mut elements,
+        );
+        let sample = Rectangle::new(
+            (sidebar.loc.x + sidebar.size.w / 2, sidebar.loc.y + 40).into(),
+            (4, 4).into(),
+        );
+        let rgba = render_region_rgba(&mut renderer, "ov-sidebar-frame", whole, sample, elements);
+        [rgba[0], rgba[1], rgba[2], rgba[3]]
+    };
+
+    // Desktop rest over red top half -> WallpaperMatch::Pyramid.
+    let rest_win = Rectangle::new((40, 40).into(), (720, 560).into());
+    let rest_px = render_sidebar(rest_win, 1.0, false, 0.0, 1.0);
+    assert!(
+        rest_px[0] > rest_px[2] + 60,
+        "desktop rest sidebar should sample red top wallpaper: {rest_px:?}"
+    );
+
+    // Overview enter frame 1 (early, near top red) then frame 2 (moved down to blue bottom half + heavy frost).
+    let enter_1 = Rectangle::new((80, 50).into(), (660, 512).into());
+    let _ = render_sidebar(enter_1, 0.92, true, 0.10, 1.005);
+    let enter_2 = Rectangle::new((380, 420).into(), (360, 280).into());
+    let enter_2_px = render_sidebar(enter_2, 0.50, true, 0.85, 1.025);
+    assert!(
+        enter_2_px[2] > enter_2_px[0],
+        "overview enter mid-flight sidebar over blue lower wallpaper must update live, not stay frozen on red frame 1: {enter_2_px:?}"
+    );
+
+    // Overview settled -> WallpaperMatch::Frosted.
+    let settled_win = Rectangle::new((420, 440).into(), (340, 260).into());
+    let settled_px = render_sidebar(settled_win, 0.48, true, 1.0, 1.03);
+    assert!(
+        settled_px[2] > settled_px[0],
+        "settled overview sidebar over blue lower frosted wallpaper: {settled_px:?}"
+    );
+
+    // Overview exit frame 1 (near bottom blue, dark frosted) -> frame 2 (back near top red, mostly unfrosted).
+    let exit_1 = Rectangle::new((400, 420).into(), (360, 280).into());
+    let _ = render_sidebar(exit_1, 0.50, true, 0.92, 1.028);
+    let exit_2 = Rectangle::new((60, 45).into(), (640, 500).into());
+    let exit_2_px = render_sidebar(exit_2, 0.89, true, 0.12, 1.004);
+    assert!(
+        exit_2_px[0] > exit_2_px[2] + 40,
+        "overview exit mid-flight sidebar back over red top wallpaper must update live, not stretch dark blue exit frame 1: {exit_2_px:?}"
+    );
+}
+
+#[test]
+fn stretched_behind_window_sidebar_tracks_live_backdrop_across_minimize_and_restore() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((1200, 800).into());
+    let sb_id = Id::new();
+    let body_id = Id::new();
+    let top_bg = Id::new();
+    let bottom_left_bg = Id::new();
+    let bottom_right_bg = Id::new();
+    let mut panes = Panes::default();
+
+    let mut run_frame = |win: Rectangle<i32, Physical>, scale: f64, stretched: bool| -> [u8; 4] {
+        let sidebar = Rectangle::new(win.loc, ((220.0 * scale).round() as i32, win.size.h).into());
+        let mut elements = vec![
+            OutputElement::new(
+                sb_id,
+                Rectangle::new(sidebar.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(body_id, win, Draw::Solid([0.14, 0.16, 0.19, 1.0])),
+            OutputElement::new(
+                top_bg,
+                Rectangle::new((0, 0).into(), (1200, 400).into()),
+                Draw::Solid([0.85, 0.15, 0.15, 1.0]),
+            ),
+            OutputElement::new(
+                bottom_left_bg,
+                Rectangle::new((0, 400).into(), (480, 400).into()),
+                Draw::Solid([0.10, 0.30, 0.88, 1.0]),
+            ),
+            OutputElement::new(
+                bottom_right_bg,
+                Rectangle::new((480, 400).into(), (720, 400).into()),
+                Draw::Solid([0.12, 0.72, 0.85, 1.0]),
+            ),
+        ];
+        let mut found = behind_window_found(0, 2, sidebar, scale);
+        found.within = Some(win);
+        found.stretched = stretched;
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![found],
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+            (None, None),
+            &mut panes,
+            &mut elements,
+        );
+        let sample = Rectangle::new(
+            (sidebar.loc.x + sidebar.size.w / 2, sidebar.loc.y + 40).into(),
+            (4, 4).into(),
+        );
+        let rgba = render_region_rgba(
+            &mut renderer,
+            "min-restore-sidebar",
+            whole,
+            sample,
+            elements,
+        );
+        [rgba[0], rgba[1], rgba[2], rgba[3]]
+    };
+
+    // Resting 1.0x entirely inside red top half (hits solid-backdrop fast path).
+    let rest_px = run_frame(
+        Rectangle::new((80, 40).into(), (600, 300).into()),
+        1.0,
+        false,
+    );
+    assert!(
+        rest_px[0] > 180 && rest_px[2] < 60,
+        "rest over red: {rest_px:?}"
+    );
+
+    // Minimize motion: shrinks and moves across the non-uniform blue/cyan split below.
+    let min_px = run_frame(
+        Rectangle::new((420, 520).into(), (300, 150).into()),
+        0.5,
+        true,
+    );
+    assert!(
+        min_px[2] > 170 && min_px[0] < 80,
+        "minimizing sidebar over blue/cyan split must not freeze resting red solid backdrop: {min_px:?}"
+    );
+
+    // Restore motion: grows back straddling the red top half and blue bottom half.
+    let restore_px = run_frame(
+        Rectangle::new((120, 260).into(), (510, 255).into()),
+        0.85,
+        true,
+    );
+    assert!(
+        restore_px[0] > 160 && restore_px[2] < 90,
+        "restoring sidebar top over red half must update live rather than stretching minimized blue snapshot: {restore_px:?}"
+    );
+}
+
+fn shaped_for_target(mut el: OutputElement, target: &Target) -> OutputElement {
+    if let Draw::Texture(sampled) = el.draw {
+        el.draw = crate::render::rounded::shaped(sampled, el.geometry, None, target.sdr);
+    }
+    el
+}
+
+fn build_overview_backdrop_elements(
+    (frosted, sharp): (&Texture, &Texture),
+    (dim_id, sharp_id, desktop_id): (Id, Id, Id),
+    whole: Rectangle<i32, Physical>,
+    (blur_alpha, wp_scale): (f32, f64),
+    target: &Target,
+) -> Vec<OutputElement> {
+    let mut elements = Vec::new();
+    let mut covered = false;
+    if blur_alpha > 0.0 {
+        let alpha = if blur_alpha >= 0.995 { 1.0 } else { blur_alpha };
+        let mut el = zoomed_frosted_element(frosted, whole, wp_scale);
+        el.id = dim_id;
+        el.alpha = alpha;
+        if alpha < 1.0 {
+            el.opaque.clear();
+        } else {
+            covered = true;
+        }
+        elements.push(shaped_for_target(el, target));
+    }
+    if wp_scale > 1.0 + 1e-6 && !covered {
+        let mut sharp_el = zoomed_frosted_element(sharp, whole, wp_scale);
+        sharp_el.id = sharp_id;
+        elements.push(shaped_for_target(sharp_el, target));
+    }
+    let mut desktop = zoomed_frosted_element(sharp, whole, 1.0);
+    desktop.id = desktop_id;
+    elements.push(shaped_for_target(desktop, target));
+    elements
+}
+
+fn assert_overview_backdrop_slots_clean(
+    renderer: &mut Renderer,
+    (frosted, sharp): (&Texture, &Texture),
+    ids: (Id, Id, Id),
+    whole: Rectangle<i32, Physical>,
+    (target_name, target, is_hdr, dark): (&str, &Target, bool, bool),
+    clear: [f32; 4],
+) {
+    use crate::scene::Tracker;
+
+    let mut tracker = Tracker::default();
+    let slots: Vec<Texture> = (0..3)
+        .map(|_| {
+            if is_hdr {
+                renderer::texture_of(renderer, "hdr slot", DrmFourcc::Abgr16161616f, (640, 400))
+                    .expect("hdr slot tex")
+            } else {
+                renderer::texture(renderer, "slot", (640, 400)).expect("slot tex")
+            }
+        })
+        .collect();
+    let mut fresh = [true; 3];
+    let steps: &[(f32, f64)] = &[
+        (0.0, 1.0),
+        (0.05, 1.003),
+        (0.35, 1.012),
+        (0.75, 1.022),
+        (0.996, 1.029),
+        (1.0, 1.03),
+        (0.85, 1.026),
+        (0.40, 1.014),
+        (0.08, 1.004),
+        (0.0, 1.0),
+    ];
+    let region = meridian_vulkan::Region {
+        x: 320,
+        y: 200,
+        width: 1,
+        height: 1,
+    };
+    for (frame_idx, &(blur_alpha, wp_scale)) in steps.iter().enumerate() {
+        let elements = build_overview_backdrop_elements(
+            (frosted, sharp),
+            ids,
+            whole,
+            (blur_alpha, wp_scale),
+            target,
+        );
+        let slot = frame_idx % 3;
+        let drawn = tracker.slot_frame_view(elements, whole.size, slot, fresh[slot], clear, None);
+        fresh[slot] = false;
+        if !drawn.is_empty() {
+            let mut frame = renderer
+                .frame(&slots[slot], slots[slot].size())
+                .expect("slot frame");
+            scene::draw(&mut frame, &drawn, whole.size, Transform::Normal, clear)
+                .expect("draw slot");
+            frame.finish().expect("finish slot");
+        }
+        if is_hdr {
+            let px = renderer
+                .read_halves(&slots[slot], region)
+                .expect("read hdr slot")
+                .halves()
+                .expect("halves")[0];
+            assert!(
+                px[2] > px[0] * 1.4 && px[1] > px[0],
+                "{target_name} dark={dark} step {frame_idx} (blur={blur_alpha}): unexpected fill flash pixel {px:?}"
+            );
+        } else {
+            let px = renderer
+                .read(&slots[slot], region)
+                .and_then(|rb| rb.rgba())
+                .expect("read slot pixel");
+            assert!(
+                px[2] > px[0] + 40 && px[1] > px[0] + 20,
+                "{target_name} dark={dark} step {frame_idx} (blur={blur_alpha}): unexpected fill flash pixel {px:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn overview_frosted_backdrop_never_exposes_fill_color_across_sdr_hdr_and_slots() {
+    use crate::{
+        color::Description,
+        settings::{Placement, Wallpaper},
+    };
+
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((640, 400).into());
+    let output = frosted_test_output("OV-FILL-CHECK", (640, 400));
+    let uploaded = wallpaper::Uploaded::default();
+    let blue_pixels = [0x18, 0x62, 0xc8, 0xff].repeat(640 * 400);
+    let picture = std::sync::Arc::new(crate::wallpaper::Picture::new(640, 400, blue_pixels));
+    let wp = Wallpaper {
+        primary: [1.0, 0.0, 1.0, 1.0],
+        placement: Placement::Zoomed,
+        ..Wallpaper::default()
+    };
+    let bounds = Rectangle::from_size((640, 400).into());
+    let _ = wallpaper::elements(
+        &mut renderer,
+        &uploaded,
+        &output,
+        &wp,
+        Some(&picture),
+        bounds,
+        None,
+    )
+    .expect("paint picture wallpaper");
+
+    let hdr = Target::of(Description::hdr(0.013, 1000.0, 203.0));
+    for (target_name, target, is_hdr) in [("sdr", Target::SDR, false), ("hdr", hdr, true)] {
+        for dark in [true, false] {
+            let scrim = crate::overview::backdrop_color(dark);
+            let clear = target.color(wp.primary);
+            let backing = wallpaper::backing(
+                &mut renderer,
+                &uploaded,
+                Some(scrim),
+                &output,
+                &wp,
+                Some(&picture),
+                bounds,
+                1,
+            )
+            .expect("backing")
+            .expect("backing present");
+            let (_, frosted) = backing.frosted.expect("frosted texture");
+            let desktop_id = wallpaper::painted_info(&renderer, &output)
+                .expect("info")
+                .desktop;
+            assert_overview_backdrop_slots_clean(
+                &mut renderer,
+                (&frosted, &backing.texture),
+                (Id::new(), backing.cards[0], desktop_id),
+                whole,
+                (target_name, &target, is_hdr, dark),
+                clear,
+            );
+        }
+    }
 }
