@@ -49,6 +49,15 @@ impl ConnectInterface {
         Self { service }
     }
 
+    fn paired_dict_with_online(&self, device: &PairedDevice) -> Dict {
+        let online = self
+            .service
+            .list_online_devices()
+            .into_iter()
+            .find(|peer| peer.device.id == device.id);
+        paired_device_dict(device, online.as_ref())
+    }
+
     /// Registers `org.hexmoss.meridian.Connect` on `connection` at
     /// `/org/hexmoss/meridian/Connect`.
     ///
@@ -324,7 +333,7 @@ impl ConnectInterface {
             .pair_with_address(address, port, code)
             .await
             .map_err(map_error)?;
-        Ok(paired_device_dict(&device, None))
+        Ok(self.paired_dict_with_online(&device))
     }
 
     async fn request_pairing(
@@ -357,7 +366,7 @@ impl ConnectInterface {
             .confirm_pairing(session_id, code)
             .await
             .map_err(map_error)?;
-        Ok(paired_device_dict(&device, None))
+        Ok(self.paired_dict_with_online(&device))
     }
 
     async fn cancel_pairing(

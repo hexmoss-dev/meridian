@@ -26,7 +26,8 @@ use meridian_paired::{
 
 pub use self::handle::{ServiceHandle, ThreadedService};
 use self::{
-    net::{dial_tcp, ensure_session, resolve_socket_addr_async, start_network_tasks},
+    discovery::PeerBackoff,
+    net::{InFlightDial, dial_tcp, ensure_session, resolve_socket_addr_async, start_network_tasks},
     pairing::{
         ActivePairing, OutboundPairRequest, PendingPairRequest, accept_pairing_request_inner,
         cancel_pairing_inner, confirm_pairing_inner, pair_with_address_inner,
@@ -177,10 +178,15 @@ struct ServiceInner {
     listener_stop: Option<Sender<()>>,
     mdns_stop: Option<Sender<()>>,
     mdns_refresh: Option<Sender<()>>,
-    tailscale_stop: Option<Sender<()>>,
+    reconnect_stop: Option<Sender<()>>,
+    reconnect_wake: Option<Sender<()>>,
     pending_handshakes: Arc<AtomicUsize>,
     next_session_id: u64,
+    next_dial_token: u64,
     sessions: HashMap<String, ActiveSession>,
+    in_flight_dials: HashMap<String, InFlightDial>,
+    auto_dialing: HashMap<String, u64>,
+    reconnect_backoff: HashMap<String, PeerBackoff>,
     known_ports: HashMap<String, u16>,
     discovery: DiscoveryCache,
     active_pairing: Option<ActivePairing>,
@@ -295,11 +301,23 @@ impl ServiceInner {
         }
     }
 
+    fn allocate_dial_token(&mut self) -> u64 {
+        let token = self.next_dial_token;
+        self.next_dial_token = self.next_dial_token.wrapping_add(1).max(1);
+        token
+    }
+
+    fn wake_reconnect(&self) {
+        if let Some(wake) = &self.reconnect_wake {
+            let _ = wake.try_send(());
+        }
+    }
+
     fn stop_network_tasks(&mut self) {
         for stop in [
             self.listener_stop.take(),
             self.mdns_stop.take(),
-            self.tailscale_stop.take(),
+            self.reconnect_stop.take(),
         ]
         .into_iter()
         .flatten()
@@ -307,11 +325,15 @@ impl ServiceInner {
             stop.close();
         }
         self.mdns_refresh = None;
+        self.reconnect_wake = None;
         self.listen_port = 0;
 
         for (_, session) in self.sessions.drain() {
             session.stop.close();
         }
+        self.in_flight_dials.clear();
+        self.auto_dialing.clear();
+        self.reconnect_backoff.clear();
         let all_in: Vec<String> = self.incoming_transfers.keys().cloned().collect();
         let all_out: Vec<String> = self.outgoing_transfers.keys().cloned().collect();
         self.fail_transfer_ids(&all_in, &all_out, "connectivity disabled");
@@ -447,10 +469,15 @@ fn build_service_inner(options: ServiceOptions) -> Result<ServiceInner, ServiceE
         listener_stop: None,
         mdns_stop: None,
         mdns_refresh: None,
-        tailscale_stop: None,
+        reconnect_stop: None,
+        reconnect_wake: None,
         pending_handshakes: Arc::new(AtomicUsize::new(0)),
         next_session_id: 1,
+        next_dial_token: 1,
         sessions: HashMap::new(),
+        in_flight_dials: HashMap::new(),
+        auto_dialing: HashMap::new(),
+        reconnect_backoff: HashMap::new(),
         known_ports: HashMap::new(),
         discovery: DiscoveryCache::default(),
         active_pairing: None,
@@ -664,6 +691,7 @@ async fn forget_device_inner(
         }
         guard.abort_peer_transfers(device_id, "device unpaired");
         guard.known_ports.remove(device_id);
+        guard.reconnect_backoff.remove(device_id);
         guard.store.clone()
     };
     let id = device_id.to_owned();

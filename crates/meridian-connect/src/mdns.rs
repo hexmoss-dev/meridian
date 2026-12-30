@@ -56,8 +56,17 @@ pub struct DiscoveredPeer {
     pub name: String,
     pub kind: DeviceKind,
     pub address: Ipv4Addr,
+    pub addresses: Vec<Ipv4Addr>,
     pub port: u16,
     pub expires_at: Instant,
+}
+
+/// Outcome of applying an mDNS response datagram to [`DiscoveryCache`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ApplyPacketResult {
+    pub changed: bool,
+    pub changed_peers: Vec<String>,
+    pub seen_peers: Vec<String>,
 }
 
 /// Bounded table of nearby peers learned from mDNS responses.
@@ -68,17 +77,27 @@ pub struct DiscoveryCache {
 
 impl DiscoveryCache {
     pub fn apply_packet(&mut self, local_id: &str, packet: &[u8], now: Instant) -> bool {
-        let Some(parsed) = parse_response_packet(packet) else {
-            return false;
+        self.apply_packet_from(local_id, packet, None, now).changed
+    }
+
+    pub fn apply_packet_from(
+        &mut self,
+        local_id: &str,
+        packet: &[u8],
+        source_ip: Option<Ipv4Addr>,
+        now: Instant,
+    ) -> ApplyPacketResult {
+        let Some(parsed) = parse_response_packet(packet, source_ip) else {
+            return ApplyPacketResult::default();
         };
-        let mut changed = false;
+        let mut outcome = ApplyPacketResult::default();
         for record in parsed {
             if record.id == local_id {
                 continue;
             }
             if record.ttl_secs == 0 {
                 if self.peers.remove(&record.id).is_some() {
-                    changed = true;
+                    outcome.changed = true;
                 }
                 continue;
             }
@@ -94,6 +113,7 @@ impl DiscoveryCache {
                 name: record.name,
                 kind: record.kind,
                 address: record.address,
+                addresses: record.addresses,
                 port: record.port,
                 expires_at,
             };
@@ -101,14 +121,21 @@ impl DiscoveryCache {
                 prev.name != next.name
                     || prev.kind != next.kind
                     || prev.address != next.address
+                    || prev.addresses != next.addresses
                     || prev.port != next.port
             });
+            if !outcome.seen_peers.contains(&record.id) {
+                outcome.seen_peers.push(record.id.clone());
+            }
+            if differs && !outcome.changed_peers.contains(&record.id) {
+                outcome.changed_peers.push(record.id.clone());
+            }
             self.peers.insert(record.id, next);
             if differs {
-                changed = true;
+                outcome.changed = true;
             }
         }
-        changed
+        outcome
     }
 
     pub fn prune_expired(&mut self, now: Instant) -> bool {
@@ -298,6 +325,7 @@ struct ParsedPeerRecord {
     name: String,
     kind: DeviceKind,
     address: Ipv4Addr,
+    addresses: Vec<Ipv4Addr>,
     port: u16,
     ttl_secs: u32,
 }
@@ -314,10 +342,13 @@ struct CollectedRecords {
     instances: Vec<String>,
     srvs: HashMap<String, SrvRecord>,
     txts: HashMap<String, (HashMap<String, String>, u32)>,
-    addrs: HashMap<String, Ipv4Addr>,
+    addrs: HashMap<String, Vec<Ipv4Addr>>,
 }
 
-fn parse_response_packet(packet: &[u8]) -> Option<Vec<ParsedPeerRecord>> {
+fn parse_response_packet(
+    packet: &[u8],
+    source_ip: Option<Ipv4Addr>,
+) -> Option<Vec<ParsedPeerRecord>> {
     if packet.len() < DNS_HEADER_BYTES || packet.len() > MAX_MDNS_PACKET_BYTES {
         return None;
     }
@@ -346,7 +377,7 @@ fn parse_response_packet(packet: &[u8]) -> Option<Vec<ParsedPeerRecord>> {
     }
 
     let collected = collect_resource_records(packet, offset, total_rrs)?;
-    Some(assemble_peer_records(collected))
+    Some(assemble_peer_records(collected, source_ip))
 }
 
 fn collect_resource_records(
@@ -435,14 +466,20 @@ fn ingest_resource_record(
                 packet[rdata_start + 3],
             );
             if is_lan_ipv4(ip) {
-                records.addrs.insert(name_lower, ip);
+                let entry = records.addrs.entry(name_lower).or_default();
+                if !entry.contains(&ip) {
+                    entry.push(ip);
+                }
             }
         }
         _ => {}
     }
 }
 
-fn assemble_peer_records(mut records: CollectedRecords) -> Vec<ParsedPeerRecord> {
+fn assemble_peer_records(
+    mut records: CollectedRecords,
+    source_ip: Option<Ipv4Addr>,
+) -> Vec<ParsedPeerRecord> {
     if records.instances.is_empty() {
         let suffix = format!(".{SERVICE_TYPE}");
         records.instances.extend(
@@ -456,27 +493,42 @@ fn assemble_peer_records(mut records: CollectedRecords) -> Vec<ParsedPeerRecord>
     records
         .instances
         .iter()
-        .filter_map(|instance| assemble_one_peer(&records, instance))
+        .filter_map(|instance| assemble_one_peer(&records, instance, source_ip))
         .collect()
 }
 
-fn assemble_one_peer(records: &CollectedRecords, instance: &str) -> Option<ParsedPeerRecord> {
+fn assemble_one_peer(
+    records: &CollectedRecords,
+    instance: &str,
+    source_ip: Option<Ipv4Addr>,
+) -> Option<ParsedPeerRecord> {
     let srv = records.srvs.get(instance)?;
     let (txt, txt_ttl) = records.txts.get(instance)?;
     let id = txt.get("id").filter(|id| parse_device_id(id).is_some())?;
     let ttl_secs = srv.ttl.min(*txt_ttl);
-    let address = records.addrs.get(&srv.target).copied();
+    let mut addresses = Vec::new();
+    if let Some(src) = source_ip.filter(|ip| is_lan_ipv4(*ip)) {
+        addresses.push(src);
+    }
+    if let Some(advertised) = records.addrs.get(&srv.target) {
+        for &ip in advertised {
+            if !addresses.contains(&ip) {
+                addresses.push(ip);
+            }
+        }
+    }
     if ttl_secs == 0 {
         return Some(ParsedPeerRecord {
             id: id.clone(),
             name: String::new(),
             kind: DeviceKind::Desktop,
-            address: address.unwrap_or(Ipv4Addr::UNSPECIFIED),
+            address: addresses.first().copied().unwrap_or(Ipv4Addr::UNSPECIFIED),
+            addresses,
             port: srv.port,
             ttl_secs: 0,
         });
     }
-    let address = address?;
+    let address = *addresses.first()?;
     if srv.port == 0 {
         return None;
     }
@@ -494,6 +546,7 @@ fn assemble_one_peer(records: &CollectedRecords, instance: &str) -> Option<Parse
         name,
         kind,
         address,
+        addresses,
         port: srv.port,
         ttl_secs,
     })
