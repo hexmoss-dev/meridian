@@ -1,0 +1,31 @@
+name: OBS
+
+# Triggers an openSUSE Build Service runservice refresh in home:sachesi:meridian
+# for a release tag once its GitHub release archive is published, or manually
+# via workflow_dispatch.
+on:
+  workflow_call:
+    secrets:
+      OBS_TOKEN:
+        required: false
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  obs:
+    name: Build on OBS
+    runs-on: ubuntu-latest
+    environment:
+      name: obs
+      url: https://build.opensuse.org/package/show/home:sachesi:meridian/meridian
+    steps:
+      - name: Trigger OBS source service
+        env:
+          # Runservice token for home:sachesi:meridian/meridian.
+          OBS_TOKEN: ${{ secrets.OBS_TOKEN }}
+        run: |
+          [ -n "$OBS_TOKEN" ] || { echo "OBS_TOKEN is not set" >&2; exit 1; }
+          curl -fsS -X POST -H "Authorization: Token $OBS_TOKEN" \
+            "https://api.opensuse.org/trigger/runservice?project=home:sachesi:meridian&package=meridian"
