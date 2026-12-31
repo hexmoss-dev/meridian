@@ -1,6 +1,8 @@
 //! Canvas tree traversal, group culling, sticky positioning, and offscreen
 //! group compositing.
 
+mod cache;
+mod composite;
 mod groups;
 
 use std::cell::RefCell;
@@ -9,7 +11,11 @@ use foldhash::{HashSet, HashSetExt};
 use meridian_canvas::{Group, Icon, Image, NodeData, NodeId, Paint, Path, Text, limits};
 use meridian_vulkan::Renderer;
 
-use self::groups::{faded_extent, faded_sides, glass_run_key};
+pub(super) use self::cache::{EmittedImage, GroupCache};
+use self::{
+    composite::GroupComposite,
+    groups::{faded_extent, faded_sides},
+};
 use super::{
     GlassPane, Painting, Spot,
     layer::{self, Layers, Look},
@@ -20,7 +26,7 @@ use super::{
     reach::Reach,
     shapes::{Shape, Shapes},
     spinner,
-    surface::{marker, runs},
+    surface::marker,
     transform::{Placing, Resize, Turn},
 };
 use crate::{
@@ -32,6 +38,12 @@ use crate::{
     text::{Run, piece},
 };
 
+pub(super) struct BuiltOutput {
+    pub elements: Vec<OutputElement>,
+    pub emitted_images: Vec<EmittedImage>,
+    pub baked_live_slot: bool,
+}
+
 pub(super) fn built(
     canvas: &mut Model,
     resources: &Resources,
@@ -40,16 +52,21 @@ pub(super) fn built(
     spot: Spot,
     painting: Painting<'_>,
     (bounds, surface): (Rectangle<i32, Physical>, Rectangle<i32, Physical>),
-) -> Vec<OutputElement> {
+) -> BuiltOutput {
     let mut layers = std::mem::take(&mut canvas.pictures.layers);
     layers.begin_frame();
     let mut shapes = std::mem::take(&mut canvas.pictures.shapes);
+    let mut group_cache = std::mem::take(&mut canvas.pictures.group_cache);
+    group_cache.begin_frame();
     let reach_scratch = std::mem::take(&mut canvas.reach_scratch);
     let mut building = Building {
         canvas,
         resources,
         layers: &mut layers,
         shapes: &mut shapes,
+        group_cache: &mut group_cache,
+        emitted_images: Vec::new(),
+        baked_live_slot: false,
         glass: Vec::new(),
         glass_ids: HashSet::new(),
         renderer,
@@ -76,6 +93,8 @@ pub(super) fn built(
     building.node(root, whole, 1, &mut drawn);
     building.rasterize();
     let glass = std::mem::take(&mut building.glass);
+    let emitted_images = std::mem::take(&mut building.emitted_images);
+    let baked_live_slot = building.baked_live_slot;
     let spinning = building.spinning;
     let reach_scratch = building.reach.into_scratch();
     layers.evict_inactive(
@@ -86,6 +105,8 @@ pub(super) fn built(
     canvas.pictures.layers = layers;
     shapes.keep_drawn();
     canvas.pictures.shapes = shapes;
+    group_cache.evict_unused();
+    canvas.pictures.group_cache = group_cache;
     canvas.reach_scratch = reach_scratch;
     if let Some(gauge) = canvas.gauge.as_mut() {
         gauge.placed = Some(spot.exact(gauge.rect));
@@ -100,7 +121,11 @@ pub(super) fn built(
     }
     canvas.glass = glass;
     canvas.spinning = spinning;
-    drawn
+    BuiltOutput {
+        elements: drawn,
+        emitted_images,
+        baked_live_slot,
+    }
 }
 
 #[derive(Default)]
@@ -120,13 +145,15 @@ struct GroupCutScope {
     bounds: Rectangle<i32, Physical>,
 }
 
-struct GroupComposite {
-    id: NodeId,
+struct PreparedGroup {
+    resize_info: Option<(Placing, Resize)>,
+    resize: Option<(Placing, Resize)>,
+    turn: Option<Turn>,
+    placed: Placing,
     bounds: Rectangle<i32, Physical>,
-    tiled: Option<(Point<i32, Physical>, Option<layer::Source>)>,
-    moved: (Option<Resize>, Option<Turn>),
-    opacity: f32,
-    has_glass: bool,
+    unsnapped: bool,
+    cut: Option<(meridian_canvas::Clip, Rectangle<i32, Physical>)>,
+    over: Over,
 }
 
 type Clipped = (f64, Rectangle<i32, Physical>);
@@ -136,6 +163,9 @@ pub(super) struct Building<'a, 'b> {
     pub(super) resources: &'a Resources,
     pub(super) layers: &'a mut Layers,
     pub(super) shapes: &'a mut Shapes,
+    pub(super) group_cache: &'a mut GroupCache,
+    pub(super) emitted_images: Vec<EmittedImage>,
+    pub(super) baked_live_slot: bool,
     pub(super) glass: Vec<GlassPane>,
     pub(super) glass_ids: HashSet<Id>,
     pub(super) renderer: &'a mut Renderer,
@@ -197,7 +227,15 @@ impl Building<'_, '_> {
                 }
             }
             NodeData::Image(image) => {
-                drawn.extend(self.image(ids[0], image, placing));
+                if let Some((element, size, alpha)) = self.image(ids[0], image, placing) {
+                    self.emitted_images.push(EmittedImage {
+                        element_id: ids[0],
+                        image_id: image.image,
+                        size,
+                        alpha,
+                    });
+                    drawn.push(element);
+                }
             }
             NodeData::Shadow(shadow) => {
                 drawn.extend(cast(ids[0], shadow, placing, spot, painting));
@@ -268,9 +306,18 @@ impl Building<'_, '_> {
         self.glass.push(pane);
     }
 
-    fn image(&self, id: Id, image: &Image, placing: Placing) -> Option<OutputElement> {
+    fn image(
+        &self,
+        id: Id,
+        image: &Image,
+        placing: Placing,
+    ) -> Option<(OutputElement, (u32, u32), bool)> {
         let Some(tint) = image.tint else {
-            return picture(self.resources, id, image, placing, self.spot);
+            let held = self.resources.image(image.image)?;
+            let size = held.texture.size();
+            let alpha = held.texture.format().alpha;
+            return picture(self.resources, id, image, placing, self.spot)
+                .map(|element| (element, size, alpha));
         };
         let held = self.resources.image(image.image).cloned()?;
         let area = placing.rect(image.rect);
@@ -279,6 +326,7 @@ impl Building<'_, '_> {
             return None;
         }
         let (width, height) = held.texture.size();
+        let alpha = held.texture.format().alpha;
         let full_src = Rectangle::from_size((f64::from(width), f64::from(height)).into());
         let src = image.source.map_or(full_src, |source| {
             Rectangle::new(
@@ -301,7 +349,7 @@ impl Building<'_, '_> {
             .flatten();
         let mut element = ink_shadow::symbolic_icon(id, geometry, sampled, color, shadow);
         element.held = held.held;
-        Some(element)
+        Some((element, (width, height), alpha))
     }
 
     fn icon(&self, id: Id, icon: &Icon, placing: Placing) -> Option<OutputElement> {
@@ -470,7 +518,7 @@ impl Building<'_, '_> {
         }
     }
 
-    fn rasterize(&mut self) {
+    pub(super) fn rasterize(&mut self) {
         let painting = self.painting;
         if let Err(error) = painting
             .glyphs
@@ -544,6 +592,83 @@ impl Building<'_, '_> {
         let Ok(node) = self.canvas.tree.get(id) else {
             return;
         };
+        let cache_key = self.static_group_cache_key(id, node.changed(), placing);
+        if let Some(key) = cache_key.as_ref()
+            && self.apply_cached_group(id, key, drawn)
+        {
+            return;
+        }
+        self.build_group(
+            id,
+            node.children(),
+            group,
+            placing,
+            depth,
+            cache_key.as_ref(),
+            drawn,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "group traversal passes node context, placement, cache key, and output list"
+    )]
+    fn build_group(
+        &mut self,
+        id: NodeId,
+        children: &[NodeId],
+        group: &Group,
+        placing: Placing,
+        depth: usize,
+        cache_key: Option<&cache::GroupCacheKey>,
+        drawn: &mut Vec<OutputElement>,
+    ) {
+        let mark = (
+            self.emitted_images.len(),
+            self.layers.touched_len(),
+            self.shapes.drawn_len(),
+        );
+        let setup = self.prepare_group(id, group, placing);
+        let panes_before = self.glass.len();
+        // What is in it goes straight into `drawn`, so that an element is
+        // not copied again at every group above it.
+        let (first, cuts) = (drawn.len(), self.cuts.len());
+        let (stuck_before, clips) = (self.stuck.len(), self.clips.len());
+        let clip = setup
+            .cut
+            .map(|(clip, _)| (setup.placed.rect(clip.rect).loc.y, setup.bounds));
+        let still = self.visit_group_children(
+            children,
+            setup.placed,
+            (depth, setup.over.within, clip),
+            (
+                setup.over.tiles.is_some() && setup.over.source.is_some(),
+                setup.unsnapped,
+                group.opacity,
+            ),
+            drawn,
+        );
+        let cut_to = setup.cut.map(|(_, cut)| cut);
+        let stuck = self.take_stuck(drawn, (first, stuck_before, clips), cut_to, group.opacity);
+        self.apply_group_glass_room(
+            id,
+            group,
+            placing,
+            setup.resize_info,
+            setup.resize.is_some(),
+            panes_before,
+        );
+        self.finish_group(
+            (id, children, group),
+            &setup,
+            (still, cache_key, mark),
+            (first, cuts, panes_before),
+            stuck,
+            drawn,
+        );
+    }
+
+    fn prepare_group(&mut self, id: NodeId, group: &Group, placing: Placing) -> PreparedGroup {
         // While it is scaled on its way, subtrees with text, paths, or layer
         // effects are drawn once at their target scale and scaled as a picture;
         // pure GPU primitives (icons, images, rounded rects) scale directly
@@ -552,66 +677,53 @@ impl Building<'_, '_> {
         let resize = resize_info.filter(|_| self.needs_resize_picture(id, group));
         let turn = self.turn(group, placing);
         let (placed, bounds, unsnapped) = self.placed(id, group, placing, resize, turn.is_some());
-        // Drawn into one picture whole, to be scaled or turned.
-        let whole = resize.is_some() || turn.is_some();
         let cut = group
             .clip
             .map(|clip| (clip, self.spot.physical(placed.rect(clip.rect))));
-        let Over {
-            tiles,
-            source,
-            kept,
-            within,
-            has_glass,
-        } = self.over(
+        let over = self.over(
             id,
             group,
             placed,
             cut.map(|(_, cut)| cut),
             (bounds, resize.is_none()),
         );
-        let panes_before = self.glass.len();
-        // What is in it goes straight into `drawn`, so that an element is
-        // not copied again at every group above it.
-        let (first, cuts) = (drawn.len(), self.cuts.len());
-        let (stuck_before, clips) = (self.stuck.len(), self.clips.len());
-        let clip = cut.map(|(clip, _)| (placed.rect(clip.rect).loc.y, bounds));
-        let still = self.visit_group_children(
-            node.children(),
-            placed,
-            (depth, within, clip),
-            (
-                tiles.is_some() && source.is_some(),
-                unsnapped,
-                group.opacity,
-            ),
-            drawn,
-        );
-        let cut_to = cut.map(|(_, cut)| cut);
-        let stuck = self.take_stuck(drawn, (first, stuck_before, clips), cut_to, group.opacity);
-        self.apply_group_glass_room(
-            id,
-            group,
-            placing,
+        PreparedGroup {
             resize_info,
-            resize.is_some(),
-            panes_before,
-        );
-        let kept = self.live_kept_fade(
-            (id, node.children()),
+            resize,
+            turn,
             placed,
-            kept,
-            tiles.map(|(origin, _)| origin),
+            bounds,
+            unsnapped,
             cut,
+            over,
+        }
+    }
+
+    fn finish_group(
+        &mut self,
+        (id, children, group): (NodeId, &[NodeId], &Group),
+        setup: &PreparedGroup,
+        (still, cache_key, mark): (bool, Option<&cache::GroupCacheKey>, (usize, usize, usize)),
+        (first, cuts, panes_before): (usize, usize, usize),
+        stuck: Vec<OutputElement>,
+        drawn: &mut Vec<OutputElement>,
+    ) {
+        let whole = setup.resize.is_some() || setup.turn.is_some();
+        let kept = self.live_kept_fade(
+            (id, children),
+            setup.placed,
+            setup.over.kept,
+            setup.over.tiles.map(|(origin, _)| origin),
+            setup.cut,
         );
         let (look, pictured) = self.group_look_and_cut(
-            (group, placed),
-            cut,
+            (group, setup.placed),
+            setup.cut,
             GroupCutScope {
                 kept,
                 whole,
-                within,
-                bounds,
+                within: setup.over.within,
+                bounds: setup.bounds,
             },
             (first, cuts, panes_before),
             drawn,
@@ -620,26 +732,49 @@ impl Building<'_, '_> {
             && look.plain()
             && self.fades_directly(
                 group.opacity,
-                node.children(),
+                children,
                 &drawn[first..],
                 self.glass.len() > panes_before,
             );
         if direct {
             self.finish_direct_group(id, group.opacity, first, stuck, drawn);
+            if still && let Some(key) = cache_key {
+                self.store_cached_group(id, key, &drawn[first..], setup.cut.map(|(_, c)| c), mark);
+            }
             return;
         }
         let composite = GroupComposite {
             id,
-            bounds,
-            tiled: tiles
+            bounds: setup.bounds,
+            tiled: setup
+                .over
+                .tiles
                 .filter(|_| pictured)
-                .map(|(origin, _)| (origin, source.filter(|_| still))),
-            moved: (resize.map(|(_, resize)| resize), turn),
+                .map(|(origin, _)| (origin, setup.over.source.filter(|_| still))),
+            moved: (setup.resize.map(|(_, resize)| resize), setup.turn),
             opacity: group.opacity,
-            has_glass: has_glass || self.glass.len() > panes_before,
+            has_glass: setup.over.has_glass || self.glass.len() > panes_before,
         };
+        self.finish_composited_group(&composite, &look, (first, mark.0), stuck, drawn);
+    }
+
+    fn finish_composited_group(
+        &mut self,
+        composite: &GroupComposite,
+        look: &Look,
+        (first, images_before): (usize, usize),
+        stuck: Vec<OutputElement>,
+        drawn: &mut Vec<OutputElement>,
+    ) {
+        if self.emitted_images[images_before..]
+            .iter()
+            .any(|emitted| self.resources.is_slot(emitted.image_id))
+        {
+            self.baked_live_slot = true;
+        }
+        self.emitted_images.truncate(images_before);
         let group_drawn = drawn.drain(first..).collect();
-        self.composite_group(&composite, &look, group_drawn, stuck, drawn);
+        self.composite_group(composite, look, group_drawn, stuck, drawn);
     }
 
     fn finish_direct_group(
@@ -755,179 +890,6 @@ impl Building<'_, '_> {
         self.cuts.extend(cut.map(|(_, cut)| cut));
         (look, pictured)
     }
-
-    fn composite_group(
-        &mut self,
-        composite: &GroupComposite,
-        look: &Look,
-        group_drawn: Vec<OutputElement>,
-        stuck: Vec<OutputElement>,
-        drawn: &mut Vec<OutputElement>,
-    ) {
-        // Glass blurs what is under it, which a picture of the group that
-        // held what is over it too would hide: what is in it is pictured in
-        // runs, each pane between what is under it and what is over it,
-        // faded and cut square with the group. Its shadows are cast from
-        // the lowest run that draws anything.
-        let has_glass = !self.glass_ids.is_empty();
-        let runs = runs(group_drawn, |element| {
-            has_glass && self.glass_ids.contains(&element.id)
-        });
-        let casting = runs.iter().position(|(inner, _)| !inner.is_empty());
-        let keyed_runs = composite.has_glass
-            || runs.len() > 1
-            || runs.first().is_some_and(|(_, pane)| pane.is_some());
-        self.rasterize();
-        let mut prev_pane = None;
-        for (run, (mut inner, pane)) in runs.into_iter().enumerate() {
-            let next_pane = pane.as_ref().map(|el| el.id);
-            let run_key = if keyed_runs {
-                glass_run_key(prev_pane, next_pane)
-            } else {
-                0
-            };
-            prev_pane = next_pane;
-            let inner_len = inner.len();
-            inner.reverse();
-            let run_look = if Some(run) == casting {
-                look.clone()
-            } else {
-                Look {
-                    shadows: Vec::new(),
-                    ..look.clone()
-                }
-            };
-            let run_tiled = composite.tiled.map(|(origin, source)| {
-                let tagged = source.map(|src| layer::Source {
-                    run_tag: keyed_runs.then_some(run_key),
-                    ..src
-                });
-                (origin, tagged)
-            });
-            let pictured_len = if let Some(direct) =
-                direct_shadow_run(&inner, &run_look, run_tiled.is_some(), composite)
-            {
-                drawn.push(direct);
-                1
-            } else {
-                let pictured_run = self.picture(
-                    (composite.id, run_key),
-                    inner,
-                    &run_look,
-                    run_tiled.as_ref(),
-                    composite.bounds,
-                    composite.moved,
-                );
-                let len = pictured_run.len();
-                drawn.extend(pictured_run);
-                len
-            };
-            if let Some(mut pane) = pane {
-                if let Some(glass_pane) = self.glass.iter_mut().find(|g| g.id == pane.id)
-                    && glass_pane.skip_below > 0
-                {
-                    glass_pane.skip_below = if inner_len == glass_pane.skip_below {
-                        pictured_len
-                    } else {
-                        0
-                    };
-                }
-                pane.alpha *= composite.opacity;
-                if let Some(resize) = composite.moved.0 {
-                    pane.geometry = resize.physical(pane.geometry);
-                }
-                if let Some(turn) = composite.moved.1 {
-                    pane.compose_rotation(turn.rotation());
-                }
-                drawn.push(pane);
-            }
-        }
-        drawn.extend(stuck);
-    }
-
-    fn picture(
-        &mut self,
-        (id, run): (NodeId, u64),
-        inner: Vec<OutputElement>,
-        look: &Look,
-        tiled: Option<&(Point<i32, Physical>, Option<layer::Source>)>,
-        bounds: Rectangle<i32, Physical>,
-        (resize, turn): (Option<Resize>, Option<Turn>),
-    ) -> Vec<OutputElement> {
-        let layer = self.layers.of(id, run, self.painting.now);
-        let elements = match tiled {
-            Some(&(origin, source)) => {
-                layer.tiled(self.renderer, &inner, look, (origin, bounds), source)
-            }
-            None => layer.elements(
-                self.renderer,
-                inner,
-                look,
-                (bounds, resize.is_some() || turn.is_some()),
-                "group picture",
-            ),
-        };
-        match elements {
-            Ok(mut elements) => {
-                elements.reverse();
-                if let Some(resize) = resize {
-                    for element in &mut elements {
-                        element.geometry = resize.physical(element.geometry);
-                        super::surface::clamp_stretched_src(element);
-                    }
-                }
-                match turn {
-                    Some(turn) => elements
-                        .into_iter()
-                        .map(|element| turn.of(element))
-                        .collect(),
-                    None => elements,
-                }
-            }
-            Err(error) => {
-                tracing::warn!("cannot draw a canvas group on its own: {error}");
-                Vec::new()
-            }
-        }
-    }
-}
-
-fn direct_shadow_run(
-    inner: &[OutputElement],
-    look: &Look,
-    tiled: bool,
-    composite: &GroupComposite,
-) -> Option<OutputElement> {
-    if tiled || !look.plain() || inner.len() != 1 {
-        return None;
-    }
-    let element = &inner[0];
-    if !matches!(
-        &element.draw,
-        Draw::Effect { shader, .. } if shader.name == crate::gpu::programs::box_shadow::SHADER.name
-    ) {
-        return None;
-    }
-    let mut direct = element.clone();
-    if let Some(resize) = composite.moved.0 {
-        direct.geometry = resize.physical(direct.geometry);
-        direct.clip = direct.clip.map(|clip| resize.physical(clip));
-        direct.hole = direct.hole.and_then(|hole| {
-            crate::scene::opaque_within(resize.exact(hole.to_f64()), (1.0, 1.0))
-                .and_then(|inset| inset.intersection(direct.geometry))
-        });
-    }
-    if composite.moved.0.is_none() && composite.moved.1.is_none() {
-        direct.clip_to(composite.bounds);
-    }
-    direct.alpha *= composite.opacity;
-    if composite.opacity < 1.0 {
-        direct.opaque.clear();
-    }
-    if let Some(turn) = composite.moved.1 {
-        direct.compose_rotation(turn.rotation());
-    }
-    Some(direct)
 }
 
 fn from_base(

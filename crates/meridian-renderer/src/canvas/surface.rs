@@ -584,7 +584,8 @@ fn build_stretched_runs(
         own,
         unstretched,
         (all, all),
-    );
+    )
+    .elements;
     let split = stretched_runs(drawn, canvas.floor, &canvas.glass);
     let look = Look {
         clip: None,
@@ -685,6 +686,7 @@ pub(super) fn stretched(
     let cacheable = cache_stamp.filter(|_| {
         !canvas.animating()
             && !canvas.spinning
+            && canvas.spinner_count == 0
             && !renderer.device_lost()
             && !has_held
             && painting.glyphs.changes() == glyphs_before

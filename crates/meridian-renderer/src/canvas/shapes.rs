@@ -119,6 +119,7 @@ struct Kept {
 pub struct Shapes {
     kept: HashMap<(NodeId, u32), Kept>,
     drawn: HashSet<(NodeId, u32)>,
+    drawn_order: Vec<(NodeId, u32)>,
 }
 
 fn shown(
@@ -149,7 +150,9 @@ impl Shapes {
         bounds: Rectangle<i32, Physical>,
         outline: impl FnOnce() -> Option<Outlined>,
     ) -> Result<Option<Coverage>, VulkanError> {
-        self.drawn.insert(at);
+        if self.drawn.insert(at) {
+            self.drawn_order.push(at);
+        }
         if let Some(kept) = self.kept.get(&at)
             && shape.is(&kept.shape)
         {
@@ -204,7 +207,24 @@ impl Shapes {
     /// Lets go of what was not drawn since the last time.
     pub fn keep_drawn(&mut self) {
         let drawn = std::mem::take(&mut self.drawn);
+        self.drawn_order.clear();
         self.kept.retain(|at, _| drawn.contains(at));
+    }
+
+    pub(super) fn drawn_len(&self) -> usize {
+        self.drawn_order.len()
+    }
+
+    pub(super) fn drawn_since(&self, since: usize) -> Vec<(NodeId, u32)> {
+        self.drawn_order[since..].to_vec()
+    }
+
+    pub(super) fn touch(&mut self, keys: &[(NodeId, u32)]) {
+        for &at in keys {
+            if self.drawn.insert(at) {
+                self.drawn_order.push(at);
+            }
+        }
     }
 
     pub(super) fn remove_node(&mut self, node: NodeId) {

@@ -21,9 +21,10 @@ use meridian_canvas::NodeId;
 use meridian_vulkan::Renderer;
 
 use self::{
-    builder::built,
+    builder::{EmittedImage, built},
     corners::{cut_to, round_stretched},
-    model::{CachedElements, ElementsKey, Model, Resources, Sight},
+    model::{CachedElements, CachedImage, ElementsKey, Model, Resources, Sight},
+    reach::slot_stamp_for_root,
     surface::{faded, marker, stretched, whole},
     transform::Placing,
 };
@@ -213,19 +214,28 @@ pub fn elements(
     let stretching = painting.stretch != Scale::from(1.0);
     canvas.stretched = stretching;
     canvas.surface_alpha = spot.alpha;
-    let stamp_key = (!canvas.animating() && !canvas.spinning).then(|| {
-        elements_key(
-            canvas,
-            resources,
-            renderer,
-            (root, spot, painting),
-            (bounds, surface),
-        )
-    });
+    let live_slot_stamp = slot_stamp_for_root(canvas, resources, root);
+    let stamp_key =
+        (!canvas.animating() && !canvas.spinning && canvas.spinner_count == 0).then(|| {
+            elements_key(
+                canvas,
+                resources,
+                renderer,
+                (root, spot, painting),
+                (bounds, surface),
+            )
+        });
     let key = (!stretching).then_some(stamp_key).flatten();
     if let Some(key) = key
-        && let Some(cached) =
-            cached_elements_hit(canvas, &key, (spot, surface.loc), own_scale, painting.now)
+        && let Some(cached) = cached_elements_hit(
+            canvas,
+            resources,
+            &key,
+            live_slot_stamp,
+            (spot, surface.loc),
+            own_scale,
+            painting.now,
+        )
     {
         return cached;
     }
@@ -236,72 +246,168 @@ pub fn elements(
     }
     let stretched_key = stretching
         .then(|| {
-            (!canvas.animating() && !canvas.spinning && !renderer.device_lost())
-                .then(|| stretched_stamp(canvas, resources, renderer, (root, own_scale, painting)))
+            (!canvas.animating()
+                && !canvas.spinning
+                && canvas.spinner_count == 0
+                && !renderer.device_lost())
+            .then(|| {
+                stretched_stamp(
+                    canvas,
+                    resources,
+                    renderer,
+                    (root, own_scale, painting),
+                    live_slot_stamp,
+                )
+            })
         })
         .flatten();
-    let drawn = render_elements(
+    let (drawn, emitted_images, baked_live_slot) = render_elements(
         canvas,
         resources,
         renderer,
         (root, spot, own_scale, painting),
         (bounds, surface, stretching, stretched_key),
     );
+    update_elements_cache(
+        canvas,
+        resources,
+        renderer,
+        (&drawn, &emitted_images, baked_live_slot),
+        (stamp_key, live_slot_stamp, promote, stretching),
+        (spot, surface.loc, own_scale, painting),
+    );
+    drawn
+}
+
+fn update_elements_cache(
+    canvas: &mut Model,
+    resources: &Resources,
+    renderer: &Renderer,
+    (drawn, emitted_images, baked_live_slot): (&[OutputElement], &[EmittedImage], bool),
+    (stamp_key, live_slot_stamp, promote, stretching): (Option<ElementsKey>, u64, bool, bool),
+    (spot, surface_loc, own_scale, painting): (
+        Spot,
+        Point<i32, Physical>,
+        Scale<f64>,
+        Painting<'_>,
+    ),
+) {
+    let live_images = collect_live_images(drawn, emitted_images);
+    let unindexed_held = drawn.iter().enumerate().any(|(index, element)| {
+        element.held.is_some() && !live_images.iter().any(|image| image.index == index)
+    });
+    let missing_live_slot = emitted_images.iter().any(|emitted| {
+        resources.is_slot(emitted.image_id)
+            && !live_images
+                .iter()
+                .any(|image| image.image_id == emitted.image_id)
+    });
     let stable_stamp = stamp_key.filter(|key| {
         !canvas.animating()
             && !canvas.spinning
+            && canvas.spinner_count == 0
             && !renderer.device_lost()
             && painting.glyphs.changes() == key.glyphs
             && painting.icons.changes() == key.icons
-            && !drawn.iter().any(|element| element.held.is_some())
+            && !unindexed_held
     });
-    canvas.content_stamp = stable_stamp.map(|key| content_stamp(&key, own_scale));
+    canvas.content_stamp = stable_stamp.map(|key| content_stamp(&key, own_scale, live_slot_stamp));
     if let Some(key) = stable_stamp.filter(|_| !stretching) {
         canvas.pictures.last_elements_key = Some(key);
         if promote {
+            let cached_elements = drawn
+                .iter()
+                .map(|element| {
+                    let mut stored = element.clone();
+                    stored.held = None;
+                    stored
+                })
+                .collect();
             canvas.pictures.elements = Some(CachedElements {
                 key,
                 origin: spot.origin,
-                surface_loc: surface.loc,
-                elements: drawn.clone(),
+                surface_loc,
+                elements: cached_elements,
+                live_images,
+                slot_stamp: (baked_live_slot || missing_live_slot).then_some(live_slot_stamp),
                 glass: canvas.glass.clone(),
                 pending_corners: canvas.pending_corners,
                 active_layers: canvas.pictures.layers.active_keys(),
             });
         }
     }
+}
+
+fn collect_live_images(
+    drawn: &[OutputElement],
+    emitted_images: &[EmittedImage],
+) -> Vec<CachedImage> {
+    if emitted_images.is_empty() {
+        return Vec::new();
+    }
     drawn
+        .iter()
+        .enumerate()
+        .filter_map(|(index, element)| {
+            let info = emitted_images
+                .iter()
+                .find(|emitted| emitted.element_id == element.id)?;
+            element.draw.sampled()?;
+            Some(CachedImage {
+                index,
+                image_id: info.image_id,
+                size: info.size,
+                alpha: info.alpha,
+            })
+        })
+        .collect()
 }
 
 fn cached_elements_hit(
     canvas: &mut Model,
+    resources: &Resources,
     key: &ElementsKey,
+    live_slot_stamp: u64,
     (spot, surface_loc): (Spot, Point<i32, Physical>),
     own_scale: Scale<f64>,
     now: Instant,
 ) -> Option<Vec<OutputElement>> {
-    let (delta, mut cached_elements, mut cached_glass, mut cached_pending_corners, active_layers) =
-        canvas
-            .pictures
-            .elements
-            .as_ref()
-            .filter(|cached| {
-                if &cached.key != key {
-                    return false;
-                }
-                let delta = surface_loc - cached.surface_loc;
-                ((spot.origin.x - cached.origin.x) - f64::from(delta.x)).abs() < 1e-4
-                    && ((spot.origin.y - cached.origin.y) - f64::from(delta.y)).abs() < 1e-4
-            })
-            .map(|cached| {
-                (
-                    surface_loc - cached.surface_loc,
-                    cached.elements.clone(),
-                    cached.glass.clone(),
-                    cached.pending_corners,
-                    cached.active_layers.clone(),
-                )
-            })?;
+    let layers = &canvas.pictures.layers;
+    let cached = canvas.pictures.elements.as_mut().filter(|cached| {
+        if &cached.key != key || !layers.has_all(&cached.active_layers) {
+            return false;
+        }
+        if cached
+            .slot_stamp
+            .is_some_and(|stamp| stamp != live_slot_stamp)
+        {
+            return false;
+        }
+        let delta = surface_loc - cached.surface_loc;
+        ((spot.origin.x - cached.origin.x) - f64::from(delta.x)).abs() < 1e-4
+            && ((spot.origin.y - cached.origin.y) - f64::from(delta.y)).abs() < 1e-4
+    })?;
+    for image in &cached.live_images {
+        let picture = resources.image(image.image_id)?;
+        if picture.texture.size() != image.size || picture.texture.format().alpha != image.alpha {
+            return None;
+        }
+    }
+    for image in &cached.live_images {
+        let picture = resources.image(image.image_id)?;
+        let sampled = cached.elements[image.index].draw.sampled_mut()?;
+        sampled.image = picture.texture.clone();
+        sampled.content.clone_from(&picture.content);
+    }
+    let delta = surface_loc - cached.surface_loc;
+    let mut cached_elements = cached.elements.clone();
+    for image in &cached.live_images {
+        let picture = resources.image(image.image_id)?;
+        cached_elements[image.index].held.clone_from(&picture.held);
+    }
+    let mut cached_glass = cached.glass.clone();
+    let mut cached_pending_corners = cached.pending_corners;
+    let active_layers = cached.active_layers.clone();
     if delta != Point::default() {
         for element in &mut cached_elements {
             *element = element.clone().moved(delta);
@@ -325,7 +431,7 @@ fn cached_elements_hit(
     }
     canvas.glass = cached_glass;
     canvas.pending_corners = cached_pending_corners;
-    canvas.content_stamp = Some(content_stamp(key, own_scale));
+    canvas.content_stamp = Some(content_stamp(key, own_scale, live_slot_stamp));
     refresh_marks(canvas, spot);
     canvas.pictures.layers.touch_active(
         &active_layers,
@@ -347,17 +453,21 @@ fn render_elements(
         bool,
         Option<u64>,
     ),
-) -> Vec<OutputElement> {
-    let mut drawn = if stretching {
-        stretched(
-            canvas,
-            resources,
-            renderer,
-            (root, spot, own_scale, painting),
-            stretched_key,
+) -> (Vec<OutputElement>, Vec<EmittedImage>, bool) {
+    let (mut drawn, mut emitted_images, mut baked_live_slot) = if stretching {
+        (
+            stretched(
+                canvas,
+                resources,
+                renderer,
+                (root, spot, own_scale, painting),
+                stretched_key,
+            ),
+            Vec::new(),
+            false,
         )
     } else {
-        built(
+        let out = built(
             canvas,
             resources,
             renderer,
@@ -365,26 +475,42 @@ fn render_elements(
             spot,
             painting,
             (bounds, surface),
-        )
+        );
+        (out.elements, out.emitted_images, out.baked_live_slot)
     };
     if let Some(shape) = painting.shape {
-        drawn = if stretching {
-            round_stretched(canvas, renderer, drawn, (shape, spot))
+        if stretching {
+            drawn = round_stretched(canvas, renderer, drawn, (shape, spot));
         } else {
-            cut_to(
+            let live_slot_ids: Vec<Id> = emitted_images
+                .iter()
+                .filter(|emitted| resources.is_slot(emitted.image_id))
+                .map(|emitted| emitted.element_id)
+                .collect();
+            let (cut, corner_baked_slot) = cut_to(
                 canvas,
                 renderer,
                 drawn,
                 (shape, spot),
                 bounds,
                 painting.defer_glass_corners,
-            )
-        };
+                &live_slot_ids,
+            );
+            drawn = cut;
+            baked_live_slot |= corner_baked_slot;
+        }
     } else {
         canvas.pictures.shaped.clear();
         canvas.pending_corners = None;
     }
     if spot.alpha < 1.0 && !stretching {
+        if emitted_images
+            .iter()
+            .any(|emitted| resources.is_slot(emitted.image_id))
+        {
+            baked_live_slot = true;
+        }
+        emitted_images.clear();
         drawn = faded(canvas, renderer, drawn, spot.alpha, bounds, painting.now);
     }
     if canvas.pending_corners.is_some() {
@@ -394,7 +520,7 @@ fn render_elements(
     for element in &mut drawn {
         element.clip_to(surface);
     }
-    drawn
+    (drawn, emitted_images, baked_live_slot)
 }
 
 pub(super) fn refresh_marks(canvas: &mut Model, spot: Spot) {
@@ -492,6 +618,7 @@ fn stretched_stamp(
     resources: &Resources,
     renderer: &Renderer,
     (root, own_scale, painting): (NodeId, Scale<f64>, Painting<'_>),
+    live_slot_stamp: u64,
 ) -> u64 {
     let root_changed = canvas
         .tree
@@ -505,6 +632,7 @@ fn stretched_stamp(
     hash = mix(hash, u64::from(width));
     hash = mix(hash, u64::from(height));
     hash = mix(hash, resources.changes());
+    hash = mix(hash, live_slot_stamp);
     hash = mix(hash, painting.icons.changes());
     hash = mix(hash, painting.glyphs.changes());
     hash = mix(hash, painting.glyphs.hinting() as u64);
@@ -520,12 +648,13 @@ fn stretched_stamp(
     hash
 }
 
-fn content_stamp(key: &ElementsKey, own_scale: Scale<f64>) -> u64 {
+fn content_stamp(key: &ElementsKey, own_scale: Scale<f64>, live_slot_stamp: u64) -> u64 {
     let mix = |acc: u64, value: u64| (acc ^ value).wrapping_mul(0x0000_0100_0000_01B3);
     let mut hash = 0xCBF2_9CE4_8422_2325_u64;
     hash = mix(hash, u64::from(key.root.0.get()));
     hash = mix(hash, key.root_changed);
     hash = mix(hash, key.resources);
+    hash = mix(hash, live_slot_stamp);
     hash = mix(hash, key.icons);
     hash = mix(hash, key.glyphs);
     hash = mix(hash, key.hinting as u64);

@@ -312,24 +312,39 @@ pub(super) fn picture(
         transform: crate::geometry::Transform::of_wire(u32::from(image.transform.wire())),
         content: picture.content,
     };
-    let draw = if image.blocks > 0 {
+    let opaque_texture = !picture.texture.format().alpha;
+    let (draw, opaque) = if image.blocks > 0 {
         let params = blocks::Params {
             size: [width as f32, height as f32],
             origin: [src.loc.x as f32, src.loc.y as f32],
             block: f32::from(image.blocks),
         };
-        Draw::effect(&blocks::SHADER, &params, Input::Texture(sampled))
+        (
+            Draw::effect(&blocks::SHADER, &params, Input::Texture(sampled)),
+            Vec::new(),
+        )
     } else {
-        let radii = placing.radii(image.radii);
+        let radii = placing.radii(image.radii).scaled(spot.scale.x);
         let shape = spot.exact(area);
-        shaped(
-            sampled,
-            geometry,
-            Some((shape, radii.scaled(spot.scale.x))),
-            None,
+        let opaque = if opaque_texture {
+            if radii.is_square() {
+                vec![geometry]
+            } else {
+                crate::rounded::uncut_region(shape, radii, [0.0; 4])
+                    .into_iter()
+                    .filter_map(|rect| rect.intersection(geometry))
+                    .collect()
+            }
+        } else {
+            Vec::new()
+        };
+        (
+            shaped(sampled, geometry, Some((shape, radii)), None),
+            opaque,
         )
     };
     let mut element = Element::new(id, geometry, draw);
+    element.opaque = opaque;
     element.held = picture.held;
     Some(element)
 }

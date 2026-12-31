@@ -179,11 +179,42 @@ struct RunLayer {
 pub struct Layers {
     by_node: HashMap<NodeId, Vec<RunLayer>>,
     frame: u64,
+    touched: Vec<(NodeId, u64)>,
 }
 
 impl Layers {
     pub(super) fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
+        self.touched.clear();
+    }
+
+    pub(super) fn touched_len(&self) -> usize {
+        self.touched.len()
+    }
+
+    pub(super) fn touched_since(&self, since: usize) -> Vec<(NodeId, u64)> {
+        self.touched[since..].to_vec()
+    }
+
+    pub(super) fn has_all(&self, active: &[(NodeId, u64)]) -> bool {
+        active.iter().all(|&(id, run)| {
+            self.by_node
+                .get(&id)
+                .is_some_and(|runs| runs.iter().any(|entry| entry.run == run))
+        })
+    }
+
+    pub(super) fn touch_entries(&mut self, active: &[(NodeId, u64)], now: Instant) {
+        let frame = self.frame;
+        for &(id, run) in active {
+            if let Some(runs) = self.by_node.get_mut(&id)
+                && let Some(entry) = runs.iter_mut().find(|entry| entry.run == run)
+            {
+                entry.used = now;
+                entry.frame = frame;
+                self.touched.push((id, run));
+            }
+        }
     }
 
     pub(super) fn get(&self, id: NodeId, run: u64) -> Option<&Layer> {
@@ -212,6 +243,7 @@ impl Layers {
         let entry = &mut runs[pos];
         entry.used = now;
         entry.frame = frame;
+        self.touched.push((id, run));
         &mut entry.layer
     }
 
@@ -332,6 +364,8 @@ pub struct Source {
     pub changed: u64,
     /// How many times the fonts and images, and the icons, had changed.
     pub resources: u64,
+    /// Hash of live image slot generations referenced inside this group, or 0.
+    pub slot_stamp: u64,
     pub icons: u64,
     pub hinting: Hinting,
     /// Its scale on the output, across and down.

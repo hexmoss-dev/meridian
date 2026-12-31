@@ -253,3 +253,44 @@ fn magnetic_fan_pace_allows_spatial_overshoot_while_keeping_opacity_critically_d
         "opacity must stay critically damped without negative overshoot: min_opacity={min_opacity}"
     );
 }
+
+#[test]
+fn spinner_count_tracks_add_and_destroy_without_building() {
+    use meridian_canvas::{Rect, Spinner};
+
+    let t0 = Instant::now();
+    let id = NodeId(std::num::NonZeroU32::MIN);
+    let mut add = Vec::new();
+    Edit::Node {
+        id,
+        node: NodeData::Spinner(Spinner {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 24.0,
+                height: 24.0,
+            },
+            color: [1.0, 1.0, 1.0, 1.0],
+        }),
+    }
+    .write(&mut add);
+
+    let mut model = Model::default();
+    let (_, refused) = model.apply(&add, t0, Pace::default());
+    assert!(refused.is_none());
+    assert!(
+        model.animating(),
+        "adding a spinner node must report animating before builder::built runs"
+    );
+
+    model.spinning = true;
+    let mut remove = Vec::new();
+    Edit::Destroy(id).write(&mut remove);
+    let (_, refused) = model.apply(&remove, t0 + Duration::from_millis(50), Pace::default());
+    assert!(refused.is_none());
+    assert!(
+        !model.animating(),
+        "destroying the last spinner must clear animating without running builder::built"
+    );
+    assert!(!model.spinning);
+}

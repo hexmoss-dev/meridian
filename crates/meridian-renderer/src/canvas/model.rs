@@ -1,29 +1,30 @@
 //! A canvas as it is kept to be drawn: its tree, the animations running on
 //! it, and the pictures and coverage kept from drawing it before.
 
+mod resources;
+
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
-use foldhash::{HashMap, HashMapExt, HashSet};
+use foldhash::{HashMap, HashMapExt};
 use meridian_canvas::{
-    Animation, Channel, Curve, Decoder, Edit, Effect, FontId, ImageId, Invalid, Malformed, Motion,
+    Animation, Channel, Curve, Decoder, Edit, Effect, ImageId, Invalid, Malformed, Motion,
     NodeData, NodeId, Rect, Tree,
 };
-use meridian_vulkan::Texture;
 
+pub use self::resources::{Image, Resources};
 use super::{
-    GlassPane, Layer, Layers, PendingCorners, Shapes, reach::ReachScratch, spinner::SpinnerClock,
+    GlassPane, Layer, Layers, PendingCorners, Shapes, builder::GroupCache, reach::ReachScratch,
+    spinner::SpinnerClock,
 };
 use crate::{
     OutputElement,
-    face::Face,
-    geometry::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size},
-    scene::{self, Id},
+    geometry::{Logical, Physical, Point, Rectangle, Scale, Size},
+    scene::Id,
     target::Target,
     text::Hinting,
 };
@@ -80,177 +81,6 @@ pub enum Content {
     Shown(Size<i32, Logical>),
 }
 
-#[derive(Debug)]
-enum Given {
-    Reading,
-    Read(Arc<Face>),
-    Unreadable,
-}
-
-/// The fonts and images canvases draw, by the handles their client gave
-/// them.
-#[derive(Debug, Default)]
-pub struct Resources {
-    fonts: HashMap<u32, Given>,
-    images: HashMap<u32, Image>,
-    slots: HashMap<u32, Rc<scene::History>>,
-    capturing: HashSet<u32>,
-    changes: u64,
-}
-
-impl Resources {
-    pub fn font(&self, id: FontId) -> Option<&Arc<Face>> {
-        match self.fonts.get(&id.0)? {
-            Given::Read(face) => Some(face),
-            Given::Reading | Given::Unreadable => None,
-        }
-    }
-
-    pub fn has_font(&self, handle: u32) -> bool {
-        self.fonts.contains_key(&handle)
-    }
-
-    /// Whether font `handle` is still being read: text in it shows once it
-    /// is.
-    pub fn reading_font(&self, handle: u32) -> bool {
-        matches!(self.fonts.get(&handle), Some(Given::Reading))
-    }
-
-    pub fn set_font(&mut self, handle: u32, face: Arc<Face>) {
-        self.fonts.insert(handle, Given::Read(face));
-        self.changes += 1;
-    }
-
-    /// Font `handle`, without a face until it is read.
-    pub fn read_font(&mut self, handle: u32) {
-        self.fonts.insert(handle, Given::Reading);
-        self.changes += 1;
-    }
-
-    /// Font `handle`, which cannot be read: text in it shows nothing.
-    pub fn unreadable_font(&mut self, handle: u32) {
-        self.fonts.insert(handle, Given::Unreadable);
-        self.changes += 1;
-    }
-
-    pub fn remove_font(&mut self, handle: u32) {
-        self.fonts.remove(&handle);
-        self.changes += 1;
-    }
-
-    pub fn image(&self, id: ImageId) -> Option<&Image> {
-        self.images.get(&id.0)
-    }
-
-    pub fn set_image(&mut self, handle: u32, image: Image) {
-        self.images.insert(handle, image);
-        self.changes += 1;
-    }
-
-    /// Allocates a live image slot under `handle` for in-place frame swaps.
-    pub fn create_image_slot(&mut self, handle: u32) {
-        self.slots
-            .entry(handle)
-            .or_insert_with(|| Rc::new(scene::History::default()));
-        self.changes += 1;
-    }
-
-    /// Swaps `slot` to display pre-imported `source` with optional partial `damage`.
-    pub fn present_slot(
-        &mut self,
-        slot: u32,
-        source: u32,
-        held: Option<scene::Held>,
-        damage: Vec<Rectangle<i32, Buffer>>,
-    ) -> bool {
-        let Some(texture) = self.images.get(&source).map(|img| img.texture.clone()) else {
-            return false;
-        };
-        self.update_slot_texture(slot, texture, held, damage);
-        true
-    }
-
-    /// Updates `slot` directly with `texture`, `held`, and partial `damage`.
-    pub fn update_slot_texture(
-        &mut self,
-        slot: u32,
-        texture: Texture,
-        held: Option<scene::Held>,
-        damage: Vec<Rectangle<i32, Buffer>>,
-    ) {
-        let history = Rc::clone(
-            self.slots
-                .entry(slot)
-                .or_insert_with(|| Rc::new(scene::History::default())),
-        );
-        let damage = if damage.is_empty() {
-            let (w, h) = texture.size();
-            vec![Rectangle::from_size(Size::from((
-                w.cast_signed(),
-                h.cast_signed(),
-            )))]
-        } else {
-            damage
-        };
-        history.changed(damage);
-        self.images.insert(
-            slot,
-            Image {
-                texture,
-                held,
-                content: Some(scene::Content::of_surface(&history)),
-            },
-        );
-        self.changes += 1;
-    }
-
-    /// Lets go of image `handle`, and of making it.
-    pub fn remove_image(&mut self, handle: u32) {
-        self.images.remove(&handle);
-        self.slots.remove(&handle);
-        self.capturing.remove(&handle);
-        self.changes += 1;
-    }
-
-    /// Image `handle` is an output's picture on its way.
-    pub fn capture(&mut self, handle: u32) {
-        self.capturing.insert(handle);
-    }
-
-    /// Whether image `handle` was still on its way, which it no longer is.
-    pub fn captured(&mut self, handle: u32) -> bool {
-        self.capturing.remove(&handle)
-    }
-
-    /// Whether `handle` names an image, or one on its way.
-    pub fn image_handle_used(&self, handle: u32) -> bool {
-        self.images.contains_key(&handle)
-            || self.slots.contains_key(&handle)
-            || self.capturing.contains(&handle)
-    }
-
-    /// Drops all GPU textures kept in this resource table, as when the logical
-    /// device is recreated after a reset.
-    pub fn drop_gpu_images(&mut self) {
-        if !self.images.is_empty() {
-            self.images.clear();
-            self.changes += 1;
-        }
-    }
-
-    pub fn changes(&self) -> u64 {
-        self.changes
-    }
-}
-
-/// A picture on the GPU, and what its buffer is kept for while it is read.
-#[derive(Debug, Clone)]
-pub struct Image {
-    pub texture: Texture,
-    pub held: Option<scene::Held>,
-    pub content: Option<scene::Content>,
-}
-
 /// A rectangle of a canvas whose place is kept as last drawn: in its
 /// surface's coordinates, and in its output's pixels.
 #[derive(Debug, Clone, Copy)]
@@ -266,6 +96,8 @@ impl Marked {
 }
 
 /// What is kept with each node to draw it from frame to frame.
+pub(super) type CachedImages = Option<(u64, Option<Rc<[ImageId]>>)>;
+
 #[derive(Debug, Default)]
 pub struct Drawn {
     /// Of its elements: the shape, and its border.
@@ -281,6 +113,12 @@ pub struct Drawn {
     /// Whether it is a glass node or holds one, as worked out when the tree
     /// had taken that many edits.
     pub has_glass: Cell<Option<(u64, bool)>>,
+    /// Whether it is a spinner node or holds one, as worked out when the tree
+    /// had taken that many edits.
+    pub has_spinner: Cell<Option<(u64, bool)>>,
+    /// Sorted, deduplicated image handles referenced by this node or its
+    /// descendants, as worked out when the tree had taken that many edits.
+    pub images: RefCell<CachedImages>,
 }
 
 /// A canvas' tree, the animations running on it, and what is kept from
@@ -315,6 +153,8 @@ pub struct Model {
     pub pending_corners: Option<PendingCorners>,
     /// Accumulated progress of each spinner so speed changes do not jump.
     pub spinners: HashMap<NodeId, SpinnerClock>,
+    /// Number of spinner nodes currently present in `tree`.
+    pub(super) spinner_count: u32,
     /// Whether a visible spinner was drawn last time.
     pub spinning: bool,
     /// Stable stamp of the canvas's non-animating content as last drawn;
@@ -348,6 +188,7 @@ impl Default for Model {
             ceiling: Id::new(),
             pending_corners: None,
             spinners: HashMap::new(),
+            spinner_count: 0,
             spinning: false,
             content_stamp: None,
             stretched: false,
@@ -406,12 +247,24 @@ pub(super) struct ElementsKey {
     pub tint: Option<[u64; 4]>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CachedImage {
+    pub index: usize,
+    pub image_id: ImageId,
+    pub size: (u32, u32),
+    pub alpha: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct CachedElements {
     pub key: ElementsKey,
     pub origin: Point<f64, Physical>,
     pub surface_loc: Point<i32, Physical>,
     pub elements: Vec<OutputElement>,
+    pub live_images: Vec<CachedImage>,
+    /// Set when a live image slot was baked into an offscreen group, fade, or
+    /// immediate rounded corner pass and cannot be refreshed in place.
+    pub slot_stamp: Option<u64>,
     pub glass: Vec<GlassPane>,
     pub pending_corners: Option<PendingCorners>,
     pub active_layers: Vec<(NodeId, u64)>,
@@ -454,6 +307,8 @@ pub struct Pictures {
     pub stretched: Vec<Layer>,
     pub stretched_used: Option<Instant>,
     pub(super) stretched_cache: Option<StretchedCache>,
+    /// Cached elements of static non-moving, non-glass, non-sticky groups.
+    pub(super) group_cache: GroupCache,
     /// Last resting element list and glass panes built for this sight.
     pub(super) elements: Option<CachedElements>,
     /// Key seen on the previous cacheable frame so caching promotes only on
@@ -467,6 +322,7 @@ impl Pictures {
     fn remove_node(&mut self, node: NodeId) {
         self.layers.remove_node(node);
         self.shapes.remove_node(node);
+        self.group_cache.remove_node(node);
     }
 
     fn until(&self, drawn_kept_for: Duration) -> Option<Instant> {
@@ -490,6 +346,7 @@ impl Pictures {
             self.layers = Layers::default();
             self.shapes = Shapes::default();
             self.shaped = Vec::new();
+            self.group_cache.clear();
             self.elements = None;
             self.last_elements_key = None;
             self.drawn = None;
@@ -605,7 +462,7 @@ impl Model {
 
     /// Whether any node is on its way somewhere, or a moving spinner shows.
     pub fn animating(&self) -> bool {
-        !self.motions.is_empty() || (self.spinning && super::spinner::moves(self.pace))
+        !self.motions.is_empty() || (self.spinner_count > 0 && super::spinner::moves(self.pace))
     }
 
     /// Whether any node is on its way to rest; not one going on until its
@@ -662,24 +519,9 @@ impl Model {
         let mut effects = Vec::new();
         let mut started = false;
         for edit in Decoder::new(bytes) {
-            let applied = edit.map_err(Refused::from).and_then(|edit| {
-                effects.clear();
-                let spinner_update = match &edit {
-                    Edit::Node { id, node } => Some((*id, matches!(node, NodeData::Spinner(_)))),
-                    _ => None,
-                };
-                self.tree.apply(edit, &mut effects).map_err(Refused::from)?;
-                if let Some((id, is_spinner)) = spinner_update {
-                    if is_spinner {
-                        self.spinners
-                            .entry(id)
-                            .or_insert_with(|| SpinnerClock::start(now));
-                    } else {
-                        self.spinners.remove(&id);
-                    }
-                }
-                Ok(())
-            });
+            let applied = edit
+                .map_err(Refused::from)
+                .and_then(|edit| self.apply_single_edit(edit, now, &mut effects));
             if let Err(refused) = applied {
                 return (started, Some(refused));
             }
@@ -691,6 +533,103 @@ impl Model {
             }
         }
         (started, None)
+    }
+
+    fn apply_single_edit(
+        &mut self,
+        edit: Edit,
+        now: Instant,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Refused> {
+        effects.clear();
+        let invalidated = self.collect_invalidated_ancestors(&edit);
+        let spinner_change = match &edit {
+            Edit::Node { id, node } => Some((
+                *id,
+                matches!(
+                    self.tree.get(*id).map(|n| &n.data),
+                    Ok(NodeData::Spinner(_))
+                ),
+                matches!(node, NodeData::Spinner(_)),
+            )),
+            _ => None,
+        };
+        self.tree.apply(edit, effects).map_err(Refused::from)?;
+        self.invalidate_group_cache(invalidated);
+        if let Some((id, was_spinner, is_spinner)) = spinner_change {
+            self.update_spinner_count(id, was_spinner, is_spinner, now);
+        }
+        Ok(())
+    }
+
+    fn collect_invalidated_ancestors(&self, edit: &Edit) -> Option<Vec<NodeId>> {
+        let mut at = match edit {
+            Edit::Node { id, .. } | Edit::Destroy(id) => Some(*id),
+            Edit::Children { group, .. } => Some(*group),
+            Edit::Animate(animation) => Some(animation.node),
+            Edit::Size { .. } | Edit::Root(_) => return None,
+        };
+        let mut invalidated = Vec::new();
+        while let Some(id) = at {
+            invalidated.push(id);
+            at = self
+                .tree
+                .get(id)
+                .ok()
+                .and_then(meridian_canvas::Node::parent);
+        }
+        Some(invalidated)
+    }
+
+    fn invalidate_group_cache(&mut self, invalidated: Option<Vec<NodeId>>) {
+        let all_pictures = std::iter::once(&mut self.pictures)
+            .chain(self.apart.iter_mut().map(|(_, pictures)| pictures));
+        match invalidated {
+            None => {
+                for pictures in all_pictures {
+                    pictures.group_cache.clear();
+                }
+            }
+            Some(ids) => {
+                for pictures in all_pictures {
+                    for &id in &ids {
+                        pictures.group_cache.remove_node(id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn update_spinner_count(
+        &mut self,
+        id: NodeId,
+        was_spinner: bool,
+        is_spinner: bool,
+        now: Instant,
+    ) {
+        match (was_spinner, is_spinner) {
+            (false, true) => {
+                self.spinner_count = self.spinner_count.saturating_add(1);
+                self.spinners
+                    .entry(id)
+                    .or_insert_with(|| SpinnerClock::start(now));
+            }
+            (true, false) => {
+                self.spinner_count = self.spinner_count.saturating_sub(1);
+                self.spinners.remove(&id);
+                if self.spinner_count == 0 {
+                    self.spinning = false;
+                }
+            }
+            (true, true) => {
+                self.spinners
+                    .entry(id)
+                    .or_insert_with(|| SpinnerClock::start(now));
+            }
+            (false, false) => {
+                self.spinners.remove(&id);
+            }
+        }
     }
 
     fn take(&mut self, effect: &Effect, now: Instant, pace: Pace) -> bool {
@@ -737,7 +676,12 @@ impl Model {
                     self.motions.retain(|(of, _), _| *of != node);
                     self.rest_from.retain(|(of, _), _| *of != node);
                 }
-                self.spinners.remove(&node);
+                if self.spinners.remove(&node).is_some() {
+                    self.spinner_count = self.spinner_count.saturating_sub(1);
+                    if self.spinner_count == 0 {
+                        self.spinning = false;
+                    }
+                }
                 self.pictures.remove_node(node);
                 for (_, pictures) in &mut self.apart {
                     pictures.remove_node(node);

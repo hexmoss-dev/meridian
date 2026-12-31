@@ -188,3 +188,82 @@ fn a_spread_keeps_a_square_corner_square_and_rounds_a_round_one_on() {
     let small = spread_radius(2.0, 8.0);
     assert!(small > 2.0 && small < 10.0, "{small}");
 }
+
+fn test_image_resources(gpu: &mut Gpu) -> super::Resources {
+    use drm_fourcc::DrmFourcc;
+
+    let pixels = vec![0xFF_u8; 100 * 80 * 4];
+    let mut resources = super::Resources::default();
+    for (handle, fourcc) in [(1, DrmFourcc::Xrgb8888), (2, DrmFourcc::Argb8888)] {
+        let texture = gpu
+            .renderer
+            .import_memory(pixels.as_slice(), fourcc as u32, (100, 80), 100 * 4, false)
+            .expect("test texture");
+        resources.set_image(
+            handle,
+            crate::canvas::model::Image {
+                texture,
+                held: None,
+                content: None,
+            },
+        );
+    }
+    resources
+}
+
+#[test]
+fn opaque_image_populates_element_opaque_for_square_and_rounded_corners_only() {
+    use meridian_canvas::{Image, ImageId};
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let resources = test_image_resources(&mut gpu);
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(1.0),
+        alpha: 1.0,
+    };
+    let placing = Placing {
+        offset: (0.0, 0.0),
+        scale: (1.0, 1.0),
+    };
+    let build = |handle, radii, blocks| {
+        let spec = Image {
+            rect: Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 100.0,
+                height: 80.0,
+            },
+            image: ImageId(handle),
+            source: None,
+            radii,
+            blocks,
+            transform: meridian_canvas::Transform::Normal,
+            tint: None,
+        };
+        super::picture(&resources, scene::Id::new(), &spec, placing, spot).expect("image element")
+    };
+
+    let square = build(1, [0.0; 4], 0);
+    assert_eq!(square.opaque, vec![square.geometry]);
+
+    let rounded = build(1, [12.0; 4], 0);
+    assert_ne!(rounded.opaque, Vec::new());
+    assert!(
+        rounded
+            .opaque
+            .iter()
+            .all(|rect| rounded.geometry.contains_rect(*rect)),
+        "rounded opaque rects must stay inside geometry"
+    );
+    assert!(
+        !rounded
+            .opaque
+            .iter()
+            .any(|rect| rect.contains_rect(rounded.geometry)),
+        "rounded corners must be excluded from element.opaque"
+    );
+
+    assert_eq!(build(1, [0.0; 4], 8).opaque, Vec::new());
+    assert_eq!(build(2, [0.0; 4], 0).opaque, Vec::new());
+}
