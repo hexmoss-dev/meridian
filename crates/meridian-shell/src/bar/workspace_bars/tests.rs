@@ -50,10 +50,15 @@ fn resting_slab_geometry_and_opacity_metrics() {
     // Track width: 2 * 3.5 + 4 * 12.0 + 3 * 5.0 = 70.0 px.
     approx(frame.total_width, 70.0, 1e-4, "total width");
 
-    // Resting active slab: 1.18x of 12.0x4.5 centered on slot 1.
+    // Resting active slab: 1.18x width, exact SLAB_HEIGHT and y aligned with inactive slabs.
     approx(frame.active.width, 12.0 * 1.18, 1e-4, "active rest width");
-    approx(frame.active.height, 4.5 * 1.18, 1e-4, "active rest height");
-    approx(frame.active.radius, 1.8 * 1.18, 1e-4, "active rest radius");
+    approx(frame.active.height, SLAB_HEIGHT, 1e-4, "active rest height");
+    approx(
+        frame.active.radius,
+        CORNER_RADIUS,
+        1e-4,
+        "active rest radius",
+    );
     approx(
         frame.active.center_x,
         slot_center_x(1, None),
@@ -67,6 +72,12 @@ fn resting_slab_geometry_and_opacity_metrics() {
         approx(frame.slabs[idx].width, 12.0, 1e-4, "inactive slab width");
         approx(frame.slabs[idx].height, 4.5, 1e-4, "inactive slab height");
         approx(frame.slabs[idx].radius, 1.8, 1e-4, "inactive slab radius");
+        approx(
+            frame.active.y,
+            frame.slabs[idx].y,
+            1e-4,
+            "active and inactive share identical vertical baseline",
+        );
     }
     approx(frame.slabs[0].alpha, 0.40, 1e-4, "occupied inactive alpha");
     approx(frame.slabs[2].alpha, 0.16, 1e-4, "empty inactive alpha");
@@ -144,7 +155,7 @@ fn analytical_spring_matches_ode_and_preserves_velocity_across_mid_flight_retarg
 }
 
 #[test]
-fn velocity_stretch_peaks_mid_flight_and_settles_back_to_resting_1_18x() {
+fn velocity_stretch_peaks_mid_flight_and_settles_back_to_resting_metrics() {
     let t0 = Instant::now();
     let policy = MotionPolicy::standard();
     let mut output = OutputBars::default();
@@ -155,8 +166,8 @@ fn velocity_stretch_peaks_mid_flight_and_settles_back_to_resting_1_18x() {
     output.sync(&slots_end, policy, t0);
 
     let rest_w = SLAB_WIDTH * ACTIVE_SCALE;
-    let rest_h = SLAB_HEIGHT * ACTIVE_SCALE;
-    let rest_r = CORNER_RADIUS * ACTIVE_SCALE;
+    let rest_h = SLAB_HEIGHT;
+    let rest_r = CORNER_RADIUS;
 
     let mut max_w = rest_w;
     let mut min_h = rest_h;
@@ -277,12 +288,7 @@ fn reduced_motion_and_animations_off_snap_directly_with_zero_stretch_or_ticks() 
             1e-4,
             "snapped width",
         );
-        approx(
-            frame.active.height,
-            SLAB_HEIGHT * ACTIVE_SCALE,
-            1e-4,
-            "snapped height",
-        );
+        approx(frame.active.height, SLAB_HEIGHT, 1e-4, "snapped height");
         approx(
             frame.active.center_x,
             slot_center_x(3, None),
@@ -518,7 +524,7 @@ fn driver_renders_exact_slab_metrics_opacities_and_urgent_accent() {
     let style = Style::new(choices);
     let driver = Driver::with_size(140.0, 32.0, move |_| BarsHarness::new(slots, choices));
 
-    // Active slab renders exact 1.18x geometry and exact radius unaffected by corner_scale.
+    // Active slab renders 1.18x width with SLAB_HEIGHT and exact vertical alignment.
     let active_rect = driver
         .drawn_background_of_key("workspace-bars-active")
         .expect("active slab drawn");
@@ -528,18 +534,8 @@ fn driver_renders_exact_slab_metrics_opacities_and_urgent_accent() {
         1e-2,
         "drawn active w",
     );
-    approx(
-        active_rect.rect.height,
-        SLAB_HEIGHT * ACTIVE_SCALE,
-        1e-2,
-        "drawn active h",
-    );
-    approx(
-        active_rect.radii[0],
-        CORNER_RADIUS * ACTIVE_SCALE,
-        1e-2,
-        "drawn active r",
-    );
+    approx(active_rect.rect.height, SLAB_HEIGHT, 1e-2, "drawn active h");
+    approx(active_rect.radii[0], CORNER_RADIUS, 1e-2, "drawn active r");
     approx(active_rect.color[3], 1.0, 1e-3, "active opacity 100%");
 
     // Occupied inactive slab (slot 1): 40% foreground alpha.
@@ -549,6 +545,12 @@ fn driver_renders_exact_slab_metrics_opacities_and_urgent_accent() {
     approx(occ_rect.rect.width, SLAB_WIDTH, 1e-2, "occupied w");
     approx(occ_rect.rect.height, SLAB_HEIGHT, 1e-2, "occupied h");
     approx(occ_rect.radii[0], CORNER_RADIUS, 1e-2, "occupied r");
+    approx(
+        active_rect.rect.y,
+        occ_rect.rect.y,
+        1e-3,
+        "active and occupied slabs share identical y",
+    );
     approx(
         occ_rect.color[3],
         OCCUPIED_OPACITY,
@@ -629,7 +631,7 @@ fn driver_handles_click_gap_click_hover_and_middle_click() {
         "hovering active slab does not alter active width",
     );
 
-    // Hovering inactive slab 2 boosts its opacity and subtle scale.
+    // Hovering inactive slab 2 boosts its opacity and width without shifting height.
     driver.pointer_move(slab2_x, 16.0);
     let hovered_rect = driver
         .drawn_background_of_key(("bar-slab", "2".to_owned()))
@@ -641,6 +643,24 @@ fn driver_handles_click_gap_click_hover_and_middle_click() {
         "hovered occupied alpha",
     );
     assert!(hovered_rect.rect.width > SLAB_WIDTH + 0.3);
+    approx(
+        hovered_rect.rect.height,
+        SLAB_HEIGHT,
+        1e-3,
+        "hovering inactive slab keeps resting height",
+    );
+    approx(
+        hovered_rect.radii[0],
+        CORNER_RADIUS,
+        1e-3,
+        "hovering inactive slab keeps resting corner radius",
+    );
+    approx(
+        hovered_rect.rect.y,
+        active_after_hover.rect.y,
+        1e-3,
+        "hovering inactive slab does not shift vertical alignment",
+    );
 
     // Middle-click anywhere over the bars emits Overview.
     driver.middle_click_at(slab2_x, 16.0);
