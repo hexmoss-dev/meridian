@@ -14,7 +14,7 @@ use crate::{
     OutputElement,
     geometry::{Physical, Rectangle},
     rounded::Radii,
-    scene::Rotation,
+    scene::{Id, Rotation},
 };
 
 type CornerSlots = [Option<Rectangle<i32, Physical>>; 4];
@@ -341,7 +341,8 @@ pub(super) fn cut_to(
     (shape, spot): ((Rectangle<f64, Physical>, Radii), Spot),
     bounds: Rectangle<i32, Physical>,
     defer_glass_corners: bool,
-) -> Vec<OutputElement> {
+    live_slot_ids: &[Id],
+) -> (Vec<OutputElement>, bool) {
     let loc = shape.0.loc.to_i32_round();
     let end = (shape.0.loc + shape.0.size.to_point()).to_i32_round();
     let whole = Rectangle::new(loc, (end - loc).to_size());
@@ -358,6 +359,15 @@ pub(super) fn cut_to(
     let (pictured, overlapping) = corner_bounds(whole, shape.1, renderer.simple_corners);
     let (deferred, immediate) =
         select_deferred_corners(canvas, &runs, &pictured, bounds, defer_glass_corners);
+    let immediate_overlaps_live_slot = !live_slot_ids.is_empty()
+        && immediate.iter().flatten().any(|&corner| {
+            runs.iter().any(|(inner, _)| {
+                inner.iter().any(|element| {
+                    live_slot_ids.contains(&element.id)
+                        && element.area().is_some_and(|area| area.overlaps(corner))
+                })
+            })
+        });
     let any_deferred = deferred.iter().any(Option::is_some);
     let deferred_rects: Vec<_> = deferred.into_iter().flatten().collect();
     let keep_region = corner_keep_region(whole, &pictured, &deferred, overlapping);
@@ -383,7 +393,7 @@ pub(super) fn cut_to(
             corners: deferred,
         }
     });
-    kept
+    (kept, immediate_overlaps_live_slot)
 }
 
 fn local_area(element: &OutputElement) -> Option<Rectangle<i32, Physical>> {

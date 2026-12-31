@@ -247,7 +247,7 @@ impl Building<'_, '_> {
         let tiles_still = self.reach.tiles_still(id, node.children());
         let source = tiles
             .filter(|_| tiles_still)
-            .map(|_| self.source(self.tiles_changed(node), placed, None));
+            .map(|_| self.source(id, self.tiles_changed(node), placed, None));
         // Groups containing glass always walk `tiles_cover` so live glass panes
         // emit every frame while each pane-bounded run still reuses cached tiles.
         let kept = (!has_glass)
@@ -280,11 +280,18 @@ impl Building<'_, '_> {
         }
     }
 
-    fn source(&self, changed: u64, placed: Placing, run_tag: Option<u64>) -> layer::Source {
+    fn source(
+        &self,
+        id: NodeId,
+        changed: u64,
+        placed: Placing,
+        run_tag: Option<u64>,
+    ) -> layer::Source {
         let painting = self.painting;
         layer::Source {
             changed,
             resources: self.resources.changes(),
+            slot_stamp: self.reach.slot_stamp(id, self.resources),
             icons: painting.icons.changes(),
             hinting: painting.glyphs.hinting(),
             scale: (

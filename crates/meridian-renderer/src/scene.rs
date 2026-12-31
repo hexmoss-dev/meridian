@@ -269,7 +269,7 @@ impl<T: Image> Draw<T> {
                 },
             ) => {
                 std::ptr::eq(*a, *b)
-                    && a_params == b_params
+                    && (Rc::ptr_eq(a_params, b_params) || a_params == b_params)
                     && match (a_input, b_input) {
                         (Input::Texture(a), Input::Texture(b)) => a.same_as(b),
                         (
@@ -299,7 +299,22 @@ impl<T: Image> Draw<T> {
         }
     }
 
-    fn sampled(&self) -> Option<&Sampled<T>> {
+    pub(crate) fn sampled(&self) -> Option<&Sampled<T>> {
+        match self {
+            Self::Texture(sampled)
+            | Self::Effect {
+                input:
+                    Input::Texture(sampled)
+                    | Input::DualTexture {
+                        primary: sampled, ..
+                    },
+                ..
+            } => Some(sampled),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sampled_mut(&mut self) -> Option<&mut Sampled<T>> {
         match self {
             Self::Texture(sampled)
             | Self::Effect {

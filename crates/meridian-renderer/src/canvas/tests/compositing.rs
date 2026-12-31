@@ -1,4 +1,7 @@
-use std::{cell::RefCell, time::Instant};
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 
 use meridian_canvas::{Channel, Filter, Group, NodeData, Point as At, Rect, Rectangle as Filled};
 
@@ -562,12 +565,16 @@ fn zero_scale_ancestor_disables_resize_without_nan() {
     let resources = Resources::default();
     let mut layers = Layers::default();
     let mut shapes = Shapes::default();
+    let mut group_cache = super::super::builder::GroupCache::default();
     let bounds = Rectangle::from_size(Size::from(DISPLAY));
     let building = Building {
         canvas: &model,
         resources: &resources,
         layers: &mut layers,
         shapes: &mut shapes,
+        group_cache: &mut group_cache,
+        emitted_images: Vec::new(),
+        baked_live_slot: false,
         glass: Vec::new(),
         glass_ids: foldhash::HashSet::default(),
         renderer: &mut gpu.renderer,
@@ -3941,12 +3948,16 @@ fn interrupted_fade_in_to_fade_out_keeps_resting_one_scale_picture() {
         panic!("expected group");
     };
     let (mut layers, mut shapes) = (Layers::default(), Shapes::default());
+    let mut group_cache = super::super::builder::GroupCache::default();
     let bounds = Rectangle::from_size(Size::from((400, 300)));
     let building = Building {
         canvas: &model,
         resources: &resources,
         layers: &mut layers,
         shapes: &mut shapes,
+        group_cache: &mut group_cache,
+        emitted_images: Vec::new(),
+        baked_live_slot: false,
         glass: Vec::new(),
         glass_ids: foldhash::HashSet::default(),
         renderer: &mut gpu.renderer,
@@ -4150,5 +4161,474 @@ fn animating_glass_card_records_room_and_skips_offscreen_layer_for_single_shadow
                 if shader.name == crate::gpu::programs::box_shadow::SHADER.name
         )),
         "single box_shadow run below glass must bypass offscreen Layer and emit box_shadow shader directly"
+    );
+}
+
+#[derive(Debug)]
+struct SlotDropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl meridian_vulkan::Fenced for SlotDropFlag {
+    fn fenced(&self, _sync_file: std::os::fd::BorrowedFd<'_>) -> bool {
+        true
+    }
+}
+
+impl Drop for SlotDropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn make_live_slot_resources(
+    gpu: &mut Gpu,
+) -> (
+    Resources,
+    meridian_vulkan::Texture,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use drm_fourcc::DrmFourcc;
+
+    let fourcc = DrmFourcc::Xrgb8888 as u32;
+    let tex_a = gpu
+        .renderer
+        .import_memory(
+            vec![0x11_u8; 64 * 64 * 4].as_slice(),
+            fourcc,
+            (64, 64),
+            64 * 4,
+            false,
+        )
+        .expect("tex_a");
+    let tex_b = gpu
+        .renderer
+        .import_memory(
+            vec![0x22_u8; 64 * 64 * 4].as_slice(),
+            fourcc,
+            (64, 64),
+            64 * 4,
+            false,
+        )
+        .expect("tex_b");
+    let mut resources = Resources::default();
+    for (handle, texture) in [(1, tex_a), (2, tex_b.clone())] {
+        resources.set_image(
+            handle,
+            crate::canvas::model::Image {
+                texture,
+                held: None,
+                content: None,
+            },
+        );
+    }
+    resources.create_image_slot(10);
+    let dropped_a = Arc::new(AtomicBool::new(false));
+    let dropped_b = Arc::new(AtomicBool::new(false));
+    assert!(resources.present_slot(
+        10,
+        1,
+        Some(crate::scene::Held::new(SlotDropFlag(Arc::clone(
+            &dropped_a
+        )))),
+        Vec::new(),
+    ));
+    (resources, tex_b, dropped_a, dropped_b)
+}
+
+fn make_video_and_sibling_models(now: Instant) -> (Model, Model) {
+    use meridian_canvas::{Image, ImageId};
+
+    let mut video_model = empty_model(200, 120, now);
+    apply_edits(
+        &mut video_model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Image(Image {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 64.0,
+                        height: 64.0,
+                    },
+                    image: ImageId(10),
+                    source: None,
+                    radii: [0.0; 4],
+                    blocks: 0,
+                    transform: meridian_canvas::Transform::Normal,
+                    tint: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2)],
+            },
+        ],
+        now,
+    );
+    let mut sibling_model = empty_model(200, 120, now);
+    apply_edits(
+        &mut sibling_model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 100.0,
+                        height: 60.0,
+                    },
+                    radii: [8.0; 4],
+                    color: [0.2, 0.4, 0.6, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2)],
+            },
+        ],
+        now,
+    );
+    (video_model, sibling_model)
+}
+
+#[test]
+fn cached_elements_supports_held_live_slots_and_isolates_unrelated_canvases() {
+    use std::sync::{Arc, atomic::Ordering};
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let now = Instant::now();
+    let (mut resources, tex_b, dropped_a, dropped_b) = make_live_slot_resources(&mut gpu);
+    let (mut video_model, mut sibling_model) = make_video_and_sibling_models(now);
+
+    for frame in 0..2 {
+        let t = now + Duration::from_millis(frame * 16);
+        let _ = elements(
+            &mut video_model,
+            &resources,
+            &mut gpu.renderer,
+            at_one(),
+            painting_at(t, &drawing),
+        );
+        let _ = elements(
+            &mut sibling_model,
+            &resources,
+            &mut gpu.renderer,
+            at_one(),
+            painting_at(t, &drawing),
+        );
+    }
+    let video_cache = video_model
+        .pictures
+        .elements
+        .as_ref()
+        .expect("canvas carrying Held live image slot must populate CachedElements");
+    assert!(video_cache.elements.iter().all(|el| el.held.is_none()));
+    assert!(sibling_model.pictures.elements.is_some());
+    let video_stamp_before = video_model.content_stamp;
+    let sibling_stamp_before = sibling_model.content_stamp;
+    let changes_before = resources.changes();
+
+    assert!(resources.present_slot(
+        10,
+        2,
+        Some(crate::scene::Held::new(SlotDropFlag(Arc::clone(
+            &dropped_b
+        )))),
+        Vec::new(),
+    ));
+    assert_eq!(resources.changes(), changes_before);
+    assert!(dropped_a.load(Ordering::Acquire));
+
+    let frame3 = elements(
+        &mut video_model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now + Duration::from_millis(32), &drawing),
+    );
+    assert!(video_model.pictures.elements.is_some());
+    assert_ne!(video_model.content_stamp, video_stamp_before);
+    let image_el = frame3
+        .iter()
+        .find(|el| matches!(&el.draw, crate::scene::Draw::Texture(_)))
+        .expect("live image element");
+    assert!(image_el.held.is_some());
+    assert_eq!(image_el.content_count(), Some(2));
+    assert!(crate::scene::Image::same(
+        &image_el.draw.sampled().expect("sampled").image,
+        &tex_b
+    ));
+    drop(frame3);
+    assert!(!dropped_b.load(Ordering::Acquire));
+
+    let sibling_frame3 = elements(
+        &mut sibling_model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now + Duration::from_millis(32), &drawing),
+    );
+    assert_eq!(sibling_model.content_stamp, sibling_stamp_before);
+    assert!(sibling_model.pictures.elements.is_some());
+    assert!(!sibling_frame3.is_empty());
+}
+
+fn static_group_and_caret_model(now: Instant) -> Model {
+    let mut model = empty_model(320, 160, now);
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Group(Group::default()),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(3),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 10.0,
+                        y: 10.0,
+                        width: 140.0,
+                        height: 60.0,
+                    },
+                    radii: [12.0; 4],
+                    color: [0.2, 0.3, 0.8, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(2),
+                children: vec![node_id(3)],
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(4),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 170.0,
+                        y: 20.0,
+                        width: 2.0,
+                        height: 24.0,
+                    },
+                    radii: [0.0; 4],
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2), node_id(4)],
+            },
+            meridian_canvas::Edit::Animate(meridian_canvas::Animation {
+                node: node_id(4),
+                channel: Channel::Color,
+                target: [1.0, 1.0, 1.0, 0.0],
+                velocity: None,
+                curve: meridian_canvas::Curve::Spring { response: 0.5 },
+                cookie: 0,
+            }),
+        ],
+        now,
+    );
+    model
+}
+
+#[test]
+fn static_group_subtree_cache_reuses_unchanged_elements_and_ptr_eq_during_animation() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = static_group_and_caret_model(now);
+    assert!(model.animating());
+
+    let frame1 = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now, &drawing),
+    );
+    let frame2 = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now + Duration::from_millis(50), &drawing),
+    );
+    assert!(model.pictures.elements.is_none());
+
+    let params_of = |drawn: &[crate::OutputElement]| {
+        drawn
+            .iter()
+            .find_map(|el| match &el.draw {
+                crate::scene::Draw::Effect { params, .. } => Some(std::rc::Rc::clone(params)),
+                _ => None,
+            })
+            .expect("rounded rect Draw::Effect")
+    };
+    let p1 = params_of(&frame1);
+    let p2 = params_of(&frame2);
+    assert!(std::rc::Rc::ptr_eq(&p1, &p2));
+
+    apply_edits(
+        &mut model,
+        &[meridian_canvas::Edit::Node {
+            id: node_id(3),
+            node: NodeData::Rectangle(Filled {
+                rect: Rect {
+                    x: 10.0,
+                    y: 10.0,
+                    width: 140.0,
+                    height: 60.0,
+                },
+                radii: [12.0; 4],
+                color: [0.8, 0.2, 0.2, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        }],
+        now + Duration::from_millis(66),
+    );
+    let frame3 = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now + Duration::from_millis(66), &drawing),
+    );
+    let p3 = params_of(&frame3);
+    assert!(!std::rc::Rc::ptr_eq(&p2, &p3));
+}
+
+fn blurred_child_group_model(now: Instant) -> Model {
+    let mut model = empty_model(320, 160, now);
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Group(Group::default()),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(3),
+                node: NodeData::Group(Group {
+                    filter: Some(Filter {
+                        blur: 4.0,
+                        brightness: 1.0,
+                        saturation: 1.0,
+                    }),
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(4),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 10.0,
+                        y: 10.0,
+                        width: 100.0,
+                        height: 60.0,
+                    },
+                    radii: [0.0; 4],
+                    color: [0.2, 0.5, 0.8, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(3),
+                children: vec![node_id(4)],
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(2),
+                children: vec![node_id(3)],
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(5),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 160.0,
+                        y: 20.0,
+                        width: 2.0,
+                        height: 24.0,
+                    },
+                    radii: [0.0; 4],
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2), node_id(5)],
+            },
+            meridian_canvas::Edit::Animate(meridian_canvas::Animation {
+                node: node_id(5),
+                channel: Channel::Color,
+                target: [1.0, 1.0, 1.0, 0.0],
+                velocity: None,
+                curve: meridian_canvas::Curve::Spring { response: 0.5 },
+                cookie: 0,
+            }),
+        ],
+        now,
+    );
+    model
+}
+
+#[test]
+fn group_cache_misses_when_referenced_layer_is_evicted() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = blurred_child_group_model(now);
+
+    let frame1 = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now, &drawing),
+    );
+    let tex1 = frame1
+        .iter()
+        .find_map(|el| el.draw.sampled().map(|sampled| sampled.image.clone()))
+        .expect("blurred child group texture");
+    assert!(model.pictures.layers.has_all(&[(node_id(3), 0)]));
+
+    model.pictures.layers.let_go(
+        now + PICTURES_KEPT_FOR + Duration::from_secs(1),
+        PICTURES_KEPT_FOR,
+    );
+    assert!(!model.pictures.layers.has_all(&[(node_id(3), 0)]));
+
+    let frame2 = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now + Duration::from_millis(16), &drawing),
+    );
+    let tex2 = frame2
+        .iter()
+        .find_map(|el| el.draw.sampled().map(|sampled| sampled.image.clone()))
+        .expect("rebuilt blurred child group texture");
+    assert!(
+        model.pictures.layers.has_all(&[(node_id(3), 0)]),
+        "evicted child layer must be rebuilt when GroupCache misses"
+    );
+    assert!(
+        !crate::scene::Image::same(&tex1, &tex2),
+        "GroupCache must not return a stale texture from an evicted RunLayer"
     );
 }

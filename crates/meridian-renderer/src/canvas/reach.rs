@@ -2,12 +2,15 @@
 //! or what is in it changes, for a group to pass over what lies outside
 //! what shows without building it.
 
-use std::{cell::RefCell, time::Instant};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use foldhash::{HashMap, HashSet};
-use meridian_canvas::{Group, NodeData, NodeId, PathElement, Rect, Text, limits};
+use meridian_canvas::{Group, ImageId, NodeData, NodeId, PathElement, Rect, Text, limits};
 
-use super::{REACH, model::Model};
+use super::{
+    REACH,
+    model::{Model, Resources},
+};
 
 /// Reusable per-frame traversal buffers kept on [`Model`] to avoid
 /// reallocating hash tables on every frame.
@@ -23,6 +26,61 @@ pub struct Reach<'a> {
     now: Instant,
     moving: HashSet<NodeId>,
     moving_reach: RefCell<HashMap<NodeId, Option<Rect>>>,
+}
+
+/// Hash of live image slot generations referenced inside `root`, or `0` when
+/// `root` references no live slots.
+pub(super) fn slot_stamp_for_root(canvas: &Model, resources: &Resources, root: NodeId) -> u64 {
+    if !resources.has_slots() {
+        return 0;
+    }
+    let Some(images) = images_in_tree(canvas, root, 1) else {
+        return 0;
+    };
+    let mut hash = 0_u64;
+    for &image_id in images.iter() {
+        if let Some(generation) = resources.slot_generation(image_id) {
+            if hash == 0 {
+                hash = 0xCBF2_9CE4_8422_2325_u64;
+            }
+            hash = (hash ^ u64::from(image_id.0)).wrapping_mul(0x0000_0100_0000_01B3);
+            hash = (hash ^ generation).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    hash
+}
+
+fn images_in_tree(canvas: &Model, id: NodeId, depth: usize) -> Option<Rc<[ImageId]>> {
+    let node = canvas.tree.get(id).ok()?;
+    if matches!(node.data, NodeData::Group(_)) && depth > limits::DEPTH {
+        return None;
+    }
+    if let Some((changed, kept)) = node.attached.images.borrow().as_ref()
+        && *changed == node.changed()
+    {
+        return kept.clone();
+    }
+    let found = match &node.data {
+        NodeData::Image(image) => Some(Rc::from([image.image])),
+        NodeData::Group(_) => {
+            let mut collected = Vec::new();
+            for &child in node.children() {
+                if let Some(child_images) = images_in_tree(canvas, child, depth + 1) {
+                    collected.extend_from_slice(&child_images);
+                }
+            }
+            if collected.is_empty() {
+                None
+            } else {
+                collected.sort_unstable_by_key(|image| image.0);
+                collected.dedup();
+                Some(Rc::from(collected))
+            }
+        }
+        _ => None,
+    };
+    *node.attached.images.borrow_mut() = Some((node.changed(), found.clone()));
+    found
 }
 
 impl<'a> Reach<'a> {
@@ -161,6 +219,43 @@ impl<'a> Reach<'a> {
             .has_glass
             .set(Some((node.changed(), has_glass)));
         has_glass
+    }
+
+    /// Whether `id` is a spinner node or holds one.
+    pub fn has_spinner(&self, id: NodeId) -> bool {
+        self.has_spinner_at(id, 1)
+    }
+
+    fn has_spinner_at(&self, id: NodeId, depth: usize) -> bool {
+        let Ok(node) = self.canvas.tree.get(id) else {
+            return false;
+        };
+        if matches!(node.data, NodeData::Group(_)) && depth > limits::DEPTH {
+            return false;
+        }
+        if let Some((changed, kept)) = node.attached.has_spinner.get()
+            && changed == node.changed()
+        {
+            return kept;
+        }
+        let has_spinner = match &node.data {
+            NodeData::Spinner(_) => true,
+            NodeData::Group(_) => node
+                .children()
+                .iter()
+                .any(|&child| self.has_spinner_at(child, depth + 1)),
+            _ => false,
+        };
+        node.attached
+            .has_spinner
+            .set(Some((node.changed(), has_spinner)));
+        has_spinner
+    }
+
+    /// Hash of live image slot generations referenced inside `id`, or `0` when
+    /// `id` references no live slots.
+    pub fn slot_stamp(&self, id: NodeId, resources: &Resources) -> u64 {
+        slot_stamp_for_root(self.canvas, resources, id)
     }
 
     /// What `id` may draw over, in the coordinates of the group it is in;
