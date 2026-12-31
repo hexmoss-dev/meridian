@@ -243,6 +243,13 @@ impl<M: 'static> Table<M> {
         self.scroll_body(move |s| s.scroll_to(offset, generation))
     }
 
+    /// Jumps immediately to `offset` (clamped to `0.0..=max_offset`), canceling
+    /// any active glide, each time `generation` changes. Pass `f32::INFINITY` to
+    /// jump to the end.
+    pub fn jump_to(self, offset: f32, generation: impl Hash + 'static) -> Self {
+        self.scroll_body(move |s| s.jump_to(offset, generation))
+    }
+
     /// Takes the keyboard's focus as it is first shown.
     pub fn autofocus(self) -> Self {
         self.body(WidgetInput::autofocus)

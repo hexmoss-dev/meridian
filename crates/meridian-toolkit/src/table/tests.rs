@@ -774,3 +774,58 @@ fn toggling_table_top_clearance_preserves_scroll_offset() {
         "restoring top_clearance must preserve scroll offset, got {after_restored}"
     );
 }
+
+fn table_scrolled<M>(root: &Node<M>) -> &crate::tree::Scrolled {
+    match &find_scroll_node(root).expect("table scroll").shown {
+        crate::tree::Shown::Scroll(scrolled) => scrolled,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn table_jump_to_snaps_offset_cancels_glide_and_wins_over_initial_scroll_into_view() {
+    use crate::WidgetLayout as _;
+
+    let build = |jump: (f32, u64), cursor: usize, stepped: u64| -> crate::View<()> {
+        table([TableColumn::new("Name")], 80, |row, _| {
+            label(format!("item-{row}"))
+        })
+        .scroll_into_view(cursor, cursor, stepped)
+        .jump_to(jump.0, jump.1)
+        .expand()
+        .into()
+    };
+
+    let mut typesetter = Typesetter::default();
+    let mut gone = Vec::new();
+    let area = crate::tree::Place {
+        x: 0.0,
+        y: 0.0,
+        width: 360.0,
+        height: 240.0,
+    };
+
+    let mut root = Node::new(build((420.0, 1), 0, 3));
+    root.allocate_root(area, &mut typesetter);
+    assert!((table_scrolled(&root).offset - 420.0).abs() < 0.5);
+    assert!(table_scrolled(&root).glide.is_none());
+
+    if let Some(scroll_mut) = find_scroll_node_mut(&mut root)
+        && let crate::tree::Shown::Scroll(scrolled) = &mut scroll_mut.shown
+    {
+        scrolled.glide_to(900.0, None, Instant::now());
+    }
+    root.update(build((180.0, 2), 0, 3), &mut gone);
+    root.allocate_root(area, &mut typesetter);
+    assert!((table_scrolled(&root).offset - 180.0).abs() < 0.5);
+    assert!(table_scrolled(&root).glide.is_none());
+
+    root.update(build((f32::INFINITY, 3), 0, 3), &mut gone);
+    root.allocate_root(area, &mut typesetter);
+    let at_end = table_scrolled(&root);
+    assert!(at_end.most > 0.0 && (at_end.offset - at_end.most).abs() < 0.5);
+
+    root.update(build((f32::INFINITY, 3), 1, 4), &mut gone);
+    root.allocate_root(area, &mut typesetter);
+    assert!(table_scrolled(&root).offset < 100.0);
+}

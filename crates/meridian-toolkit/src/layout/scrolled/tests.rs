@@ -675,3 +675,116 @@ fn non_finite_child_controls_and_dimensions_do_not_panic_scrolled_layout() {
     );
     assert_eq!(nan_scrolled.most, 0.0);
 }
+
+fn scroll_offset_of<M>(node: &Node<M>) -> f32 {
+    match &node.shown {
+        Shown::Scroll(scrolled) => scrolled.offset,
+        _ => unreachable!("scroll root"),
+    }
+}
+
+fn assert_jump_wins_over_initial_lazy_seek(
+    kind: &str,
+    make: &dyn Fn(Option<(f32, u64)>, usize, u64) -> crate::view::View<()>,
+) {
+    let mut typesetter = Typesetter::default();
+    let viewport = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 240.0,
+        height: 200.0,
+    };
+    let mut gone = Vec::new();
+    let mut root = Node::new(make(Some((420.0, 1)), 0, 7));
+    root.allocate_root(viewport, &mut typesetter);
+    assert!(
+        (scroll_offset_of(&root) - 420.0).abs() < 0.5,
+        "{kind}: jump_to on fresh mount must win over initial scroll_into_view, got {}",
+        scroll_offset_of(&root)
+    );
+
+    root.update(make(Some((420.0, 1)), 0, 7), &mut gone);
+    root.allocate_root(viewport, &mut typesetter);
+    assert!(
+        (scroll_offset_of(&root) - 420.0).abs() < 0.5,
+        "{kind}: unchanged stepped generation must stay at restored offset, got {}",
+        scroll_offset_of(&root)
+    );
+
+    root.update(make(Some((420.0, 1)), 2, 8), &mut gone);
+    root.allocate_root(viewport, &mut typesetter);
+    assert!(
+        scroll_offset_of(&root) < 100.0,
+        "{kind}: subsequent stepped change must still scroll cursor into view, got {}",
+        scroll_offset_of(&root)
+    );
+
+    let mut without_jump = Node::new(make(None, 40, 1));
+    without_jump.allocate_root(viewport, &mut typesetter);
+    assert!(
+        scroll_offset_of(&without_jump) > 200.0,
+        "{kind}: fresh mount without explicit offset target must still reveal cursor, got {}",
+        scroll_offset_of(&without_jump)
+    );
+}
+
+#[test]
+fn jump_to_on_mount_wins_over_initial_lazy_scroll_into_view_and_consumes_generation() {
+    let build_grid = |jump: Option<(f32, u64)>, cursor: usize, stepped: u64| {
+        let grid = lazy_grid(2, 100, (100.0, 40.0), |_| {
+            empty::<()>().min_size(100.0, 40.0)
+        })
+        .scroll_into_view(cursor, cursor, stepped);
+        let scroller = crate::view::scroll(Axis::Down, grid);
+        match jump {
+            Some((offset, generation)) => scroller.jump_to(offset, generation).into(),
+            None => scroller.into(),
+        }
+    };
+    let build_list = |jump: Option<(f32, u64)>, cursor: usize, stepped: u64| {
+        let list = lazy_list(100, 40.0, |_| empty::<()>().min_size(240.0, 40.0))
+            .scroll_into_view(cursor, cursor, stepped);
+        let scroller = crate::view::scroll(Axis::Down, list);
+        match jump {
+            Some((offset, generation)) => scroller.jump_to(offset, generation).into(),
+            None => scroller.into(),
+        }
+    };
+    assert_jump_wins_over_initial_lazy_seek("lazy_grid", &build_grid);
+    assert_jump_wins_over_initial_lazy_seek("lazy_list", &build_list);
+}
+
+#[test]
+fn jump_to_with_remounted_inner_lazy_grid_preserves_restored_offset() {
+    let mut typesetter = Typesetter::default();
+    let viewport = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 240.0,
+        height: 200.0,
+    };
+    let build = |tab: u64, saved: f32, stepped: u64| -> crate::view::View<()> {
+        let grid = lazy_grid(2, 100, (100.0, 40.0), |_| {
+            empty::<()>().min_size(100.0, 40.0)
+        })
+        .scroll_into_view(0, 0, stepped)
+        .key(("tab-grid", tab));
+        crate::view::scroll(Axis::Down, grid)
+            .jump_to(saved, tab)
+            .key("shared-scroll")
+            .into()
+    };
+
+    let mut gone = Vec::new();
+    let mut root = Node::new(build(1, 0.0, 0));
+    root.allocate_root(viewport, &mut typesetter);
+    assert!(scroll_offset_of(&root).abs() < 0.5);
+
+    root.update(build(2, 360.0, 5), &mut gone);
+    root.allocate_root(viewport, &mut typesetter);
+    assert!(
+        (scroll_offset_of(&root) - 360.0).abs() < 0.5,
+        "remounting inner lazy grid alongside jump_to must preserve restored offset, got {}",
+        scroll_offset_of(&root)
+    );
+}

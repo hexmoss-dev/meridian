@@ -62,6 +62,36 @@ impl<M> Node<M> {
         target
     }
 
+    fn consume_initial_lazy_scroll_targets(&mut self, axis: Axis) {
+        if !self.holds.seeks {
+            return;
+        }
+        match &mut self.shown {
+            Shown::LazyGrid(lazy) => {
+                if let Some((generation, _)) = lazy.scroll_to
+                    && lazy.scrolled.is_none()
+                {
+                    lazy.scrolled = Some(generation);
+                }
+            }
+            Shown::LazyList(lazy) => {
+                if axis == Axis::Down
+                    && let Some((generation, _)) = lazy.scroll_to
+                    && lazy.scrolled.is_none()
+                {
+                    lazy.scrolled = Some(generation);
+                }
+            }
+            Shown::Scroll(_) => return,
+            _ => {
+                for child in &mut self.children {
+                    child.consume_initial_lazy_scroll_targets(axis);
+                }
+            }
+        }
+        self.sum();
+    }
+
     fn sought(&mut self, axis: Axis) -> Option<(f32, f32, RevealMode)> {
         let centered = std::mem::take(&mut self.revealed_centered);
         let revealed = std::mem::take(&mut self.revealed);
@@ -283,6 +313,9 @@ pub(super) fn lay_out_scrolled<M>(
         );
     }
     scrolled.record_laid();
+    if pending_target.is_some() {
+        content.consume_initial_lazy_scroll_targets(scrolled.axis);
+    }
     // A lazy grid or list in it asking for cells is laid out first to find them.
     if let Some(target) = content.scroll_target(scrolled.axis) {
         apply_sought_target(
