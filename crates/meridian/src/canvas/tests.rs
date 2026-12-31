@@ -22,7 +22,7 @@ impl ClientData for DummyClient {
     fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
 }
 
-struct CanvasHarness {
+pub(crate) struct CanvasHarness {
     _display: Display<Self>,
     _peer: UnixStream,
     handle: DisplayHandle,
@@ -43,7 +43,7 @@ impl Dispatch<MeridianCanvasV1, ()> for CanvasHarness {
 }
 
 impl CanvasHarness {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let display = Display::<Self>::new().expect("wayland display");
         let (server, peer) = UnixStream::pair().expect("socket pair");
         let mut handle = display.handle();
@@ -58,10 +58,14 @@ impl CanvasHarness {
         }
     }
 
-    fn canvas(&self) -> MeridianCanvasV1 {
+    pub(crate) fn canvas(&self) -> MeridianCanvasV1 {
         self.client
             .create_resource::<MeridianCanvasV1, (), Self>(&self.handle, 1, ())
             .expect("canvas resource")
+    }
+
+    pub(crate) fn shared() -> Arc<Shared> {
+        Arc::new(Shared::new())
     }
 }
 

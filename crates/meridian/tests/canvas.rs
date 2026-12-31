@@ -2550,3 +2550,124 @@ fn duplicate_image_and_slot_handles_end_client_cleanly() {
     let mut healthy = Painted::at_top_left(session.connect(), (64, 64));
     healthy.roundtrip();
 }
+
+#[test]
+fn hidden_canvas_cookie_animation_settles_without_polling() {
+    use meridian::control::Request;
+    use meridian_canvas::{Animation, Channel, Curve};
+
+    let session = Session::configured(|config| {
+        config.desktop.animations.enabled = true;
+    });
+    let mut background = Painted::window(session.connect(), "hidden-canvas", 0);
+    background.edit(&[
+        Edit::Size {
+            width: 200,
+            height: 120,
+        },
+        Edit::Node {
+            id: id(1),
+            node: group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: filled(rect(0.0, 0.0, 200.0, 120.0), RED),
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2)],
+        },
+        Edit::Root(Some(id(1))),
+    ]);
+    let _win = session.wait_window("hidden-canvas");
+    session.settle();
+
+    session.request(Request::Workspaces(Some(2)));
+    session.settle();
+
+    background.edit(&[Edit::Animate(Animation {
+        node: id(1),
+        channel: Channel::Opacity,
+        target: [0.5, 0.0, 0.0, 0.0],
+        velocity: None,
+        curve: Curve::Spring { response: 0.08 },
+        cookie: 77,
+    })]);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !background.told().settled.contains(&77) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hidden canvas finite animation with cookie != 0 never delivered settled(77)"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        background.roundtrip();
+    }
+}
+
+#[test]
+fn fullscreen_opaque_canvas_window_covers_background_window_and_skips_wallpaper() {
+    use meridian::control::Switch;
+
+    let session = Session::start();
+    let (width, height) = (session.size.0 as u32, session.size.1 as u32);
+    let mut lower = Painted::window(session.connect(), "lower-canvas", 0);
+    lower.edit(&[
+        Edit::Size {
+            width: 400,
+            height: 300,
+        },
+        Edit::Node {
+            id: id(1),
+            node: filled(rect(0.0, 0.0, 400.0, 300.0), RED),
+        },
+        Edit::Root(Some(id(1))),
+    ]);
+    let _lower_info = session.wait_window("lower-canvas");
+    session.settle();
+
+    let mut cover = Painted::window(session.connect(), "cover-canvas", 0);
+    let blue = [0xFF_00_00_FF_u32; 64 * 64];
+    let _img = cover.image_with_format(
+        10,
+        &blue,
+        64,
+        wayland_client::protocol::wl_shm::Format::Xrgb8888,
+    );
+    cover.edit(&[
+        Edit::Size { width, height },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Image(Image {
+                rect: rect(0.0, 0.0, width as f32, height as f32),
+                image: ImageId(10),
+                source: None,
+                radii: [0.0; 4],
+                blocks: 0,
+                transform: meridian_canvas::Transform::Normal,
+                tint: None,
+            }),
+        },
+        Edit::Root(Some(id(1))),
+    ]);
+    let cover_info = session.wait_window("cover-canvas");
+    session.fullscreen(cover_info.id, Switch::On);
+    cover.roundtrip();
+    cover.surface.commit();
+    cover.roundtrip();
+    lower.roundtrip();
+    lower.surface.commit();
+    lower.roundtrip();
+    session.settle();
+
+    let shot = session.screenshot();
+    assert_eq!(
+        shot.pixel(session.size.0 / 2, session.size.1 / 2),
+        [0, 0, 0xFF]
+    );
+    lower.roundtrip();
+    assert!(
+        lower.told().suspended,
+        "fullscreen opaque canvas window must mark the covered window below it as suspended"
+    );
+}

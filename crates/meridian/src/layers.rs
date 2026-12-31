@@ -784,28 +784,31 @@ fn layer_under(
     })
 }
 
-fn drawn_opaque(window: &Window) -> bool {
+pub(crate) fn drawn_opaque(window: &Window) -> bool {
     let root = window.wl_surface();
     let Some(whole) = scene::view(root).map(|view| Rectangle::from_size(view.dst)) else {
         return false;
     };
     // The states are read from the walk's own: asking for a surface's there
     // would take a lock the walk holds.
-    let placed = |states: &crate::compositor::SurfaceData, parent: Point<i32, Logical>| {
+    let placed = |surface: &WlSurface,
+                  states: &crate::compositor::SurfaceData,
+                  parent: Point<i32, Logical>| {
         let at = parent + scene::view_of(states)?.offset;
-        let opaque = scene::hides(states, Rectangle::new(whole.loc - at, whole.size));
+        let opaque = scene::hides(states, Rectangle::new(whole.loc - at, whole.size))
+            || (surface == root && crate::canvas::has_opaque_interior(states));
         Some((at, opaque))
     };
     let opaque = Cell::new(false);
     with_surface_tree_downward(
         root,
         &Point::default(),
-        |_, states, &parent| match placed(states, parent) {
+        |surface, states, &parent| match placed(surface, states, parent) {
             Some((at, _)) => TraversalAction::DoChildren(at),
             None => TraversalAction::SkipChildren,
         },
-        |_, states, &parent| {
-            if placed(states, parent).is_some_and(|(_, covers)| covers) {
+        |surface, states, &parent| {
+            if placed(surface, states, parent).is_some_and(|(_, covers)| covers) {
                 opaque.set(true);
             }
         },
