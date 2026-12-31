@@ -282,7 +282,8 @@ pub struct Commands {
     ticket: Cell<Option<u64>>,
     /// What the run uses, kept alive until it ends.
     kept: RefCell<Vec<Box<dyn Any>>>,
-    timer: Option<vk::QueryPool>,
+    timing: Cell<bool>,
+    timer: Cell<Option<vk::QueryPool>>,
     timed: Cell<Option<u64>>,
     marks: RefCell<Vec<Pass>>,
 }
@@ -312,10 +313,20 @@ impl Commands {
     ///
     /// # Errors
     /// When the GPU cannot make them.
+    #[cfg(test)]
     pub fn new(
         device: &Arc<Device>,
         queue: Queue,
         timeline: &Arc<Timeline>,
+    ) -> Result<Self, VulkanError> {
+        Self::new_timed(device, queue, timeline, true)
+    }
+
+    pub(crate) fn new_timed(
+        device: &Arc<Device>,
+        queue: Queue,
+        timeline: &Arc<Timeline>,
+        timing: bool,
     ) -> Result<Self, VulkanError> {
         device.ensure_alive("making a command pool")?;
         let raw = &device.device;
@@ -340,13 +351,7 @@ impl Commands {
         }
         .called_on(device, "making a command buffer")
         .map_err(destroy_pool)?[0];
-        let timer = device.timestamp_period.and_then(|_| {
-            let info = vk::QueryPoolCreateInfo::default()
-                .query_type(vk::QueryType::TIMESTAMP)
-                .query_count(END + 1);
-            // SAFETY: the info is valid for the call.
-            unsafe { raw.create_query_pool(&info, None) }.ok()
-        });
+        let timer = timing.then(|| create_timer(device)).flatten();
         Ok(Self {
             device: Arc::clone(device),
             queue,
@@ -355,10 +360,36 @@ impl Commands {
             timeline: Arc::clone(timeline),
             ticket: Cell::new(None),
             kept: RefCell::default(),
-            timer,
+            timing: Cell::new(timing),
+            timer: Cell::new(timer),
             timed: Cell::new(None),
             marks: RefCell::default(),
         })
+    }
+
+    pub(crate) fn set_timing(&self, on: bool) {
+        self.timing.set(on);
+        if !on {
+            self.timed.set(None);
+            self.marks.borrow_mut().clear();
+        }
+    }
+
+    fn ensure_timer(&self) -> Option<vk::QueryPool> {
+        if !self.timing.get() {
+            return None;
+        }
+        if let Some(timer) = self.timer.get() {
+            return Some(timer);
+        }
+        let created = create_timer(&self.device);
+        self.timer.set(created);
+        created
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_timer(&self) -> bool {
+        self.timer.get().is_some()
     }
 
     /// The value the timeline reaches as the last run ends; none when
@@ -385,7 +416,7 @@ impl Commands {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )
             .called_on(&self.device, "recording commands")?;
-            if let Some(timer) = self.timer {
+            if let Some(timer) = self.ensure_timer() {
                 raw.cmd_reset_query_pool(self.buffer, timer, 0, END + 1);
                 raw.cmd_write_timestamp2(self.buffer, vk::PipelineStageFlags2::NONE, timer, 0);
             }
@@ -412,7 +443,10 @@ impl Commands {
     /// Marks the end of `pass`, for its time to be told apart from the rest
     /// of the run's.
     pub fn mark(&self, pass: Pass) {
-        let Some(timer) = self.timer else {
+        if !self.timing.get() {
+            return;
+        }
+        let Some(timer) = self.timer.get() else {
             return;
         };
         let mut marks = self.marks.borrow_mut();
@@ -453,7 +487,9 @@ impl Commands {
             || {
                 // SAFETY: the buffer is recording and the query was reset as it began.
                 unsafe {
-                    if let Some(timer) = self.timer {
+                    if self.timing.get()
+                        && let Some(timer) = self.timer.get()
+                    {
                         raw.cmd_write_timestamp2(
                             self.buffer,
                             vk::PipelineStageFlags2::ALL_COMMANDS,
@@ -506,7 +542,8 @@ impl Commands {
             return Err(error);
         }
         self.ticket.set(Some(ticket));
-        self.timed.set(self.timer.is_some().then_some(ticket));
+        self.timed
+            .set((self.timing.get() && self.timer.get().is_some()).then_some(ticket));
         Ok(())
     }
 
@@ -514,7 +551,10 @@ impl Commands {
     /// once and only once it is known to have ended; none where the queue
     /// keeps no time.
     pub fn gpu_time(&self) -> Option<(u64, Took)> {
-        let (Some(timer), Some(period)) = (self.timer, self.device.timestamp_period) else {
+        if !self.timing.get() {
+            return None;
+        }
+        let (Some(timer), Some(period)) = (self.timer.get(), self.device.timestamp_period) else {
             return None;
         };
         let ticket = self.timed.get()?;
@@ -634,11 +674,20 @@ impl Drop for Commands {
         // SAFETY: the last run ended or the logical device is lost.
         unsafe {
             raw.destroy_command_pool(self.pool, None);
-            if let Some(timer) = self.timer {
+            if let Some(timer) = self.timer.get() {
                 raw.destroy_query_pool(timer, None);
             }
         }
     }
+}
+
+fn create_timer(device: &Device) -> Option<vk::QueryPool> {
+    device.timestamp_period?;
+    let info = vk::QueryPoolCreateInfo::default()
+        .query_type(vk::QueryType::TIMESTAMP)
+        .query_count(END + 1);
+    // SAFETY: the info is valid for the call.
+    unsafe { device.device.create_query_pool(&info, None) }.ok()
 }
 
 #[cfg(test)]

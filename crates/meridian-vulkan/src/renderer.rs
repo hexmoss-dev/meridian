@@ -10,6 +10,7 @@ mod staging;
 mod texture;
 
 use std::{
+    collections::VecDeque,
     os::fd::OwnedFd,
     sync::Arc,
     time::{Duration, Instant},
@@ -71,7 +72,8 @@ pub struct Renderer {
     /// curves, in every draw recorded while it is set.
     pub simple_corners: bool,
     implicit_sync: bool,
-    finished: Vec<(u64, crate::Took)>,
+    timing_gpu: bool,
+    finished: VecDeque<(u64, crate::Took)>,
     timing_passes: bool,
     passes: Vec<(Pass, Duration)>,
     device: Arc<Device>,
@@ -102,7 +104,8 @@ impl Renderer {
             upscale: Filter::Linear,
             simple_corners: false,
             implicit_sync: true,
-            finished: Vec::new(),
+            timing_gpu: true,
+            finished: VecDeque::new(),
             timing_passes: false,
             passes: Vec::new(),
             heap: Arc::new(Heap::new(device)),
