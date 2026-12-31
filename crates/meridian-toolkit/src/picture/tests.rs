@@ -699,3 +699,131 @@ fn batch_pool_marks_unsupported_on_legacy_loader_without_retrying() {
         );
     }
 }
+
+const MOCK_STALLING_LOADER: &str = r#"#!/bin/sh
+echo "$$" >> "$(dirname "$0")/pids.log"
+printf 'MBL1'
+while true; do
+    hdr=$(dd bs=1 count=12 2>/dev/null | wc -c)
+    [ "$hdr" -eq 0 ] && exit 0
+    [ "$hdr" -eq 12 ] || exit 1
+    body=$(dd bs=1 count=5 2>/dev/null)
+    if [ "$body" = "GOOD!" ]; then
+        printf '\000\000\000\000\001\000\000\000\001\000\000\000\000\000\000\000\004\000\000\000\012\024\036\377'
+    elif [ "$body" = "TRICK" ]; then
+        printf '\000\000\000\000\001\000\000\000'
+        exec sleep 4
+    else
+        exec sleep 4
+    fi
+done
+"#;
+
+fn assert_all_logged_pids_reaped(pid_log: &Path, expected_count: usize) {
+    let pids: Vec<u32> = std::fs::read_to_string(pid_log)
+        .expect("read pids.log")
+        .lines()
+        .map(|line| line.trim().parse().expect("parse worker pid"))
+        .collect();
+    assert_eq!(pids.len(), expected_count, "unexpected worker spawn count");
+    for pid in pids {
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        let state = std::fs::read_to_string(proc_dir.join("status"))
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("State:"))
+                    .map(str::to_owned)
+            });
+        assert!(
+            !proc_dir.exists(),
+            "stalled batch worker {pid} was not killed and reaped (status: {state:?})"
+        );
+    }
+}
+
+#[test]
+fn batch_pool_times_out_stalled_worker_and_reaps_process() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let loader = write_mock_loader(dir.path(), "stall-loader", MOCK_STALLING_LOADER);
+    let pid_log = dir.path().join("pids.log");
+    let good = dir.path().join("good.img");
+    let stall = dir.path().join("stall.img");
+    let partial = dir.path().join("partial.img");
+    std::fs::write(&good, b"GOOD!").expect("write good");
+    std::fs::write(&stall, b"STALL").expect("write stall");
+    std::fs::write(&partial, b"TRICK").expect("write partial");
+
+    let pool = BatchPool::new(loader, SMALL_WORKER_IDLE_TTL)
+        .with_exchange_timeout(Duration::from_millis(80));
+
+    for (index, input) in [&stall, &partial].into_iter().enumerate() {
+        let started = Instant::now();
+        assert!(matches!(
+            pool.decode_file(input, Some(64), None),
+            BatchOutcome::Fallback
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "stalled batch exchange must time out promptly"
+        );
+        assert_eq!(pool.idle_count(), 0);
+        assert!(!pool.unsupported.load(Ordering::Relaxed));
+        assert_all_logged_pids_reaped(&pid_log, index + 1);
+    }
+
+    // Warm worker succeeds, then stalls on the next job; it must be reaped without retrying.
+    assert!(matches!(
+        pool.decode_file(&good, Some(64), None),
+        BatchOutcome::Decoded(Pixels {
+            width: 1,
+            height: 1,
+            ..
+        })
+    ));
+    assert_eq!(pool.idle_count(), 1);
+
+    let started = Instant::now();
+    assert!(matches!(
+        pool.decode_file(&stall, Some(64), None),
+        BatchOutcome::Fallback
+    ));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(pool.idle_count(), 0);
+    assert_all_logged_pids_reaped(&pid_log, 3);
+
+    assert!(matches!(
+        pool.decode_file(&good, Some(64), None),
+        BatchOutcome::Decoded(Pixels {
+            width: 1,
+            height: 1,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn batch_pool_times_out_stalled_handshake_and_reaps_process() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let loader = write_mock_loader(
+        dir.path(),
+        "handshake-stall",
+        "#!/bin/sh\necho \"$$\" >> \"$(dirname \"$0\")/pids.log\"\nexec sleep 4\n",
+    );
+    let good = dir.path().join("good.img");
+    std::fs::write(&good, b"GOOD!").expect("write good");
+
+    let pool = BatchPool::new(loader, SMALL_WORKER_IDLE_TTL)
+        .with_exchange_timeout(Duration::from_millis(80));
+    let started = Instant::now();
+    assert!(matches!(
+        pool.decode_file(&good, Some(64), None),
+        BatchOutcome::Fallback
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "stalled batch handshake must time out promptly"
+    );
+    assert!(!pool.unsupported.load(Ordering::Relaxed));
+    assert_all_logged_pids_reaped(&dir.path().join("pids.log"), 1);
+}
