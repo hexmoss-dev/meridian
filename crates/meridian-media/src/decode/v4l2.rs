@@ -20,7 +20,10 @@ use std::{
 
 use rustix::{event::PollFlags, ioctl::opcode};
 
-use crate::{gpu::Planes, nal::Codec};
+use crate::{
+    gpu::{ColorEncoding, Planes},
+    nal::Codec,
+};
 
 use super::{DecodeBuffers, DecodeError, Decoder, Fed};
 
@@ -677,6 +680,7 @@ impl V4l2 {
             width,
             height,
             planes,
+            encoding: ColorEncoding::default(),
         })
     }
 

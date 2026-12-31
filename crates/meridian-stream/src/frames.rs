@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use meridian_media::gpu::Planes;
+use meridian_media::gpu::{ColorEncoding, Planes};
 
 use crate::net::wire::WantedDisplay;
 use rustix::{
@@ -386,6 +386,7 @@ impl Dispatch<MeridianOutputFramesV1, ()> for State {
                 width,
                 height,
                 planes: Vec::new(),
+                encoding: ColorEncoding::default(),
             }),
             meridian_output_frames_v1::Event::Plane { fd, offset, stride } => {
                 if let Some(image) = state.images.last_mut() {

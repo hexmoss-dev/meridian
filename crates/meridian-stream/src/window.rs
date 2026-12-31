@@ -1,6 +1,8 @@
 //! A fullscreen window showing decoded buffers as they are: handed over
 //! without a copy, turned as the display is, in the colors a stream holds.
 
+mod buffers;
+
 use std::{
     fs::File,
     io,
@@ -64,9 +66,13 @@ use wayland_protocols::{
     },
 };
 
-use meridian_media::decode::DecodeBuffers;
+use meridian_media::{
+    decode::DecodeBuffers,
+    gpu::{ColorEncoding, YuvMatrix},
+};
 use meridian_protocols::stream_workspace::client as protocol;
 
+use self::buffers::{BufferFingerprint, needs_buffer_reset};
 use protocol::{
     meridian_stream_workspace_v1::{self, MeridianStreamWorkspaceV1},
     meridian_stream_workspaces_v1::MeridianStreamWorkspacesV1,
@@ -144,6 +150,7 @@ pub struct Window {
     _xdg_surface: XdgSurface,
     _seat: Option<WlSeat>,
     buffers: Vec<WlBuffer>,
+    buffer_fingerprints: Vec<BufferFingerprint>,
 }
 
 #[derive(Default)]
@@ -166,6 +173,7 @@ struct State {
 }
 
 const NV12: u32 = u32::from_le_bytes(*b"NV12");
+const P010: u32 = u32::from_le_bytes(*b"P010");
 /// A format and a modifier, with padding between.
 const TABLE_ENTRY: usize = 16;
 
@@ -277,6 +285,7 @@ impl Window {
             _xdg_surface: xdg_surface,
             _seat: seat,
             buffers: Vec::new(),
+            buffer_fingerprints: Vec::new(),
         })
     }
 
@@ -302,63 +311,152 @@ impl Window {
         self.state.formats.contains(&(fourcc, modifier))
     }
 
-    /// Takes the decoder's buffers in, to show by their index.
-    pub fn take_buffers(&mut self, buffers: DecodeBuffers<'_>) {
-        let handle = self.queue.handle();
-        let generation = self.state.buffer_generation;
+    /// Whether the compositor takes buffers of `fourcc` with any modifier.
+    pub fn takes_format(&self, fourcc: u32) -> bool {
+        self.state.formats.iter().any(|&(fmt, _)| fmt == fourcc)
+    }
+
+    /// Synchronizes the decoder's buffer pool with the window, registering any
+    /// newly exported slots (for decoders that export dmabuf slots lazily per
+    /// hardware surface). Returns `false` if a dmabuf format/modifier is not
+    /// advertised by the compositor.
+    #[must_use]
+    pub fn sync_buffers(&mut self, buffers: DecodeBuffers<'_>) -> bool {
+        let incoming = BufferFingerprint::list(buffers);
+        if incoming.is_empty() {
+            return true;
+        }
+        if needs_buffer_reset(&self.buffer_fingerprints, &incoming) {
+            self.forget_buffers();
+        }
+        if self.buffers.len() == incoming.len() {
+            return true;
+        }
+        let start = self.buffers.len();
+        let Some(new_fps) = incoming[start..]
+            .iter()
+            .cloned()
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        if !self.register_buffers_from(buffers, start) {
+            return false;
+        }
+        self.buffer_fingerprints.extend(new_fps);
+        true
+    }
+
+    fn register_buffers_from(&mut self, buffers: DecodeBuffers<'_>, start: usize) -> bool {
         match buffers {
-            DecodeBuffers::Dmabuf(buffers) => {
-                let Some(dmabuf) = &self.dmabuf else {
-                    return;
-                };
-                if buffers.iter().any(|planes| planes.fourcc == NV12)
-                    && let Some(representation) = &self.representation
-                {
-                    // Every stream is coded so; see `crate::encode`.
-                    representation.set_coefficients_and_range(Coefficients::Bt601, Range::Limited);
-                }
-                for (index, planes) in buffers.iter().enumerate() {
-                    let params = dmabuf.create_params(&handle, ());
-                    let modifier = planes.modifier;
-                    for (plane, (fd, offset, stride)) in (0..).zip(&planes.planes) {
-                        params.add(
-                            fd.as_fd(),
-                            plane,
-                            *offset,
-                            *stride,
-                            (modifier >> 32) as u32,
-                            modifier as u32,
-                        );
-                    }
-                    self.buffers.push(params.create_immed(
-                        planes.width.cast_signed(),
-                        planes.height.cast_signed(),
-                        planes.fourcc,
-                        Flags::empty(),
-                        &handle,
-                        (generation, index),
-                    ));
-                    params.destroy();
-                }
-            }
-            DecodeBuffers::Shm(buffers) => {
-                for (index, buf) in buffers.iter().enumerate() {
-                    let size = buf.stride.saturating_mul(buf.height).cast_signed();
-                    let pool = self.shm.create_pool(buf.fd.as_fd(), size, &handle, ());
-                    let buffer = pool.create_buffer(
-                        0,
-                        buf.width.cast_signed(),
-                        buf.height.cast_signed(),
-                        buf.stride.cast_signed(),
-                        ShmFormat::Xrgb8888,
-                        &handle,
-                        (generation, index),
-                    );
-                    pool.destroy();
-                    self.buffers.push(buffer);
-                }
+            DecodeBuffers::Dmabuf(list) => self.register_dmabuf_buffers(list, start),
+            DecodeBuffers::Shm(list) => {
+                self.register_shm_buffers(list, start);
+                true
             }
         }
+    }
+
+    fn register_dmabuf_buffers(
+        &mut self,
+        buffers: &[meridian_media::gpu::Planes],
+        start: usize,
+    ) -> bool {
+        let Some(dmabuf) = &self.dmabuf else {
+            return false;
+        };
+        if buffers[start..]
+            .iter()
+            .any(|planes| !self.takes(planes.fourcc, planes.modifier))
+        {
+            return false;
+        }
+        if start == 0 {
+            self.apply_color_representation(buffers);
+        }
+        let handle = self.queue.handle();
+        let generation = self.state.buffer_generation;
+        for (offset_idx, planes) in buffers[start..].iter().enumerate() {
+            let index = start + offset_idx;
+            let params = dmabuf.create_params(&handle, ());
+            let modifier = planes.modifier;
+            for (plane, (fd, offset, stride)) in (0..).zip(&planes.planes) {
+                params.add(
+                    fd.as_fd(),
+                    plane,
+                    *offset,
+                    *stride,
+                    (modifier >> 32) as u32,
+                    modifier as u32,
+                );
+            }
+            self.buffers.push(params.create_immed(
+                planes.width.cast_signed(),
+                planes.height.cast_signed(),
+                planes.fourcc,
+                Flags::empty(),
+                &handle,
+                (generation, index),
+            ));
+            params.destroy();
+        }
+        true
+    }
+
+    fn register_shm_buffers(
+        &mut self,
+        buffers: &[meridian_media::decode::ShmBuffer],
+        start: usize,
+    ) {
+        let handle = self.queue.handle();
+        let generation = self.state.buffer_generation;
+        for (offset_idx, buf) in buffers[start..].iter().enumerate() {
+            let index = start + offset_idx;
+            let size = buf.stride.saturating_mul(buf.height).cast_signed();
+            let pool = self.shm.create_pool(buf.fd.as_fd(), size, &handle, ());
+            let buffer = pool.create_buffer(
+                0,
+                buf.width.cast_signed(),
+                buf.height.cast_signed(),
+                buf.stride.cast_signed(),
+                ShmFormat::Xrgb8888,
+                &handle,
+                (generation, index),
+            );
+            pool.destroy();
+            self.buffers.push(buffer);
+        }
+    }
+
+    fn apply_color_representation(&self, buffers: &[meridian_media::gpu::Planes]) {
+        let Some(representation) = &self.representation else {
+            return;
+        };
+        let Some(yuv) = buffers
+            .iter()
+            .find(|planes| planes.fourcc == NV12 || planes.fourcc == P010)
+        else {
+            return;
+        };
+        // Live streams from `crate::encode` are coded as limited BT.601;
+        // honor non-default decoder encoding (BT.2020/full-range) or P010.
+        let (coefficients, range) =
+            if yuv.fourcc == P010 || yuv.encoding != ColorEncoding::default() {
+                let coefficients = match yuv.encoding.matrix {
+                    YuvMatrix::Bt601 => Coefficients::Bt601,
+                    YuvMatrix::Bt2020 => Coefficients::Bt2020,
+                    _ => Coefficients::Bt709,
+                };
+                let range = if yuv.encoding.full_range {
+                    Range::Full
+                } else {
+                    Range::Limited
+                };
+                (coefficients, range)
+            } else {
+                (Coefficients::Bt601, Range::Limited)
+            };
+        representation.set_coefficients_and_range(coefficients, range);
     }
 
     pub fn has_buffers(&self) -> bool {
@@ -371,6 +469,7 @@ impl Window {
         for buffer in self.buffers.drain(..) {
             buffer.destroy();
         }
+        self.buffer_fingerprints.clear();
         self.state.released.clear();
         let _ = self.connection.flush();
     }
@@ -835,4 +934,7 @@ delegate_noop!(State: ignore WlShmPool);
 delegate_noop!(State: ignore WpViewporter);
 delegate_noop!(State: ignore WpViewport);
 delegate_noop!(State: ignore WpPresentation);
+
+#[cfg(test)]
+mod tests;
 delegate_noop!(State: ignore WpColorRepresentationSurfaceV1);

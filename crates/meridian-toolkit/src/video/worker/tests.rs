@@ -780,6 +780,7 @@ fn make_dmabuf_plane(
         width,
         height,
         planes: vec![(std::os::fd::OwnedFd::from(writer), 0, width)],
+        encoding: meridian_media::gpu::ColorEncoding::default(),
     };
     (reader, planes)
 }

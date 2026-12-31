@@ -6,7 +6,12 @@ use std::{collections::VecDeque, time::Duration};
 use crate::{
     container::VideoCodec,
     cpu::{self, CpuError, Openh264},
-    decode::{DecodeBuffers, DecodeError, Decoder, Fed, cpu::CpuDecoder, v4l2::V4l2},
+    decode::{
+        DecodeBuffers, DecodeError, Decoder, Fed, cpu::CpuDecoder, open_vulkan, v4l2::V4l2,
+        vaapi::VaapiDecoder,
+    },
+    nal::annex_b_is_8bit_420,
+    video_decode::Output,
     vpx::{self, VpxCodec, VpxEncoder, VpxError},
 };
 
@@ -362,8 +367,10 @@ impl LiveVideoDecoder {
         })
     }
 
-    /// Opens a hardware-first [`Decoder`] (V4L2 M2M for H.264/H.265 when present,
-    /// falling back to [`CpuDecoder`]) for zero-copy DMABUF call pipelines.
+    /// Opens a hardware-first [`Decoder`] (V4L2 M2M -> VA-API -> [`CpuDecoder`])
+    /// for zero-copy DMABUF call pipelines when no initial packet is available yet.
+    /// When an initial keyframe is available, prefer [`Self::open_hardware_first_for_packet`]
+    /// so Vulkan Video is also tried between V4L2 and VA-API.
     ///
     /// # Errors
     /// When no decoder backend is available.
@@ -372,13 +379,49 @@ impl LiveVideoDecoder {
         width: u32,
         height: u32,
     ) -> Result<Box<dyn Decoder>, LiveCodecError> {
+        Self::open_hardware_first_inner(codec, width, height, None)
+    }
+
+    /// Opens a hardware-first [`Decoder`] in `V4L2 -> Vulkan Video -> VA-API -> CPU`
+    /// order using `first_packet` to initialize Vulkan Video when available.
+    ///
+    /// # Errors
+    /// When dimensions are invalid or no decoder backend is available.
+    pub fn open_hardware_first_for_packet(
+        codec: VideoCodec,
+        width: u32,
+        height: u32,
+        first_packet: &[u8],
+    ) -> Result<Box<dyn Decoder>, LiveCodecError> {
+        Self::open_hardware_first_inner(codec, width, height, Some(first_packet))
+    }
+
+    fn open_hardware_first_inner(
+        codec: VideoCodec,
+        width: u32,
+        height: u32,
+        first_packet: Option<&[u8]>,
+    ) -> Result<Box<dyn Decoder>, LiveCodecError> {
         if width < 2 || height < 2 || width > MAX_LIVE_DIMENSION || height > MAX_LIVE_DIMENSION {
             return Err(LiveCodecError::InvalidDimensions(width, height));
         }
-        if let Some(nal_codec) = codec.as_nal_codec()
-            && let Ok(v4l2) = V4l2::open(nal_codec, (width, height), LIVE_V4L2_PACKET_BYTES)
-        {
-            return Ok(Box::new(v4l2));
+        if let Some(nal_codec) = codec.as_nal_codec() {
+            let v4l2_ok =
+                first_packet.is_none_or(|pkt| annex_b_is_8bit_420(nal_codec, pkt) != Some(false));
+            if v4l2_ok
+                && let Ok(v4l2) = V4l2::open(nal_codec, (width, height), LIVE_V4L2_PACKET_BYTES)
+            {
+                return Ok(Box::new(v4l2));
+            }
+            if let Some(first) = first_packet
+                && let Ok(vulkan) =
+                    open_vulkan(nal_codec, first, LIVE_V4L2_PACKET_BYTES, Output::Yuv, None)
+            {
+                return Ok(Box::new(vulkan));
+            }
+        }
+        if let Ok(vaapi) = VaapiDecoder::open(codec) {
+            return Ok(Box::new(vaapi));
         }
         Ok(Box::new(CpuDecoder::open(codec, (width, height))?))
     }

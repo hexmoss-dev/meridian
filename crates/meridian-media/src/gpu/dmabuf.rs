@@ -21,6 +21,81 @@ const PLANE_ASPECTS: [vk::ImageAspectFlags; MAX_DMABUF_PLANES] = [
     vk::ImageAspectFlags::MEMORY_PLANE_3_EXT,
 ];
 
+/// YUV-to-RGB color matrix used when sampling multi-plane YUV dmabufs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum YuvMatrix {
+    #[default]
+    Bt709,
+    Bt601,
+    Bt2020,
+}
+
+/// Color matrix and range for sampling YUV dmabufs (ignored for RGB formats).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ColorEncoding {
+    pub matrix: YuvMatrix,
+    pub full_range: bool,
+}
+
+impl ColorEncoding {
+    /// Creates a YUV color encoding with `matrix` and `full_range`.
+    #[must_use]
+    pub const fn new(matrix: YuvMatrix, full_range: bool) -> Self {
+        Self { matrix, full_range }
+    }
+
+    /// Limited-range BT.709 (standard HD video).
+    pub const LIMITED_BT709: Self = Self {
+        matrix: YuvMatrix::Bt709,
+        full_range: false,
+    };
+    /// Limited-range BT.601 (standard SD video).
+    pub const LIMITED_BT601: Self = Self {
+        matrix: YuvMatrix::Bt601,
+        full_range: false,
+    };
+    /// Full-range BT.601 (JPEG / camera sensor YUV output).
+    pub const FULL_BT601: Self = Self {
+        matrix: YuvMatrix::Bt601,
+        full_range: true,
+    };
+    /// Full-range BT.709.
+    pub const FULL_BT709: Self = Self {
+        matrix: YuvMatrix::Bt709,
+        full_range: true,
+    };
+    /// Limited-range BT.2020 (HDR / 10-bit video).
+    pub const LIMITED_BT2020: Self = Self {
+        matrix: YuvMatrix::Bt2020,
+        full_range: false,
+    };
+    /// Full-range BT.2020.
+    pub const FULL_BT2020: Self = Self {
+        matrix: YuvMatrix::Bt2020,
+        full_range: true,
+    };
+
+    /// Resolves color encoding from `libavutil` `AVColorSpace` and `AVColorRange`
+    /// enum values, falling back to BT.709 for HD (`height >= 720` or `0`) and
+    /// BT.601 for SD (`height < 720`) when colorspace is unspecified.
+    #[must_use]
+    pub const fn from_av_color(colorspace: i32, color_range: i32, height: u32) -> Self {
+        // AVColorSpace values from libavutil/pixfmt.h (ISO/IEC 23091-2 / H.273).
+        let matrix = match colorspace {
+            1 => YuvMatrix::Bt709,
+            4..=6 => YuvMatrix::Bt601,
+            9 | 10 => YuvMatrix::Bt2020,
+            _ if height > 0 && height < 720 => YuvMatrix::Bt601,
+            _ => YuvMatrix::Bt709,
+        };
+        // AVColorRange: 0 = unspecified, 1 = MPEG (limited), 2 = JPEG (full).
+        let full_range = color_range == 2;
+        Self { matrix, full_range }
+    }
+}
+
 /// A buffer on the GPU, as the compositor takes it.
 pub struct Planes {
     pub fourcc: u32,
@@ -29,6 +104,8 @@ pub struct Planes {
     pub height: u32,
     /// Each plane's memory, with its offset and stride.
     pub planes: Vec<(OwnedFd, u32, u32)>,
+    /// YUV color matrix and range when sampling multi-plane YUV buffers.
+    pub encoding: ColorEncoding,
 }
 
 /// A dmabuf the compositor copies frames into, as an image to sample.
