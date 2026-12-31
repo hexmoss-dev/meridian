@@ -60,7 +60,7 @@ impl State {
                     });
                 let texture = match read {
                     Some(read) => copy_read(renderer, read, reused)?,
-                    None => copy_memory(renderer, &attached.buffer, reused, changed)?,
+                    None => copy_memory(renderer, &attached.buffer, reused, changed.as_deref())?,
                 };
                 // Copied: the client may draw into it again.
                 drop(attached);
@@ -105,34 +105,60 @@ impl State {
     }
 }
 
-fn copy_memory(
+struct ValidatedShm<'a> {
+    shm: &'a shm::ShmBuffer,
+    size: Size<i32, Buffer>,
+    fits: Option<Texture>,
+}
+
+fn validate_shm<'a>(
+    renderer: &Renderer,
+    buffer: &'a WlBuffer,
+    reused: Option<Texture>,
+) -> Option<ValidatedShm<'a>> {
+    let shm = shm::buffer_of(buffer)?;
+    let size = shm.size();
+    if size.w <= 0 || size.h <= 0 {
+        return None;
+    }
+    let (width, height) = (size.w.cast_unsigned(), size.h.cast_unsigned());
+    let fits = reused.filter(|texture| {
+        !texture.is_shared()
+            && texture.on(renderer.device())
+            && texture.size() == (width, height)
+            && texture.format().fourcc == shm.fourcc()
+    });
+    Some(ValidatedShm { shm, size, fits })
+}
+
+fn copy_validated_shm(
     renderer: &mut Renderer,
     buffer: &WlBuffer,
-    reused: Option<Texture>,
-    changed: Option<Vec<Rectangle<i32, Buffer>>>,
+    validated: ValidatedShm<'_>,
+    changed: Option<&[Rectangle<i32, Buffer>]>,
 ) -> Result<Option<Texture>, VulkanError> {
-    let Some(shm) = shm::buffer_of(buffer) else {
-        return Ok(None);
-    };
-    let size = shm.size();
-    let (width, height) = (size.w.unsigned_abs(), size.h.unsigned_abs());
-    let fits = reused.filter(|texture| {
-        texture.size() == (width, height) && texture.format().fourcc == shm.fourcc()
-    });
+    let ValidatedShm { shm, size, fits } = validated;
+    let (width, height) = (size.w.cast_unsigned(), size.h.cast_unsigned());
     let copied = match (fits, changed) {
         (Some(texture), Some(changed)) => {
+            let whole = Rectangle::from_size(size);
             let regions: Vec<Region> = changed
                 .iter()
+                .filter_map(|rect| rect.intersection(whole))
                 .map(|rect| Region {
-                    x: rect.loc.x.max(0) as u32,
-                    y: rect.loc.y.max(0) as u32,
-                    width: rect.size.w.max(0) as u32,
-                    height: rect.size.h.max(0) as u32,
+                    x: rect.loc.x.cast_unsigned(),
+                    y: rect.loc.y.cast_unsigned(),
+                    width: rect.size.w.cast_unsigned(),
+                    height: rect.size.h.cast_unsigned(),
                 })
                 .collect();
-            renderer
-                .upload_pixels(&texture, &mut shm.pixels(), shm.stride(), &regions)
-                .map(|()| texture)
+            if regions.is_empty() {
+                Ok(texture)
+            } else {
+                renderer
+                    .upload_pixels(&texture, &mut shm.pixels(), shm.stride(), &regions)
+                    .map(|()| texture)
+            }
         }
         _ => renderer.import_pixels(
             &mut shm.pixels(),
@@ -150,6 +176,56 @@ fn copy_memory(
         }
         Err(error) => Err(error),
     }
+}
+
+fn copy_memory(
+    renderer: &mut Renderer,
+    buffer: &WlBuffer,
+    reused: Option<Texture>,
+    changed: Option<&[Rectangle<i32, Buffer>]>,
+) -> Result<Option<Texture>, VulkanError> {
+    let Some(validated) = validate_shm(renderer, buffer, reused) else {
+        return Ok(None);
+    };
+    copy_validated_shm(renderer, buffer, validated, changed)
+}
+
+pub type UploadedSlot = (Texture, Vec<Rectangle<i32, Buffer>>);
+
+/// Copies a shared-memory `buffer` into `reused` in place when its size,
+/// format, device, and compositor-owned storage match, falling back to
+/// allocating a fresh texture otherwise. Returns the resulting texture and the
+/// damage rectangles applied in buffer coordinates (empty when `damage` fell
+/// completely outside the texture while reusing `reused`).
+///
+/// # Errors
+/// When the GPU refuses the texture or staging upload.
+pub fn upload_into(
+    renderer: &mut Renderer,
+    buffer: &WlBuffer,
+    reused: Option<Texture>,
+    damage: Vec<Rectangle<i32, Buffer>>,
+) -> Result<Option<UploadedSlot>, VulkanError> {
+    let Some(validated) = validate_shm(renderer, buffer, reused) else {
+        return Ok(None);
+    };
+    let whole = Rectangle::from_size(validated.size);
+    let applied = if validated.fits.is_some() {
+        if damage.is_empty() {
+            vec![whole]
+        } else {
+            damage
+                .into_iter()
+                .filter_map(|rect| rect.intersection(whole))
+                .collect()
+        }
+    } else {
+        vec![whole]
+    };
+    let Some(texture) = copy_validated_shm(renderer, buffer, validated, Some(&applied))? else {
+        return Ok(None);
+    };
+    Ok(Some((texture, applied)))
 }
 
 fn copy_read(

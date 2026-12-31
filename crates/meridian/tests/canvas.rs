@@ -2671,3 +2671,68 @@ fn fullscreen_opaque_canvas_window_covers_background_window_and_skips_wallpaper(
         "fullscreen opaque canvas window must mark the covered window below it as suspended"
     );
 }
+
+#[test]
+fn upload_image_slot_updates_in_place_with_partial_damage_and_releases_buffer() {
+    use wayland_client::protocol::wl_shm::Format;
+
+    let session = Session::start();
+    let mut painted = Painted::at_top_left(session.connect(), (64, 64));
+    let _slot = painted.create_image_slot(10);
+    painted.edit(&[
+        Edit::Size {
+            width: 64,
+            height: 64,
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Image(Image {
+                rect: rect(0.0, 0.0, 64.0, 64.0),
+                image: ImageId(10),
+                source: None,
+                radii: [0.0; 4],
+                blocks: 0,
+                transform: meridian_canvas::Transform::Normal,
+                tint: None,
+            }),
+        },
+        Edit::Root(Some(id(1))),
+    ]);
+
+    let red = [0xFF_FF_00_00_u32; 64 * 64];
+    let _buf1 = painted.upload_image_slot(10, &red, 64, Format::Xrgb8888, None);
+    assert_eq!(painted.buffer_releases(), 1);
+    session.settle();
+    let shot = session.screenshot();
+    assert_eq!(shot.pixel(16, 32), [0xFF, 0, 0]);
+    assert_eq!(shot.pixel(48, 32), [0xFF, 0, 0]);
+
+    let blue = [0xFF_00_00_FF_u32; 64 * 64];
+    let _buf2 = painted.upload_image_slot(10, &blue, 64, Format::Xrgb8888, Some((0, 0, 32, 64)));
+    assert_eq!(painted.buffer_releases(), 2);
+    session.settle();
+    let shot = session.screenshot();
+    assert_eq!(shot.pixel(16, 32), [0, 0, 0xFF]);
+    assert_eq!(shot.pixel(48, 32), [0xFF, 0, 0]);
+
+    let green = [0xFF_00_FF_00_u32; 32 * 32];
+    let _buf3 = painted.upload_image_slot(10, &green, 32, Format::Xrgb8888, Some((0, 0, 8, 8)));
+    assert_eq!(painted.buffer_releases(), 3);
+    session.settle();
+    let shot = session.screenshot();
+    assert_eq!(shot.pixel(16, 32), [0, 0xFF, 0]);
+    assert_eq!(shot.pixel(48, 32), [0, 0xFF, 0]);
+}
+
+#[test]
+fn upload_image_slot_rejects_non_shm_buffer() {
+    let session = Session::start();
+    let mut painted = Painted::at_top_left(session.connect(), (64, 64));
+    let _slot = painted.create_image_slot(10);
+    painted.roundtrip();
+    painted.try_upload_non_shm_slot(10);
+    let error = painted
+        .error()
+        .expect("non-SHM upload_image_slot must end client with protocol error");
+    assert!(error.contains("shared-memory"), "{error}");
+}

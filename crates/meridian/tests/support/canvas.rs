@@ -69,6 +69,8 @@ pub struct Told {
     pub tinted: Vec<Option<[u32; 3]>>,
     /// Whether the last `xdg_toplevel.configure` marked the window `Suspended`.
     pub suspended: bool,
+    /// Number of `wl_buffer.release` events received.
+    pub buffer_releases: u32,
 }
 
 pub struct Painted {
@@ -197,7 +199,7 @@ impl Painted {
         let handle = queue.handle();
         let compositor: WlCompositor = globals.bind(&handle, 4..=6, ()).expect("wl_compositor");
         let manager: MeridianCanvasManagerV1 = globals
-            .bind(&handle, 1..=18, ())
+            .bind(&handle, 1..=20, ())
             .expect("meridian_canvas_manager_v1");
         let shm: WlShm = globals.bind(&handle, 1..=1, ()).expect("wl_shm");
         let output: WlOutput = globals.bind(&handle, 1..=4, ()).expect("an output");
@@ -242,6 +244,57 @@ impl Painted {
             .present_image(slot, source, None, 0, 0, None, 0, 0);
         self.surface.commit();
         self.roundtrip();
+    }
+
+    /// Uploads `pixels` (rows `width` wide, `format`) directly into live image
+    /// `slot` via v20 `upload_image_slot` with optional `damage`, committing
+    /// and returning the `WlBuffer` so the caller can inspect `buffer_releases`.
+    pub fn upload_image_slot(
+        &mut self,
+        slot: u32,
+        pixels: &[u32],
+        width: u32,
+        format: wl_shm::Format,
+        damage: Option<(i32, i32, i32, i32)>,
+    ) -> WlBuffer {
+        let height = u32::try_from(pixels.len()).expect("few pixels") / width;
+        let mut file = tempfile::tempfile().expect("a file for the pixels");
+        for pixel in pixels {
+            file.write_all(&pixel.to_le_bytes())
+                .expect("pixels written");
+        }
+        let size = i32::try_from(pixels.len() * 4).expect("a small image");
+        let handle_q = self.queue.handle();
+        let pool: WlShmPool = self.shm.create_pool(file.as_fd(), size, &handle_q, ());
+        let (w, h) = (width.cast_signed(), height.cast_signed());
+        let buffer: WlBuffer = pool.create_buffer(0, w, h, w * 4, format, &handle_q, ());
+        pool.destroy();
+        if let Some((x, y, width, height)) = damage {
+            self.canvas.damage_image(slot, x, y, width, height);
+        }
+        self.canvas.upload_image_slot(slot, &buffer);
+        self.surface.commit();
+        self.roundtrip();
+        buffer
+    }
+
+    /// Sends `upload_image_slot` with a non-SHM single-pixel buffer and
+    /// attempts a roundtrip without asserting the client stayed connected.
+    pub fn try_upload_non_shm_slot(&mut self, slot: u32) {
+        use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+
+        let handle_q = self.queue.handle();
+        let spb: WpSinglePixelBufferManagerV1 = self
+            .globals
+            .bind(&handle_q, 1..=1, ())
+            .expect("wp_single_pixel_buffer_manager_v1");
+        let buffer = spb.create_u32_rgba_buffer(0, 0, 0, u32::MAX, &handle_q, ());
+        self.canvas.upload_image_slot(slot, &buffer);
+        let _ = self.queue.roundtrip(&mut self.told);
+    }
+
+    pub fn buffer_releases(&self) -> u32 {
+        self.told.buffer_releases
     }
 
     /// Sends `edits` and commits them.
@@ -673,6 +726,21 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Told {
     }
 }
 
+impl Dispatch<WlBuffer, ()> for Told {
+    fn event(
+        told: &mut Self,
+        _: &WlBuffer,
+        event: wayland_client::protocol::wl_buffer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, wayland_client::protocol::wl_buffer::Event::Release) {
+            told.buffer_releases += 1;
+        }
+    }
+}
+
 macro_rules! quiet {
     ($($interface:ty),*) => {$(
         impl Dispatch<$interface, ()> for Told {
@@ -694,11 +762,11 @@ quiet!(
     WlSurface,
     WlShm,
     WlShmPool,
-    WlBuffer,
     WlOutput,
     WlSeat,
     ZwlrLayerShellV1,
     MeridianCanvasManagerV1,
     WpAlphaModifierV1,
-    WpAlphaModifierSurfaceV1
+    WpAlphaModifierSurfaceV1,
+    wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1
 );

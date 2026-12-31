@@ -25,7 +25,7 @@ use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
 
 #[cfg(test)]
 use self::draw::snap_output_overshoot;
-pub use self::draw::{ClientBuffer, client_buffer, elements, upload};
+pub use self::draw::{ClientBuffer, client_buffer, elements, upload, upload_into};
 use super::{History, Id};
 use crate::{
     color::representation::{self, encoding_of},
@@ -309,7 +309,12 @@ fn state_of(states: &SurfaceData) -> &RefCell<State> {
 /// Takes in a surface's commit and those of the synced subsurfaces under
 /// it, which apply with it; `client_scale` is its client's, as Xwayland
 /// scales X11 clients. Canvas animations move as `animations` say.
-pub fn committed(surface: &WlSurface, client_scale: f64, animations: crate::settings::Animations) {
+pub fn committed(
+    surface: &WlSurface,
+    client_scale: f64,
+    animations: crate::settings::Animations,
+    renderer: &mut vulkan::Renderer,
+) {
     if is_sync_subsurface(surface) {
         return;
     }
@@ -319,7 +324,7 @@ pub fn committed(surface: &WlSurface, client_scale: f64, animations: crate::sett
         &(),
         |_, _, ()| TraversalAction::DoChildren(()),
         |_, states, ()| {
-            let content = crate::canvas::committed(states, now, animations);
+            let content = crate::canvas::committed(states, now, animations, renderer);
             let mut state = state_of(states).borrow_mut();
             match content {
                 crate::canvas::Content::None => {

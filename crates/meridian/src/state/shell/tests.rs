@@ -97,7 +97,12 @@ fn attach_canvas(
     crate::compositor::with_states(surface, |states| {
         crate::canvas::queue_attach_for_test(states, harness.canvas(), resources, bytes);
     });
-    crate::scene::committed(surface, 1.0, animations);
+    crate::scene::committed(
+        surface,
+        1.0,
+        animations,
+        &mut state.backend.gpu_mut().renderer,
+    );
     if !state.shell.canvases.contains(surface) {
         state.shell.canvases.push(surface.clone());
     }
@@ -113,7 +118,12 @@ fn apply_canvas(
     crate::compositor::with_states(surface, |states| {
         crate::canvas::queue_edits_for_test(states, bytes);
     });
-    crate::scene::committed(surface, 1.0, animations);
+    crate::scene::committed(
+        surface,
+        1.0,
+        animations,
+        &mut state.backend.gpu_mut().renderer,
+    );
 }
 
 fn test_node_id(n: u32) -> meridian_canvas::NodeId {

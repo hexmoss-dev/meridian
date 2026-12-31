@@ -16,7 +16,7 @@ use wayland_server::{
     protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_surface::WlSurface},
 };
 
-use super::{Edits, Shared, Step, icons, let_go_of_canvas, with_canvas};
+use super::{Edits, PendingUploadBuffer, Shared, Step, icons, let_go_of_canvas, with_canvas};
 use crate::{
     backend::{Capture, CaptureInto, Seen},
     buffers::DrawnAfter,
@@ -46,7 +46,7 @@ use crate::{
     },
 };
 
-const VERSION: u32 = 19;
+const VERSION: u32 = 20;
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, MeridianCanvasManagerV1, _>(VERSION, ManagerGlobal);
@@ -524,22 +524,7 @@ impl Requests<MeridianCanvasV1> for Object {
                 );
             }
             meridian_canvas_v1::Request::Edit { edits } => {
-                let mut too_large = false;
-                pending(&surface, |pending| {
-                    too_large = pending.bytes().saturating_add(edits.len()) > limits::EDIT_BYTES;
-                    if !too_large {
-                        pending.push(edits);
-                    }
-                });
-                if too_large {
-                    resource.post_error(
-                        meridian_canvas_v1::Error::TooLarge,
-                        format!(
-                            "a commit's edits are longer than {} bytes",
-                            limits::EDIT_BYTES
-                        ),
-                    );
-                }
+                queue_edit_bytes(resource, &surface, edits);
             }
             meridian_canvas_v1::Request::Round { radius } => {
                 pending(&surface, |pending| pending.0.push(Step::Round(radius)));
@@ -596,6 +581,9 @@ impl Requests<MeridianCanvasV1> for Object {
             meridian_canvas_v1::Request::AckOcclusion { handled } => {
                 state.keyboard_occlusion_acked(&surface, handled != 0);
             }
+            meridian_canvas_v1::Request::UploadImageSlot { slot, buffer } => {
+                queue_upload_image_slot(resource, &surface, slot, buffer);
+            }
             _ => {}
         }
     }
@@ -606,6 +594,46 @@ impl Requests<MeridianCanvasV1> for Object {
             pending(&surface, |pending| pending.0.push(Step::End));
         }
     }
+}
+
+fn queue_edit_bytes(resource: &MeridianCanvasV1, surface: &WlSurface, edits: Vec<u8>) {
+    let mut too_large = false;
+    pending(surface, |pending| {
+        too_large = pending.bytes().saturating_add(edits.len()) > limits::EDIT_BYTES;
+        if !too_large {
+            pending.push(edits);
+        }
+    });
+    if too_large {
+        resource.post_error(
+            meridian_canvas_v1::Error::TooLarge,
+            format!(
+                "a commit's edits are longer than {} bytes",
+                limits::EDIT_BYTES
+            ),
+        );
+    }
+}
+
+fn queue_upload_image_slot(
+    resource: &MeridianCanvasV1,
+    surface: &WlSurface,
+    slot: u32,
+    buffer: WlBuffer,
+) {
+    if crate::shm::buffer_of(&buffer).is_none() {
+        resource.post_error(
+            meridian_canvas_v1::Error::InvalidBuffer,
+            "upload_image_slot requires a shared-memory buffer",
+        );
+        return;
+    }
+    pending(surface, |pending| {
+        pending.0.push(Step::UploadSlot {
+            slot,
+            buffer: PendingUploadBuffer::new(buffer),
+        });
+    });
 }
 
 fn positive_rect(x: f64, y: f64, width: f64, height: f64) -> Option<Rectangle<f64, Logical>> {
