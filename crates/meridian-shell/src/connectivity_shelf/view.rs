@@ -30,8 +30,11 @@ const SHELF_PADDING: Insets = Insets {
     bottom: 12.0,
     left: 12.0,
 };
+// Clears Tier::Card's top shadow, outer rim, and upward entrance/exit travel
+// across DepthPeel, MagneticFan, and StackLift while keeping bar_thickness +
+// SHELF_GAP_BELOW_BAR - top >= 0 at the 32 px minimum panel height.
 const SHADOW_ROOM: Insets = Insets {
-    top: 0.0,
+    top: 36.0,
     right: 20.0,
     bottom: 24.0,
     left: 20.0,
@@ -63,7 +66,7 @@ impl ShelfApp {
     }
 
     fn plate_surface(&self, motion_style: meridian_motion::MotionStyle) -> Surface<Message> {
-        let top_margin = crate::bar::thickness() + SHELF_GAP_BELOW_BAR;
+        let top_margin = plate_top_margin(crate::bar::thickness());
         let width = self.plate_width();
         let surface_width = (width + SHADOW_ROOM.left + SHADOW_ROOM.right).ceil() as u32;
         let mut options = LayerOptions::new()
@@ -87,7 +90,7 @@ impl ShelfApp {
             open_menu: self.open_menu.as_ref(),
         };
         let card = build_shelf_card(&state, width, motion_style);
-        let framed = overlay![card].margin(SHADOW_ROOM);
+        let framed = frame_shelf_card(card);
         layer("connectivity-shelf", options, framed).fading(Spring::SWIFT)
     }
 
@@ -103,6 +106,14 @@ impl ShelfApp {
             None => SHELF_WIDTH,
         }
     }
+}
+
+pub(super) fn plate_top_margin(bar_thickness: i32) -> i32 {
+    (bar_thickness + SHELF_GAP_BELOW_BAR - SHADOW_ROOM.top as i32).max(0)
+}
+
+pub(super) fn frame_shelf_card(card: View<Message>) -> View<Message> {
+    overlay![card].margin(SHADOW_ROOM).into()
 }
 
 pub(super) fn build_shelf_card(
