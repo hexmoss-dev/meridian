@@ -827,3 +827,99 @@ fn pipelines_get_populates_ycbcr_conversion_layout() {
     );
     assert_eq!(device.validation_errors(), 0);
 }
+
+#[test]
+fn disabling_gpu_timing_skips_query_pools_and_never_accumulates_finished() {
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    renderer.time_gpu(false);
+    let target = renderer
+        .create_texture(ABGR, (8, 8), "untimed-target")
+        .expect("a target");
+
+    for _ in 0..8 {
+        let mut frame = renderer.frame(&target, (8, 8)).expect("a frame");
+        frame.solid(
+            [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+            &[[0.0, 0.0, 8.0, 8.0]],
+            [0.25, 0.5, 0.75, 1.0],
+            false,
+        );
+        let ended = frame.finish().expect("finish");
+        renderer.flush().expect("flush");
+        ended.wait(None).expect("wait");
+    }
+
+    assert!(
+        renderer.runs.iter().all(|run| !run.commands.has_timer()),
+        "untimed runs must not allocate timestamp query pools"
+    );
+    assert!(renderer.finished.is_empty());
+    assert!(renderer.take_gpu_runs().is_none());
+    assert!(renderer.take_gpu_time().is_none());
+
+    // Re-enabling GPU timing lazily creates query pools and bounds `finished`.
+    renderer.time_gpu(true);
+    let cap = super::recording::MAX_FINISHED_RUNS;
+    for _ in 0..(cap + 12) {
+        let mut frame = renderer.frame(&target, (8, 8)).expect("a frame");
+        frame.solid(
+            [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+            &[[0.0, 0.0, 8.0, 8.0]],
+            [0.5; 4],
+            false,
+        );
+        let ended = frame.finish().expect("finish");
+        renderer.flush().expect("flush");
+        ended.wait(None).expect("wait");
+    }
+    assert!(renderer.finished.len() <= cap);
+    if device.timestamp_period.is_some() {
+        let drained = renderer.take_gpu_runs().expect("timed runs");
+        assert!(!drained.is_empty());
+        assert!(drained.len() <= cap);
+        assert!(renderer.finished.is_empty());
+    }
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn explicit_target_sync_skips_implicit_dmabuf_ioctls_and_exports_sync_file() {
+    let Some(device) = crate::commands::open_gpu_device() else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    assert!(renderer.implicit_sync);
+
+    // Replace the exported dmabuf fd with `/dev/null` (ENOTTY on implicit sync);
+    // explicit_target_sync must skip implicit ioctls on the target so implicit_sync
+    // remains enabled while still submitting immediately and returning a sync file.
+    let target = shared_texture_with_fd(
+        &mut renderer,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
+    );
+    let mut frame = renderer.frame(&target, (8, 8)).expect("a frame");
+    frame.explicit_target_sync();
+    frame.solid(
+        [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+        &[[0.0, 0.0, 8.0, 8.0]],
+        [0.0, 1.0, 0.0, 1.0],
+        false,
+    );
+    let ended = frame.finish().expect("explicitly synced frame submits");
+    assert!(
+        renderer.implicit_sync,
+        "explicit_target_sync must not issue implicit dmabuf sync ioctls on the target"
+    );
+    assert!(
+        ended.sync_file().is_some(),
+        "explicit_target_sync must still export a completion sync file"
+    );
+    ended.wait(None).expect("wait");
+    drop(target);
+    renderer.flush_idle();
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}

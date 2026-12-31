@@ -94,6 +94,7 @@ pub struct Frame<'r> {
     size: (u32, u32),
     area: Option<(Region, bool)>,
     scissor: Option<Region>,
+    explicit_target_sync: bool,
     scratch: FrameScratch,
 }
 
@@ -130,6 +131,7 @@ impl Renderer {
             size,
             area: None,
             scissor: None,
+            explicit_target_sync: false,
             scratch,
         })
     }
@@ -512,6 +514,13 @@ impl Frame<'_> {
         self.area = (area.width > 0 && area.height > 0).then_some((area, covered));
     }
 
+    /// Skips implicit dmabuf fence export/import on the target texture while
+    /// still submitting immediately and exporting the run's completion sync
+    /// file, for callers synchronizing the target via explicit DRM syncobjs.
+    pub fn explicit_target_sync(&mut self) {
+        self.explicit_target_sync = true;
+    }
+
     /// Waits for `sync_file` before drawing.
     pub fn wait(&mut self, sync_file: OwnedFd) {
         self.scratch.waits.push(sync_file);
@@ -555,6 +564,7 @@ impl Frame<'_> {
             size,
             area,
             scissor: _,
+            explicit_target_sync,
             scratch,
         } = &mut self;
         let pictured = std::mem::take(&mut scratch.pictured);
@@ -583,6 +593,7 @@ impl Frame<'_> {
             &scratch.sampled,
             target,
             target_use,
+            *explicit_target_sync,
         );
         let pass = pass_area(target.size(), *size, *area, target_undefined);
         record(
@@ -686,6 +697,7 @@ fn transition_frame_inputs(
     sampled: &[Texture],
     target: &Texture,
     target_use: Use,
+    explicit_target_sync: bool,
 ) -> bool {
     let mut barriers: Vec<_> = sampled
         .iter()
@@ -702,7 +714,11 @@ fn transition_frame_inputs(
     for texture in sampled {
         recording.touch(texture, Use::Sampled);
     }
-    recording.touch(target, target_use);
+    if explicit_target_sync && target.is_shared() {
+        recording.export_sync = true;
+    } else {
+        recording.touch(target, target_use);
+    }
     target_undefined
 }
 

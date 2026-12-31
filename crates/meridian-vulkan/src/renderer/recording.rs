@@ -21,6 +21,9 @@ use super::{
 };
 
 const MAX_RUNS: usize = 16;
+// Caps retained GPU timing entries so callers that never drain `take_gpu_runs`
+// cannot grow `finished` without bound.
+pub(super) const MAX_FINISHED_RUNS: usize = 256;
 
 /// What the copies of textures uploaded at the start of a run are marked
 /// as, while passes are timed.
@@ -76,6 +79,7 @@ pub(crate) struct Recording {
     pub buffer: vk::CommandBuffer,
     waits: Vec<Semaphore>,
     pub(super) shared: Vec<(Texture, Access)>,
+    pub(crate) export_sync: bool,
     textures: Vec<Texture>,
     kept: Vec<Box<dyn Any>>,
     fenced: Vec<Box<dyn Fenced>>,
@@ -241,21 +245,24 @@ pub(super) fn upload_batches<T>(
 
 impl Renderer {
     /// Each run that ended since this was last asked, in submission order,
-    /// with its timeline ticket and GPU time; none where the queue keeps no
-    /// time.
+    /// with its timeline ticket and GPU time; none where GPU timing is off or
+    /// the queue keeps no time.
     pub fn take_gpu_runs(&mut self) -> Option<Vec<(u64, crate::Took)>> {
+        if !self.timing_gpu {
+            return None;
+        }
         self.device.timestamp_period?;
         let _ = self.timeline.read();
         for at in 0..self.runs.len() {
             self.count_gpu_time(at);
         }
-        let mut runs = std::mem::take(&mut self.finished);
+        let mut runs: Vec<_> = self.finished.drain(..).collect();
         runs.sort_by_key(|(ticket, _)| *ticket);
         Some(runs)
     }
 
     /// How long the GPU took over the runs that ended since this was last
-    /// asked; none where the queue keeps no time.
+    /// asked; none where GPU timing is off or the queue keeps no time.
     pub fn take_gpu_time(&mut self) -> Option<Duration> {
         let runs = self.take_gpu_runs()?;
         let mut total = Duration::ZERO;
@@ -268,9 +275,27 @@ impl Renderer {
         Some(total)
     }
 
+    /// Enables or disables GPU timestamp query recording and per-run timing
+    /// collection. Disabling avoids creating query pools, recording timestamps,
+    /// and polling query results on callers that do not report GPU timings.
+    pub fn time_gpu(&mut self, on: bool) {
+        self.timing_gpu = on;
+        for run in &self.runs {
+            run.commands.set_timing(on);
+        }
+        if !on {
+            self.timing_passes = false;
+            self.finished.clear();
+            self.passes.clear();
+        }
+    }
+
     /// Has each frame's time told apart from the rest of its run's, at the
     /// cost of the GPU finishing each before the next starts.
     pub fn time_passes(&mut self, on: bool) {
+        if on && !self.timing_gpu {
+            self.time_gpu(true);
+        }
         self.timing_passes = on;
         self.passes.clear();
     }
@@ -282,16 +307,22 @@ impl Renderer {
     }
 
     pub(crate) fn mark_pass(&self, recording: &Recording, pass: Pass) {
-        if self.timing_passes {
+        if self.timing_gpu && self.timing_passes {
             self.runs[recording.run].commands.mark(pass);
         }
     }
 
     fn count_gpu_time(&mut self, at: usize) {
+        if !self.timing_gpu {
+            return;
+        }
         let Some((ticket, took)) = self.runs[at].commands.gpu_time() else {
             return;
         };
-        self.finished.push((ticket, took));
+        if self.finished.len() >= MAX_FINISHED_RUNS {
+            self.finished.pop_front();
+        }
+        self.finished.push_back((ticket, took));
     }
 
     pub(crate) fn import_waits(
@@ -353,7 +384,12 @@ impl Renderer {
             Some(free) => free,
             None if self.runs.len() < MAX_RUNS => {
                 self.runs.push(Run {
-                    commands: Commands::new(&self.device, self.device.graphics, &self.timeline)?,
+                    commands: Commands::new_timed(
+                        &self.device,
+                        self.device.graphics,
+                        &self.timeline,
+                        self.timing_gpu,
+                    )?,
                     done: Some(Semaphore::exportable(&self.device)?),
                     arena: None,
                 });
@@ -371,6 +407,7 @@ impl Renderer {
             buffer,
             waits,
             shared: Vec::new(),
+            export_sync: false,
             textures: Vec::new(),
             kept: Vec::new(),
             fenced: Vec::new(),
@@ -477,15 +514,16 @@ impl Renderer {
     }
 
     /// Ends a frame recorded into `recording`: submitted now when
-    /// `submit_shared` is set and it touches a dmabuf, kept open for the next
-    /// frames otherwise.
+    /// `submit_shared` is set and it touches a dmabuf or requests an explicit
+    /// completion sync file, kept open for the next frames otherwise.
     pub(crate) fn end_frame(
         &mut self,
         recording: Recording,
         submit_shared: bool,
     ) -> Result<Ended, VulkanError> {
-        if submit_shared && !recording.shared.is_empty() {
-            return self.submit(recording, false);
+        if submit_shared && (!recording.shared.is_empty() || recording.export_sync) {
+            let export = recording.export_sync;
+            return self.submit(recording, export);
         }
         self.open = Some(recording);
         Ok(Ended {
@@ -493,6 +531,19 @@ impl Renderer {
             value: self.timeline.upcoming(),
             sync_file: None,
         })
+    }
+
+    /// Attaches `sync_file` to `texture`'s dmabuf for write access when
+    /// falling back from explicit synchronization to implicit dmabuf fences.
+    pub fn import_dmabuf_sync_file(&self, texture: &Texture, sync_file: BorrowedFd<'_>) {
+        if !self.implicit_sync || !texture.is_shared() {
+            return;
+        }
+        for file in texture.files() {
+            if let Err(error) = import_sync_file(file.as_fd(), sync_file, Access::Write) {
+                tracing::warn!("a dmabuf was not handed the GPU's fence: {error}");
+            }
+        }
     }
 
     /// Hands the GPU a run with what is recorded and not yet submitted, if
@@ -593,7 +644,10 @@ impl Renderer {
             self.restore_open(recording);
             return Err(error);
         }
-        let export = export || !recording.shared.is_empty() || !recording.fenced.is_empty();
+        let export = export
+            || recording.export_sync
+            || !recording.shared.is_empty()
+            || !recording.fenced.is_empty();
         let signal = match self.prepare_signal(recording.run, export) {
             Ok(signal) => signal,
             Err(error) => {
