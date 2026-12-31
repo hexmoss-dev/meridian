@@ -576,3 +576,103 @@ fn run_loader_times_out_stalled_helper_and_releases_turn() {
         "expected TimedOut, got {result:?}"
     );
 }
+
+fn write_sleeping_loader(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let script = dir.join("sleep-loader.sh");
+    // Atomic rename prevents reading a partial PID, and exec avoids leaving an orphan sleep child.
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ntmp=\"$1.tmp\"\nprintf '%s\\n' \"$$\" > \"$tmp\"\nmv \"$tmp\" \"$1\"\nexec sleep 60\n",
+    )
+    .expect("write sleep script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod sleep script");
+    let input_path = dir.join("input.bin");
+    std::fs::write(&input_path, b"payload").expect("write input");
+    (script, input_path)
+}
+
+fn read_pid_file(path: &std::path::Path) -> u32 {
+    std::fs::read_to_string(path)
+        .expect("read pid file")
+        .trim()
+        .parse()
+        .expect("parse pid")
+}
+
+fn proc_state(pid: u32) -> Option<String> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    status
+        .lines()
+        .find(|line| line.starts_with("State:"))
+        .map(str::to_owned)
+        .or_else(|| Some("State:\tunknown".to_owned()))
+}
+
+#[test]
+fn run_loader_reaps_child_when_future_is_dropped() {
+    let root = TestDir::new("drop-reap");
+    let (script, input_path) = write_sleeping_loader(&root.0);
+    let pid_file = root.0.join("child.pid");
+    let pid_arg = pid_file.to_string_lossy().into_owned();
+
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let file = std::fs::File::open(&input_path).expect("open input");
+    let task = meridian_loop::Task::start(async move {
+        let _ = super::run_loader_program(script, file, &[pid_arg], Duration::from_secs(30)).await;
+    });
+    running.turn_until(|| pid_file.exists());
+    let pid = read_pid_file(&pid_file);
+    let proc_dir = std::path::PathBuf::from(format!("/proc/{pid}"));
+    assert!(
+        proc_dir.exists(),
+        "loader {pid} should be running before drop"
+    );
+
+    drop(task);
+    running.settle().expect("loop settle");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while proc_dir.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !proc_dir.exists(),
+        "dropped loader {pid} was not reaped (status: {:?})",
+        proc_state(pid)
+    );
+}
+
+#[test]
+fn run_loader_reaps_child_before_returning_timed_out() {
+    let root = TestDir::new("timeout-reap");
+    let (script, input_path) = write_sleeping_loader(&root.0);
+    let pid_file = root.0.join("child.pid");
+    let pid_arg = pid_file.to_string_lossy().into_owned();
+
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = std::rc::Rc::clone(&outcome);
+    let file = std::fs::File::open(&input_path).expect("open input");
+    meridian_loop::spawn(async move {
+        let result =
+            super::run_loader_program(script, file, &[pid_arg], Duration::from_millis(120)).await;
+        let pid = read_pid_file(&pid_file);
+        let still_present = std::path::Path::new(&format!("/proc/{pid}")).exists();
+        let state = still_present.then(|| proc_state(pid)).flatten();
+        let _turn = super::Turn::taken().await;
+        *slot.borrow_mut() = Some((result, pid, still_present, state));
+    });
+    running.turn_until(|| outcome.borrow().is_some());
+    let (result, pid, still_present, state) = outcome.borrow_mut().take().expect("result set");
+    assert!(
+        matches!(result, Err(LoadError::TimedOut)),
+        "expected TimedOut, got {result:?}"
+    );
+    assert!(
+        !still_present,
+        "timed-out loader {pid} must be reaped before returning TimedOut (status: {state:?})"
+    );
+}

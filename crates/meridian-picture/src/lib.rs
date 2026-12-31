@@ -344,6 +344,8 @@ async fn open_regular_file(path: &Path) -> Result<File, LoadError> {
 
 // 30 s covers software HEIF/JPEG XL decodes on low-power CPUs while preventing permanent Turn leaks.
 const LOADER_TIMEOUT: Duration = Duration::from_secs(30);
+// Bounds waiting for a killed loader to be reaped so an uninterruptible child cannot hold Turn forever.
+const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
 async fn with_timeout<T>(
     timeout: Duration,
@@ -409,10 +411,12 @@ async fn run_loader_program(
         let stderr = read_bounded(stderr_read, MAX_LOADER_STDERR_BYTES as u64).unwrap_or_default();
         let _ = stderr_tx.send_blocking(stderr);
     });
-    let status = with_timeout(timeout, child.status())
-        .await
-        .ok_or(LoadError::TimedOut)?
-        .map_err(|error| LoadError::Loader { program, error })?;
+    let Some(status) = with_timeout(timeout, child.status()).await else {
+        let _ = child.kill();
+        let _ = with_timeout(REAP_TIMEOUT, child.status()).await;
+        return Err(LoadError::TimedOut);
+    };
+    let status = status.map_err(|error| LoadError::Loader { program, error })?;
     let stderr = stderr_rx.recv().await.unwrap_or_default();
     if !status.success() {
         let told = String::from_utf8_lossy(&stderr);
