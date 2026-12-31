@@ -500,3 +500,68 @@ fn dual_texture_secondary_history_change_damages_only_affected_region() {
     let drawn = tracker.frame(vec![make()], output, 1, CLEAR);
     assert_eq!(drawn.damage, vec![rect(32, 26, 10, 8)]);
 }
+
+#[test]
+fn frame_damage_is_shaped_before_storing_so_scrolled_history_does_not_explode() {
+    let mut tracker = Tracker::default();
+    let output = Size::from((1000, 800));
+    let sidebar = Id::new();
+    let bg = Id::new();
+    let items: Vec<Id> = (0..180).map(|_| Id::new()).collect();
+    let scene_at = |offset: i32| {
+        let mut elements = Vec::with_capacity(items.len() + 2);
+        for (i, &id) in items.iter().enumerate() {
+            let y = 60 + i32::try_from(i).expect("small item index") * 4 + offset;
+            elements.push(solid(id, rect(300, y, 650, 12), 0.7));
+        }
+        elements.push(opaque(solid(sidebar, rect(0, 0, 260, 800), 0.2)));
+        elements.push(opaque(solid(bg, rect(0, 0, 1000, 800), 0.1)));
+        elements
+    };
+
+    let _ = tracker.slot_frame(scene_at(0), output, 0, true, CLEAR);
+    let _ = tracker.slot_frame(scene_at(0), output, 1, true, CLEAR);
+
+    let scroll1 = tracker
+        .changed_slot_frame(scene_at(8), output, 0, false, CLEAR)
+        .damage;
+    let last = tracker.last_damage().expect("stored frame damage");
+    assert!(
+        last.len() <= MAX_RECTS,
+        "stored last_damage must be shaped, got {} rects",
+        last.len()
+    );
+    assert!(
+        last.iter().all(|r| r.loc.x >= 260),
+        "scrolled viewport damage must not spill into untouched sidebar: {last:?}"
+    );
+    assert!(
+        scroll1.iter().all(|r| r.loc.x >= 260),
+        "slot 0 scroll damage must exclude untouched sidebar: {scroll1:?}"
+    );
+
+    // Frame 2 into slot 1 combines frame 1's stored damage and frame 2's damage;
+    // with unshaped history (>256 raw rects), this used to overflow and damage the
+    // untouched sidebar / full window.
+    let scroll2 = tracker
+        .changed_slot_frame(scene_at(16), output, 1, false, CLEAR)
+        .damage;
+    let last2 = tracker.last_damage().expect("second frame damage");
+    assert!(
+        last2.len() <= MAX_RECTS,
+        "stored second frame damage must be shaped, got {} rects",
+        last2.len()
+    );
+    assert!(
+        scroll2.iter().all(|r| r.loc.x >= 260),
+        "slot 1 replay damage must stay inside scrolled viewport: {scroll2:?}"
+    );
+    let summed: i64 = last2
+        .iter()
+        .map(|r| i64::from(r.size.w) * i64::from(r.size.h))
+        .sum();
+    assert!(
+        summed <= i64::from(700) * i64::from(750),
+        "shaped damage area must not exceed scrolled region (got {summed})"
+    );
+}

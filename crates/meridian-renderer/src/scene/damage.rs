@@ -373,14 +373,18 @@ impl<T: Image> Tracker<T> {
         } else if fresh {
             vec![output]
         } else if let Some(pending) = &self.slots[slot] {
-            shaped(
-                damage
-                    .iter()
-                    .copied()
-                    .chain(pending.iter().copied())
-                    .collect(),
-                output,
-            )
+            if pending.is_empty() {
+                damage.clone()
+            } else {
+                shaped(
+                    damage
+                        .iter()
+                        .copied()
+                        .chain(pending.iter().copied())
+                        .collect(),
+                    output,
+                )
+            }
         } else {
             vec![output]
         };
@@ -394,8 +398,12 @@ impl<T: Image> Tracker<T> {
             if other == slot {
                 *pending = Some(Vec::new());
             } else if let Some(rects) = pending {
-                rects.extend_from_slice(&damage);
-                *rects = shaped(std::mem::take(rects), output);
+                if rects.is_empty() {
+                    rects.clone_from(&damage);
+                } else {
+                    rects.extend_from_slice(&damage);
+                    *rects = shaped(std::mem::take(rects), output);
+                }
             }
         }
         self.frames.push_front(damage);
@@ -423,6 +431,8 @@ impl<T: Image> Tracker<T> {
             Vec::new()
         } else if age == 0 || self.frames.len() + 1 < age {
             vec![output]
+        } else if age == 1 {
+            damage.clone()
         } else {
             let older = self.frames.iter().take(age - 1).flatten().copied();
             shaped(damage.iter().copied().chain(older).collect(), output)
@@ -481,6 +491,9 @@ impl<T: Image> Tracker<T> {
         damage.retain_mut(|rect| rect.intersection(clip).map(|on| *rect = on).is_some());
         if let Some(view) = view {
             damage = map_to_screen(&damage, view, size);
+        }
+        if !damage.is_empty() {
+            damage = shaped(damage, output);
         }
         (damage, false)
     }
@@ -903,6 +916,9 @@ fn shaped(mut rects: Vec<Rect>, output: Rect) -> Vec<Rect> {
         }
         None => false,
     });
+    if rects.is_empty() {
+        return rects;
+    }
     if rects.len() > MAX_RECTS_SORTED {
         let around = rects.into_iter().reduce(Rect::merge).unwrap_or(output);
         return vec![around];
