@@ -5,7 +5,7 @@
 
 mod dmabuf;
 
-pub use self::dmabuf::{Imported, Planes};
+pub use self::dmabuf::{ColorEncoding, Imported, Planes, YuvMatrix};
 
 use std::{
     cell::Cell,

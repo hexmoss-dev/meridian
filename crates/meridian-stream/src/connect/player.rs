@@ -459,12 +459,20 @@ impl Player {
         let counts = &mut self.counts;
         let trying = &mut self.trying;
         let mut replaced = Vec::new();
+        let mut sync_failed = false;
         let latest = take_latest_decoded(
             decoder,
             |decoder| decoder.take(),
             |decoder, number| {
-                if !window.has_buffers() {
-                    window.take_buffers(decoder.buffers());
+                if sync_failed {
+                    return;
+                }
+                let had_buffers = window.has_buffers();
+                if !window.sync_buffers(decoder.buffers()) {
+                    sync_failed = true;
+                    return;
+                }
+                if !had_buffers && window.has_buffers() {
                     *warming_since = None;
                 }
                 if let Some(line) = counts.lines.get_mut(&number) {
@@ -484,6 +492,12 @@ impl Player {
         for old_number in replaced {
             self.counts.replaced += 1;
             self.counts.lines.remove(&old_number);
+        }
+        if sync_failed {
+            if let Ok(Some((index, _))) = latest {
+                let _ = decoder.give_back(index);
+            }
+            return Err(DecodeError::NoDecoder.into());
         }
         match latest {
             Ok(Some((index, number))) => {

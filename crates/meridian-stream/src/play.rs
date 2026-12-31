@@ -11,7 +11,9 @@ use std::{
 };
 
 use meridian_media::{
-    decode::{DecodeError, Decoder, Fed, cpu::CpuDecoder, v4l2::V4l2},
+    decode::{
+        DecodeBuffers, DecodeError, Decoder, Fed, cpu::CpuDecoder, v4l2::V4l2, vaapi::VaapiDecoder,
+    },
     gpu::Gpu,
     nal,
     video_decode::{Output, VideoDecoder},
@@ -43,6 +45,7 @@ const HELD_BACK: Duration = Duration::from_millis(100);
 const LAST_PRESENTED: Duration = Duration::from_secs(1);
 const LINEAR: u64 = 0;
 const NV12: u32 = u32::from_le_bytes(*b"NV12");
+const P010: u32 = u32::from_le_bytes(*b"P010");
 const XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 
 struct Times {
@@ -112,20 +115,22 @@ impl Times {
 
 #[derive(Debug, Default, Clone, Copy)]
 struct DecodeCapabilities {
-    vulkan_h265: bool,
-    vulkan_h264: bool,
     v4l2_h265: bool,
     v4l2_h264: bool,
+    vulkan_h265: bool,
+    vulkan_h264: bool,
+    vaapi_h265: bool,
+    vaapi_h264: bool,
     cpu_h265: bool,
     cpu_h264: bool,
 }
 
 fn codecs_from_capabilities(caps: DecodeCapabilities) -> u32 {
     let mut codecs = 0;
-    if caps.vulkan_h265 || caps.v4l2_h265 || caps.cpu_h265 {
+    if caps.v4l2_h265 || caps.vulkan_h265 || caps.vaapi_h265 || caps.cpu_h265 {
         codecs |= wire::CODEC_H265;
     }
-    if caps.vulkan_h264 || caps.v4l2_h264 || caps.cpu_h264 {
+    if caps.v4l2_h264 || caps.vulkan_h264 || caps.vaapi_h264 || caps.cpu_h264 {
         codecs |= wire::CODEC_H264;
     }
     if codecs == 0 {
@@ -135,20 +140,20 @@ fn codecs_from_capabilities(caps: DecodeCapabilities) -> u32 {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "four backend gates and opener closures in preference order"
+)]
 fn select_decoder<D>(
     codec: nal::Codec,
-    allow_vulkan: bool,
     allow_v4l2: bool,
-    try_vulkan: impl FnOnce() -> Result<D, DecodeError>,
+    allow_vulkan: bool,
+    allow_vaapi: bool,
     try_v4l2: impl FnOnce() -> Result<D, DecodeError>,
+    try_vulkan: impl FnOnce() -> Result<D, DecodeError>,
+    try_vaapi: impl FnOnce() -> Result<D, DecodeError>,
     try_cpu: impl FnOnce() -> Result<D, DecodeError>,
 ) -> Result<D, PlayError> {
-    if allow_vulkan {
-        match try_vulkan() {
-            Ok(decoder) => return Ok(decoder),
-            Err(error) => tracing::info!("not decoding {codec:?} through Vulkan Video: {error}"),
-        }
-    }
     if allow_v4l2 {
         match try_v4l2() {
             Ok(decoder) => {
@@ -158,8 +163,56 @@ fn select_decoder<D>(
             Err(error) => tracing::info!("not decoding {codec:?} through V4L2: {error}"),
         }
     }
+    if allow_vulkan {
+        match try_vulkan() {
+            Ok(decoder) => return Ok(decoder),
+            Err(error) => tracing::info!("not decoding {codec:?} through Vulkan Video: {error}"),
+        }
+    }
+    if allow_vaapi {
+        match try_vaapi() {
+            Ok(decoder) => {
+                tracing::info!("decoding {codec:?} through VA-API");
+                return Ok(decoder);
+            }
+            Err(error) => tracing::info!("not decoding {codec:?} through VA-API: {error}"),
+        }
+    }
     tracing::info!("decoding {codec:?} on the CPU");
     Ok(try_cpu()?)
+}
+
+fn open_probed_vaapi(
+    window: &Window,
+    codec: nal::Codec,
+    first: &[u8],
+    device: Option<u64>,
+) -> Result<VaapiDecoder, DecodeError> {
+    let mut decoder = VaapiDecoder::open_on_device(codec, device)?;
+    if first.is_empty() {
+        return Ok(decoder);
+    }
+    decoder.feed(0, first)?;
+    decoder.flush()?;
+    let mut verified = false;
+    while let Some((slot, _)) = decoder.take()? {
+        let supported = match decoder.buffers() {
+            DecodeBuffers::Dmabuf(buffers) => buffers
+                .get(slot)
+                .is_some_and(|planes| window.takes(planes.fourcc, planes.modifier)),
+            DecodeBuffers::Shm(_) => false,
+        };
+        decoder.give_back(slot)?;
+        if !supported {
+            return Err(DecodeError::NoDecoder);
+        }
+        verified = true;
+    }
+    if !verified {
+        return Err(DecodeError::NoDecoder);
+    }
+    decoder.reset();
+    Ok(decoder)
 }
 
 fn cpu_h265_available() -> bool {
@@ -197,6 +250,8 @@ pub(crate) fn available_codecs() -> u32 {
     }
     caps.v4l2_h265 = V4l2::supports(nal::Codec::H265);
     caps.v4l2_h264 = V4l2::supports(nal::Codec::H264);
+    caps.vaapi_h265 = VaapiDecoder::supports(nal::Codec::H265);
+    caps.vaapi_h264 = VaapiDecoder::supports(nal::Codec::H264);
     caps.cpu_h265 = cpu_h265_available();
     caps.cpu_h264 = meridian_media::avcodec::h264_available() || meridian_media::cpu::available();
     codecs_from_capabilities(caps)
@@ -218,12 +273,15 @@ pub(crate) fn decoder(
         None
     };
     let device = window.main_device();
-    let allow_vulkan = device.is_some() && output.is_some();
     let allow_v4l2 = !rgb && window.takes(NV12, LINEAR);
+    let allow_vulkan = device.is_some() && output.is_some();
+    let allow_vaapi = !rgb && (window.takes_format(NV12) || window.takes_format(P010));
     select_decoder(
         codec,
-        allow_vulkan,
         allow_v4l2,
+        allow_vulkan,
+        allow_vaapi,
+        || Ok(Box::new(V4l2::open(codec, size, largest)?) as Box<dyn Decoder>),
         || {
             let (Some(device), Some(output)) = (device, output) else {
                 return Err(DecodeError::NoDecoder);
@@ -233,7 +291,7 @@ pub(crate) fn decoder(
             tracing::info!("decoding {codec:?} on the GPU through Vulkan Video, as {output:?}");
             Ok(Box::new(dec) as Box<dyn Decoder>)
         },
-        || Ok(Box::new(V4l2::open(codec, size, largest)?) as Box<dyn Decoder>),
+        || Ok(Box::new(open_probed_vaapi(window, codec, first, device)?) as Box<dyn Decoder>),
         || Ok(Box::new(CpuDecoder::open(codec, size)?) as Box<dyn Decoder>),
     )
 }
@@ -292,8 +350,9 @@ pub fn play(path: &Path, turn: Transform, rgb: bool, log: Option<&Path>) -> Resu
             }
         }
         while let Some((index, _number)) = decoder.take()? {
-            if !window.has_buffers() {
-                window.take_buffers(decoder.buffers());
+            if !window.sync_buffers(decoder.buffers()) {
+                let _ = decoder.give_back(index);
+                return Err(DecodeError::NoDecoder.into());
             }
             times.decoded.push(Instant::now());
             in_decoder = in_decoder.saturating_sub(1);

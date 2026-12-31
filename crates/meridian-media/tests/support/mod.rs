@@ -12,7 +12,7 @@ use std::{
 };
 
 use ash::{khr, vk};
-use meridian_media::gpu::{Gpu, Planes};
+use meridian_media::gpu::{ColorEncoding, Gpu, Planes};
 
 const XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 
@@ -104,6 +104,7 @@ impl Frame {
                 width,
                 height,
                 planes: vec![(OwnedFd::from_raw_fd(fd), 0, stride)],
+                encoding: ColorEncoding::default(),
             };
             let frame = Self {
                 gpu: Rc::clone(gpu),

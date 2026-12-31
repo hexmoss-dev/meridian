@@ -21,7 +21,7 @@ use meridian_media::{
     container::VideoCodec,
     convert::Converter,
     cpu::{self, CpuEncoder, CpuError},
-    gpu::{Commands, Gpu, GpuError, Imported, Planes, Readable, Timeline},
+    gpu::{ColorEncoding, Commands, Gpu, GpuError, Imported, Planes, Readable, Timeline},
     place::{self, Area, Depth, Matrix, Place, Range},
     video::{self, VideoEncoder},
 };
@@ -785,6 +785,7 @@ impl Recording {
                 width: constraints.width,
                 height: constraints.height,
                 planes,
+                encoding: ColorEncoding::default(),
             };
             let imported = Imported::new(gpu, &planes)
                 .inspect_err(|error| tracing::warn!("{error}"))

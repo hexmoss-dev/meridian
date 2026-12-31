@@ -28,7 +28,7 @@ fn read_poster_slot_reads_linear_dmabuf_nv12() {
     use meridian_media::{
         container::{MediaVideoTrack, VideoCodec},
         decode::DecodeError,
-        gpu::Planes,
+        gpu::{ColorEncoding, Planes},
         mp4::Orientation,
         nal::ParameterSets,
     };
@@ -71,6 +71,7 @@ fn read_poster_slot_reads_linear_dmabuf_nv12() {
         width: 4,
         height: 2,
         planes: vec![(OwnedFd::from(file), 0, 4)],
+        encoding: ColorEncoding::default(),
     }]);
     let index = MediaIndex::from_tracks(
         MediaVideoTrack {

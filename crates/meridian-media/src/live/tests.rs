@@ -286,3 +286,34 @@ fn live_decoder_returns_queue_full_when_pending_cap_reached() {
     assert!(decoder.next_frame().expect("drain one pending").is_some());
     assert!(decoder.decode(packet.pts, &packet.data).is_ok());
 }
+
+#[test]
+fn open_hardware_first_decodes_h264_and_rejects_invalid_dimensions() {
+    assert!(matches!(
+        LiveVideoDecoder::open_hardware_first(VideoCodec::H264, 1, 64),
+        Err(LiveCodecError::InvalidDimensions(1, 64))
+    ));
+    if !supported_live_encoders().contains(&VideoCodec::H264) {
+        return;
+    }
+    let mut live_enc = LiveVideoEncoder::open(LiveEncoderConfig {
+        codec: VideoCodec::H264,
+        width: 128,
+        height: 64,
+        fps: 30,
+        bitrate_bps: 300_000,
+    })
+    .expect("H.264 encoder opens");
+    let rgba = vec![100u8; 128 * 64 * 4];
+    let pkt = live_enc
+        .encode_rgba(&rgba, 128 * 4, Duration::ZERO)
+        .expect("encode H.264");
+
+    let mut decoder =
+        LiveVideoDecoder::open_hardware_first_for_packet(VideoCodec::H264, 128, 64, &pkt.data)
+            .expect("hardware-first decoder opens");
+    decoder.feed(0, &pkt.data).expect("feed keyframe");
+    decoder.flush().expect("flush");
+    let (slot, _) = decoder.take().expect("take").expect("decoded frame");
+    decoder.give_back(slot).expect("give_back");
+}

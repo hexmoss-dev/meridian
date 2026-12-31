@@ -648,13 +648,8 @@ impl<R: Read + Seek + Send + 'static> AvformatDemuxer<R> {
         (!fields.codecpar.is_null()).then_some(fields.codecpar)
     }
 
-    /// Opens a generic runtime `libavcodec` video decoder configured directly
-    /// from the primary video stream's `AVCodecParameters`.
-    ///
-    /// # Errors
-    /// When there is no video stream or `libavcodec` cannot open a decoder for it.
     #[cfg(feature = "video")]
-    pub fn open_video_decoder(&self) -> Result<AvcodecVideo, AvcodecError> {
+    fn video_codecpar(&self) -> Result<(c_int, *const AvCodecParametersHead), AvcodecError> {
         let video = self
             .video
             .as_ref()
@@ -664,8 +659,40 @@ impl<R: Read + Seek + Send + 'static> AvformatDemuxer<R> {
         })?;
         // SAFETY: `par` is non-null and owned by `self.fmt_ctx`.
         let codec_id = unsafe { (*par).codec_id };
+        Ok((codec_id, par))
+    }
+
+    /// Opens a generic runtime `libavcodec` video decoder configured directly
+    /// from the primary video stream's `AVCodecParameters`.
+    ///
+    /// # Errors
+    /// When there is no video stream or `libavcodec` cannot open a decoder for it.
+    #[cfg(feature = "video")]
+    pub fn open_video_decoder(&self) -> Result<AvcodecVideo, AvcodecError> {
+        let (codec_id, par) = self.video_codecpar()?;
         // SAFETY: `par` matches `self.api.avcodec_major` and stays valid during copy.
         unsafe { AvcodecVideo::open_from_parameters(codec_id, par.cast(), self.api.avcodec_major) }
+    }
+
+    /// Opens a hardware VA-API video decoder configured directly from the primary
+    /// video stream's `AVCodecParameters`.
+    ///
+    /// # Errors
+    /// When there is no video stream or VA-API hardware decode is unavailable.
+    #[cfg(feature = "video")]
+    pub fn open_vaapi_video_decoder(
+        &self,
+    ) -> Result<crate::decode::vaapi::VaapiDecoder, crate::decode::DecodeError> {
+        let (codec_id, par) = self.video_codecpar()?;
+        // SAFETY: `par` matches `self.api.avcodec_major` and stays valid during copy.
+        unsafe {
+            crate::decode::vaapi::VaapiDecoder::open_from_parameters(
+                codec_id,
+                par.cast(),
+                self.api.avcodec_major,
+                None,
+            )
+        }
     }
 
     /// Opens a generic runtime `libavcodec` audio decoder configured directly

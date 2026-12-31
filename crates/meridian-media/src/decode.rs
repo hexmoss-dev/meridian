@@ -4,12 +4,50 @@
 
 pub mod cpu;
 pub mod v4l2;
+pub mod vaapi;
 mod vulkan;
 
+pub use self::vulkan::open_vulkan;
+
 use std::{
-    io,
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    fs, io,
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::fs::MetadataExt,
+    },
+    path::PathBuf,
 };
+
+// Bounds /dev/dri/renderD* enumeration on multi-GPU hosts.
+const MAX_RENDER_NODES: usize = 16;
+
+pub(crate) fn render_nodes(preferred_device: Option<u64>) -> Vec<(PathBuf, u64)> {
+    let Ok(entries) = fs::read_dir("/dev/dri") else {
+        return Vec::new();
+    };
+    let mut nodes = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(index) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("renderD"))
+            .and_then(|suffix| suffix.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        nodes.push((index, entry.path(), meta.rdev()));
+    }
+    nodes
+        .sort_by_key(|&(index, _, rdev)| (preferred_device.is_none_or(|pref| pref != rdev), index));
+    nodes
+        .into_iter()
+        .take(MAX_RENDER_NODES)
+        .map(|(_, path, rdev)| (path, rdev))
+        .collect()
+}
 
 use crate::{
     avcodec::AvcodecError,

@@ -1,6 +1,7 @@
 use ash::vk;
 
 use super::{
+    ColorEncoding, YuvMatrix,
     dmabuf::{is_sampled_modifier_importable, select_import_disjoint},
     init_commands,
 };
@@ -92,4 +93,49 @@ fn init_commands_destroys_pool_on_buffer_or_fence_error() {
     );
     assert_eq!(fence_err, Err("fence failed"));
     assert_eq!(destroyed, vec![17]);
+}
+
+#[test]
+fn color_encoding_defaults_to_limited_bt709_and_maps_av_color_enums() {
+    assert_eq!(ColorEncoding::default(), ColorEncoding::LIMITED_BT709);
+    assert_eq!(ColorEncoding::default().matrix, YuvMatrix::Bt709);
+    assert!(!ColorEncoding::default().full_range);
+
+    assert_eq!(
+        ColorEncoding::from_av_color(1, 1, 480),
+        ColorEncoding::LIMITED_BT709
+    );
+    assert_eq!(
+        ColorEncoding::from_av_color(1, 2, 1080),
+        ColorEncoding::FULL_BT709
+    );
+    assert_eq!(
+        ColorEncoding::from_av_color(5, 1, 1080),
+        ColorEncoding::LIMITED_BT601
+    );
+    assert_eq!(
+        ColorEncoding::from_av_color(6, 2, 480),
+        ColorEncoding::FULL_BT601
+    );
+    assert_eq!(
+        ColorEncoding::from_av_color(9, 1, 2160),
+        ColorEncoding::LIMITED_BT2020
+    );
+    assert_eq!(
+        ColorEncoding::from_av_color(10, 2, 2160),
+        ColorEncoding::FULL_BT2020
+    );
+    // Unspecified colorspace falls back by height: HD >= 720 -> BT.709, SD < 720 -> BT.601.
+    assert_eq!(
+        ColorEncoding::from_av_color(2, 0, 1080),
+        ColorEncoding::LIMITED_BT709
+    );
+    assert_eq!(
+        ColorEncoding::from_av_color(2, 0, 480),
+        ColorEncoding::LIMITED_BT601
+    );
+    assert_eq!(
+        ColorEncoding::from_av_color(2, 0, 0),
+        ColorEncoding::LIMITED_BT709
+    );
 }

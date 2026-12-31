@@ -7,7 +7,10 @@ use std::{
 use ash::vk;
 
 use crate::{
-    gpu::{Called, Commands, Decoding, Gpu, GpuError, Image, Planes, Readable, color_range},
+    gpu::{
+        Called, ColorEncoding, Commands, Decoding, Gpu, GpuError, Image, Planes, Readable,
+        color_range,
+    },
     h264, h265,
 };
 
@@ -419,6 +422,7 @@ pub(super) fn make_outputs(
             width,
             height,
             planes,
+            encoding: ColorEncoding::default(),
         });
         outputs.push(exported);
     }

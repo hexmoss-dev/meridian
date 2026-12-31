@@ -11,6 +11,8 @@
 #[cfg(feature = "audio")]
 mod audio;
 #[cfg(feature = "video")]
+pub(crate) mod vaapi;
+#[cfg(feature = "video")]
 mod video;
 
 #[cfg(feature = "audio")]
@@ -164,6 +166,8 @@ struct Api {
     frame_layout: FrameLayout,
     #[cfg(feature = "video")]
     pix: PixFmts,
+    #[cfg(feature = "video")]
+    vaapi: Result<vaapi::VaapiApi, AvcodecError>,
     #[cfg(feature = "audio")]
     audio: Result<audio::AudioApi, AvcodecError>,
     find_decoder: unsafe extern "C" fn(c_int) -> *const c_void,
@@ -226,6 +230,8 @@ fn try_load_library(name: &str) -> Result<Api, AvcodecError> {
         frame_layout,
         #[cfg(feature = "video")]
         pix: resolve_pix_fmts(&lib)?,
+        #[cfg(feature = "video")]
+        vaapi: vaapi::VaapiApi::load(&lib),
         #[cfg(feature = "audio")]
         audio: audio::AudioApi::load(&lib),
         find_decoder: load_symbol(&lib, b"avcodec_find_decoder\0")?,
