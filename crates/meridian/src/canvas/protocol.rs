@@ -443,7 +443,11 @@ fn picture(
             Some(texture) => texture,
             None => crate::renderer::import_encoded(renderer, dmabuf, false, encoding)?,
         };
-        let held = scene::Held::new(scene::ClientBuffer::of(buffer.clone(), dmabuf.clone()));
+        let held = scene::Held::new(scene::ClientBuffer::of(
+            buffer.clone(),
+            dmabuf.clone(),
+            encoding,
+        ));
         return Ok(Some(Image {
             texture,
             held: Some(held),

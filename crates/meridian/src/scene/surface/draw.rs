@@ -16,6 +16,7 @@ use crate::{
     render::canvas::{Painting, Spot},
     scene::{Content, Draw, Element, Held, Sampled},
     shm,
+    syncobj::Release,
 };
 
 /// Buffers on the GPU a surface keeps taken in, for a client cycling through
@@ -169,6 +170,7 @@ fn copy_read(
 #[derive(Clone)]
 pub struct ClientBuffer {
     keep: Rc<Attached>,
+    slot_release: Option<Rc<RefCell<Option<Release>>>>,
     /// The client's dmabuf backing the element, eligible for direct plane
     /// scanout without GPU compositing.
     pub dmabuf: Dmabuf,
@@ -177,17 +179,30 @@ pub struct ClientBuffer {
 }
 
 impl ClientBuffer {
-    /// Keeps `buffer`, of `dmabuf`, from its client until every holder is
-    /// gone, the frames drawing it fenced.
-    pub fn of(buffer: WlBuffer, dmabuf: Dmabuf) -> Self {
+    /// Keeps `buffer`, of `dmabuf` with color `encoding`, from its client
+    /// until every holder is gone, the frames drawing it fenced.
+    pub fn of(buffer: WlBuffer, dmabuf: Dmabuf, encoding: Encoding) -> Self {
         Self {
             keep: Rc::new(Attached {
                 buffer,
                 release: RefCell::new(None),
                 explicit_sync: false,
             }),
+            slot_release: None,
             dmabuf,
-            encoding: Encoding::default(),
+            encoding,
+        }
+    }
+
+    /// Returns a handle referencing the same client dmabuf and buffer lifetime
+    /// while attaching a per-presentation explicit-sync `release` point.
+    #[must_use]
+    pub fn with_release(&self, release: Release) -> Self {
+        Self {
+            keep: Rc::clone(&self.keep),
+            slot_release: Some(Rc::new(RefCell::new(Some(release)))),
+            dmabuf: self.dmabuf.clone(),
+            encoding: self.encoding,
         }
     }
 }
@@ -208,20 +223,28 @@ pub fn upload(renderer: &mut Renderer, buffer: &WlBuffer) -> Result<Option<Textu
 
 impl vulkan::Fenced for ClientBuffer {
     fn fenced(&self, sync_file: BorrowedFd<'_>) -> bool {
-        let mut release = self.keep.release.borrow_mut();
-        let Some(release) = release.as_mut() else {
-            return true;
-        };
-        match sync_file.try_clone_to_owned() {
-            Ok(fence) => {
-                release.after(fence);
-                true
-            }
-            Err(error) => {
-                warn!("a buffer waits for the GPU to end without its fence: {error}");
-                false
+        let mut ok = true;
+        if let Some(release) = self.keep.release.borrow_mut().as_mut() {
+            match sync_file.try_clone_to_owned() {
+                Ok(fence) => release.after(fence),
+                Err(error) => {
+                    warn!("a buffer waits for the GPU to end without its fence: {error}");
+                    ok = false;
+                }
             }
         }
+        if let Some(slot_release) = &self.slot_release
+            && let Some(release) = slot_release.borrow_mut().as_mut()
+        {
+            match sync_file.try_clone_to_owned() {
+                Ok(fence) => release.after(fence),
+                Err(error) => {
+                    warn!("a canvas slot waits for the GPU without its fence: {error}");
+                    ok = false;
+                }
+            }
+        }
+        ok
     }
 }
 
@@ -479,6 +502,7 @@ fn element_of(
     {
         element.held = Some(Held::new(ClientBuffer {
             keep: Rc::clone(attached),
+            slot_release: None,
             dmabuf: dmabuf.clone(),
             encoding: state.encoding,
         }));
