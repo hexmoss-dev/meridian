@@ -255,6 +255,7 @@ impl Painter<'_> {
         let pivot = framing.pose.frame.loc + framing.pose.frame.size.downscale(2.0).to_point();
         let transform = (framing.pose.rotation, pivot);
         if !glass.behind_holes.is_empty() {
+            crate::canvas::set_opaque_interior(window.wl_surface(), false);
             self.record_partial_window_cover(
                 (cover_frame, cover_content),
                 surfaces_start,
@@ -263,13 +264,18 @@ impl Painter<'_> {
             );
             return;
         }
-        if window_covers_interior_with_glass(
+        let covers_interior = window_covers_interior_with_glass(
             self.place.physical_rect(cover_content),
             radius,
             self.look.simple_corners,
             elements,
             &glass.intra_opaque,
-        ) {
+        );
+        crate::canvas::set_opaque_interior(
+            window.wl_surface(),
+            covers_interior && cover_content == framing.content,
+        );
+        if covers_interior {
             self.push_cover_rect(cover_frame, framing.radius(), transform);
             return;
         }

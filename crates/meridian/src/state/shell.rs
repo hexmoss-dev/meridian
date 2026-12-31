@@ -106,6 +106,8 @@ pub struct Shell {
     pub glazed: Vec<WlSurface>,
     /// Surfaces given a canvas, whether or not they still have it.
     pub canvases: Vec<WlSurface>,
+    /// Windows currently captured by an active image-copy picture session.
+    pub captured_windows: Vec<WindowId>,
     /// Commits of canvases that show held back until their icons are drawn.
     pub unready_canvases: Vec<crate::canvas::Unready>,
     pub cursor: Cursor,
@@ -313,7 +315,8 @@ impl Shell {
             .flatten()
             .map(|(_, since)| since + UNTIL_DRAWN)
             .min();
-        [switcher, layouts, keyboard, held]
+        let canvas = self.hidden_canvas_settles_at();
+        [switcher, layouts, keyboard, held, canvas]
             .into_iter()
             .flatten()
             .min()

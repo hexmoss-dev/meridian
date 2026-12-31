@@ -22,6 +22,7 @@ use crate::{
 
 mod icons;
 mod protocol;
+mod visibility;
 
 pub use self::{icons::Unready, protocol::create_global};
 pub use crate::render::canvas::model::{Content, Resources};
@@ -234,6 +235,9 @@ pub struct Canvas {
     covered: bool,
     untinted: bool,
     occluded: Option<Rectangle<i32, Logical>>,
+    /// Whether the canvas last painted an opaque interior covering its window
+    /// without behind-window glass holes.
+    opaque_interior: bool,
 }
 
 impl Canvas {
@@ -325,6 +329,7 @@ pub fn committed(states: &SurfaceData, now: Instant, animations: Animations) -> 
                     covered: false,
                     untinted: false,
                     occluded: None,
+                    opaque_interior: false,
                 });
             }
             Step::Bytes(bytes) => {
@@ -386,9 +391,30 @@ pub fn committed(states: &SurfaceData, now: Instant, animations: Animations) -> 
     if started && let Some(canvas) = canvas.as_ref() {
         tell_started(&canvas.object, now);
     }
-    canvas
-        .as_ref()
-        .map_or(Content::None, |canvas| canvas.model.content())
+    match canvas.as_mut() {
+        None => Content::None,
+        Some(canvas) => {
+            let content = canvas.model.content();
+            if content == Content::Hidden {
+                canvas.opaque_interior = false;
+            }
+            content
+        }
+    }
+}
+
+/// Records whether `surface`'s canvas last painted an opaque interior covering
+/// its window without behind-window glass holes.
+pub fn set_opaque_interior(surface: &WlSurface, opaque: bool) {
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| canvas.opaque_interior = opaque);
+    });
+}
+
+/// Whether `states`'s canvas last painted an opaque interior covering its
+/// window.
+pub fn has_opaque_interior(states: &SurfaceData) -> bool {
+    with_canvas(states, |canvas| canvas.opaque_interior).unwrap_or(false)
 }
 
 fn tell_started(object: &MeridianCanvasV1, now: Instant) {
@@ -718,26 +744,6 @@ impl crate::state::Shell {
             });
         }
     }
-
-    /// Whether a node on any canvas is on its way somewhere.
-    pub fn canvases_animating(&self) -> bool {
-        self.any_canvas(Model::animating)
-    }
-
-    /// Whether a node on any canvas is on its way to rest.
-    pub fn canvases_settling(&self) -> bool {
-        self.any_canvas(Model::settling)
-    }
-
-    fn any_canvas(&self, moving: fn(&Model) -> bool) -> bool {
-        self.canvases.iter().any(|surface| {
-            surface.is_alive()
-                && with_states(surface, |states| {
-                    with_canvas(states, |canvas| moving(&canvas.model))
-                })
-                .unwrap_or(false)
-        })
-    }
 }
 
 #[derive(Debug)]
@@ -763,4 +769,23 @@ impl Fenced for SlotRelease {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) fn queue_attach_for_test(
+    states: &SurfaceData,
+    object: MeridianCanvasV1,
+    resources: Arc<Shared>,
+    bytes: Vec<u8>,
+) {
+    *states.cached_state.get::<Edits>().current() = Edits(
+        vec![Step::Start { object, resources }, Step::Bytes(bytes)],
+        ScannedSize::Unscanned,
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn queue_edits_for_test(states: &SurfaceData, bytes: Vec<u8>) {
+    *states.cached_state.get::<Edits>().current() =
+        Edits(vec![Step::Bytes(bytes)], ScannedSize::Unscanned);
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -108,12 +108,7 @@ pub fn output_elements(
         },
         &mut under_glass,
     );
-    painter.paint_overview_chrome(output, shell);
-    painter.layers(output, &[Layer::Bottom], shell);
-    painter.paint_overview_backdrop(output, shell, bounds);
-    painter.layers(output, &[Layer::Background], shell);
-    let wallpaper = painter.elements.len();
-    painter.wallpaper(output, shell, bounds);
+    let wallpaper = painter.paint_backdrop_and_wallpaper(output, shell, bounds);
     let pending_lamps = std::mem::take(&mut painter.pending_lamps);
     let mut elements = painter.finished();
     resolve_lamp_backdrops(
@@ -172,6 +167,33 @@ fn resolve_lamp_backdrops(
 }
 
 impl Painter<'_> {
+    fn paint_backdrop_and_wallpaper(
+        &mut self,
+        output: &Output,
+        shell: &Shell,
+        bounds: Rectangle<i32, crate::geometry::Logical>,
+    ) -> usize {
+        let output_covered = shell.overview.is_none()
+            && super::window::frame_covered_by(
+                output_area(output).to_f64(),
+                0.0,
+                &self.covered_frames,
+            );
+        self.paint_overview_chrome(output, shell);
+        if !output_covered {
+            self.layers(output, &[Layer::Bottom], shell);
+        }
+        self.paint_overview_backdrop(output, shell, bounds);
+        if !output_covered {
+            self.layers(output, &[Layer::Background], shell);
+        }
+        let wallpaper = self.elements.len();
+        if !output_covered {
+            self.wallpaper(output, shell, bounds);
+        }
+        wallpaper
+    }
+
     fn leaving_over(&mut self, leaving: &[Leaving], window: Option<WindowId>) {
         let kept_out = self
             .blackout

@@ -67,6 +67,8 @@ pub struct Told {
     /// The color of the window at its tint each time it was told, none
     /// when it was told no window is there.
     pub tinted: Vec<Option<[u32; 3]>>,
+    /// Whether the last `xdg_toplevel.configure` marked the window `Suspended`.
+    pub suspended: bool,
 }
 
 pub struct Painted {
@@ -264,7 +266,18 @@ impl Painted {
     /// An image of `pixels`, argb8888 rows `width` wide, made under
     /// `handle`.
     pub fn image(&mut self, handle: u32, pixels: &[u32], width: u32) -> MeridianCanvasImageV1 {
-        let image = self.try_image(handle, pixels, width);
+        self.image_with_format(handle, pixels, width, wl_shm::Format::Argb8888)
+    }
+
+    /// An image of `pixels` (`format`, rows `width` wide) made under `handle`.
+    pub fn image_with_format(
+        &mut self,
+        handle: u32,
+        pixels: &[u32],
+        width: u32,
+        format: wl_shm::Format,
+    ) -> MeridianCanvasImageV1 {
+        let image = self.try_image_with_format(handle, pixels, width, format);
         self.roundtrip();
         image
     }
@@ -272,6 +285,16 @@ impl Painted {
     /// Sends `create_image` and attempts a roundtrip without asserting the
     /// client stayed connected.
     pub fn try_image(&mut self, handle: u32, pixels: &[u32], width: u32) -> MeridianCanvasImageV1 {
+        self.try_image_with_format(handle, pixels, width, wl_shm::Format::Argb8888)
+    }
+
+    fn try_image_with_format(
+        &mut self,
+        handle: u32,
+        pixels: &[u32],
+        width: u32,
+        format: wl_shm::Format,
+    ) -> MeridianCanvasImageV1 {
         let height = u32::try_from(pixels.len()).expect("few pixels") / width;
         let mut file = tempfile::tempfile().expect("a file for the pixels");
         for pixel in pixels {
@@ -282,8 +305,7 @@ impl Painted {
         let handle_q = self.queue.handle();
         let pool: WlShmPool = self.shm.create_pool(file.as_fd(), size, &handle_q, ());
         let (w, h) = (width.cast_signed(), height.cast_signed());
-        let buffer: WlBuffer =
-            pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &handle_q, ());
+        let buffer: WlBuffer = pool.create_buffer(0, w, h, w * 4, format, &handle_q, ());
         pool.destroy();
         let image = self.manager.create_image(handle, &buffer, &handle_q, ());
         let _ = self.queue.roundtrip(&mut self.told);
@@ -631,6 +653,26 @@ impl Dispatch<WlTouch, ()> for Told {
     }
 }
 
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Told {
+    fn event(
+        told: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure { states, .. } = event {
+            let suspended = xdg_toplevel::State::Suspended as u32;
+            told.suspended = states
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|&chunk| u32::from_ne_bytes(chunk) == suspended);
+        }
+    }
+}
+
 macro_rules! quiet {
     ($($interface:ty),*) => {$(
         impl Dispatch<$interface, ()> for Told {
@@ -656,7 +698,6 @@ quiet!(
     WlOutput,
     WlSeat,
     ZwlrLayerShellV1,
-    xdg_toplevel::XdgToplevel,
     MeridianCanvasManagerV1,
     WpAlphaModifierV1,
     WpAlphaModifierSurfaceV1

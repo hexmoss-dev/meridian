@@ -471,10 +471,24 @@ impl State {
             cursor: Vec::new(),
             seen: None,
         });
+        self.sync_captured_windows();
     }
 
     pub(crate) fn capture_ended(&mut self, resource: &ExtImageCopyCaptureSessionV1) {
         self.captures.stop(|session| session.resource == *resource);
+        self.sync_captured_windows();
+    }
+
+    fn sync_captured_windows(&mut self) {
+        self.shell.captured_windows.clear();
+        for session in &self.captures.sessions {
+            if matches!(session.kind, Kind::Picture { .. })
+                && let Target::Window(id) = session.target
+                && !self.shell.captured_windows.contains(&id)
+            {
+                self.shell.captured_windows.push(id);
+            }
+        }
     }
 
     pub(crate) fn follow_cursor_for(
@@ -517,6 +531,7 @@ impl State {
             .retain(|cursor| cursor.resource != *resource);
         self.captures
             .stop(|session| matches!(&session.kind, Kind::Cursor(of) if of == resource));
+        self.sync_captured_windows();
     }
 
     pub(crate) fn capture(&mut self, session: &ExtImageCopyCaptureSessionV1, asked: Asked) {
@@ -594,6 +609,7 @@ impl State {
             };
             let Some(output) = weak.upgrade() else {
                 self.captures.stop(|kept| kept.resource == session);
+                self.sync_captured_windows();
                 asked.fail(FailureReason::Stopped);
                 continue;
             };
@@ -705,6 +721,7 @@ impl State {
     ) -> Option<(ExtImageCopyCaptureSessionV1, Asked)> {
         let Some(output) = output.upgrade() else {
             self.captures.stop(|kept| kept.resource == session);
+            self.sync_captured_windows();
             asked.fail(FailureReason::Stopped);
             return None;
         };
@@ -740,6 +757,7 @@ impl State {
             // Ended at once, not only at the next frame, so the client hears
             // the window is gone.
             self.captures.stop(|kept| kept.resource == session);
+            self.sync_captured_windows();
             asked.fail(FailureReason::Stopped);
             return None;
         };
@@ -803,6 +821,7 @@ impl State {
     ) -> Option<(ExtImageCopyCaptureSessionV1, Asked)> {
         let Some(SourcePlace { scale, .. }) = self.source_place(target) else {
             self.captures.stop(|kept| kept.resource == session);
+            self.sync_captured_windows();
             asked.fail(FailureReason::Stopped);
             return None;
         };
