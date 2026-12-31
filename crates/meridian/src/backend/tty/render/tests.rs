@@ -4,7 +4,10 @@ use meridian_kms as kms;
 
 use super::{
     super::screen::{CursorShown, prepare_cursor_fallback},
-    frame::{FrameAction, apply_turn_off, record_drawn_for},
+    frame::{
+        FrameAction, UnchangedFrameCheck, apply_turn_off, record_drawn_for,
+        should_skip_unchanged_frame,
+    },
 };
 use crate::geometry::Point;
 
@@ -76,4 +79,70 @@ fn cursor_plane_fallback_clears_promoted_overlays_before_primary_retry() {
     ));
     assert_eq!(untouched_cursor, CursorShown::At(0, Point::from((120, 80))));
     assert_eq!(untouched_overlays, [Some("video")]);
+}
+
+#[test]
+fn unchanged_fixed_refresh_frame_skips_until_scene_cursor_signal_or_redraw_changes() {
+    let base = UnchangedFrameCheck {
+        vrr_unchanged: false,
+        scene_changed: false,
+        cursor_changed: false,
+        needs_redraw: false,
+        signal_changed: false,
+        cursor_plane_changed: false,
+        overlays_changed: false,
+        overlays_disabling: false,
+        clear_changed: false,
+        view_active: false,
+        view_matches: true,
+    };
+    assert!(
+        should_skip_unchanged_frame(base),
+        "fixed-refresh unchanged frame with matching state must skip swapchain work"
+    );
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        scene_changed: true,
+        ..base
+    }));
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        cursor_changed: true,
+        ..base
+    }));
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        needs_redraw: true,
+        ..base
+    }));
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        signal_changed: true,
+        ..base
+    }));
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        cursor_plane_changed: true,
+        ..base
+    }));
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        overlays_changed: true,
+        ..base
+    }));
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        overlays_disabling: true,
+        ..base
+    }));
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        clear_changed: true,
+        ..base
+    }));
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        view_active: true,
+        ..base
+    }));
+    assert!(!should_skip_unchanged_frame(UnchangedFrameCheck {
+        view_matches: false,
+        ..base
+    }));
+    assert!(should_skip_unchanged_frame(UnchangedFrameCheck {
+        vrr_unchanged: true,
+        needs_redraw: true,
+        ..base
+    }));
 }
