@@ -91,7 +91,31 @@ fn global_menu_is_default_in_start_lane_and_window_remains_available() {
         .filter(|placement| placement.lane == Lane::Start)
         .map(Placement::kind)
         .collect();
-    assert_eq!(start_lane, ["search", "workspace-dots", "global-menu"]);
+    assert_eq!(start_lane, ["search", "workspace-bars", "global-menu"]);
+}
+
+#[test]
+fn workspace_bars_is_default_and_workspace_dots_remains_optional() {
+    let bars = BuiltIn::find("workspace-bars").expect("workspace-bars built-in");
+    assert_eq!(bars.places, &[Place::Panel]);
+    assert!(!bars.once);
+    assert_eq!(bars.name(), "Workspace Bars");
+    assert_ne!(bars.description(), "");
+
+    let dots = BuiltIn::find("workspace-dots").expect("workspace-dots built-in");
+    assert_eq!(dots.places, &[Place::Panel]);
+    assert!(!dots.once);
+    assert_eq!(dots.name(), "Workspace Dots");
+    assert_ne!(dots.description(), "");
+
+    let custom = Panel {
+        layouts: Panel::laid_out(&[("start", "workspace-dots")]),
+        ..Panel::default()
+    };
+    assert_eq!(
+        layout(&custom, EVERY_DISPLAY),
+        [Placement::new(Lane::Start, "workspace-dots")]
+    );
 }
 
 #[test]

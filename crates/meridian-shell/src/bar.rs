@@ -1,6 +1,6 @@
 //! The bar across the top of each display, its applets in three lanes as
 //! the layout in the panel's settings places them: out of the box Search,
-//! Workspace Dots and Focused Window on the left; Privacy Indicators, the
+//! Workspace Bars and Global Menu on the left; Privacy Indicators, the
 //! tray, the keyboard layout, Network, Bluetooth, Volume, Battery, Control
 //! Center and Notification Center on the right.
 
@@ -16,6 +16,7 @@ mod placement;
 mod privacy;
 mod switcher;
 mod tray;
+mod workspace_bars;
 
 pub(crate) fn thickness() -> i32 {
     look::current_thickness()
@@ -70,7 +71,7 @@ struct Listeners {
     _meridian: Option<meridian_control::Follower>,
     _recording: crate::screenshot::Following,
     _privacy: privacy::Following,
-    _following: [config::Following; 5],
+    _following: [config::Following; 6],
 }
 
 impl Bar {
@@ -168,6 +169,8 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
         told.send(Message::Connectivity(connectivity::BarEvent::Changed));
     });
     let told = sender.clone();
+    let motion_cfg = config::follow::<groups::Motion>(move |_| told.send(Message::Motion));
+    let told = sender.clone();
     let connectivity = shell
         .connectivity
         .subscribe(move |_| told.send(Message::Connectivity(connectivity::BarEvent::Changed)));
@@ -179,7 +182,7 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
         _meridian: meridian,
         _recording: recording,
         _privacy: privacy,
-        _following: [panel, power, windows, toggles, connectivity_cfg],
+        _following: [panel, power, windows, toggles, connectivity_cfg, motion_cfg],
     }
 }
 
@@ -189,6 +192,7 @@ enum Message {
     AppMenu,
     Workspaces,
     Settings,
+    Motion,
     Room,
     Tick,
     Quiet,
@@ -219,6 +223,8 @@ enum Message {
     WheelHover(String, bool),
     Rested(String, String),
     Switcher(switcher::Event),
+    WorkspaceBars(workspace_bars::Event),
+    WorkspaceBarsTick,
     MenuClosed,
     Chose(Choice),
     GlobalMenu(GlobalMenuEvent),
@@ -298,6 +304,8 @@ struct Bars {
     tray: Tray,
     center: Center,
     switcher: switcher::Switcher,
+    workspace_bars: workspace_bars::WorkspaceBars,
+    workspace_bars_tick: Option<Timer>,
     wheels: dots::Wheels,
     connectivity_edge_hovered: Option<String>,
 }
@@ -433,6 +441,8 @@ impl Bars {
             tray,
             center,
             switcher: switcher::Switcher::default(),
+            workspace_bars: workspace_bars::WorkspaceBars::default(),
+            workspace_bars_tick: None,
             wheels: dots::Wheels::default(),
             connectivity_edge_hovered: None,
         }
@@ -644,61 +654,30 @@ impl Bars {
             self.menu_closed();
         }
     }
-}
 
-impl Component for Bars {
-    type Message = Message;
-
-    fn choices(&self, session: Choices) -> Choices {
-        session.for_shell()
-    }
-
-    fn subscriptions(&self, _: &Context) -> Vec<Subscription<Message>> {
-        (self.recording.then(|| {
-            subscription::every(std::time::Duration::from_secs(1)).map(|_| Message::Recorded)
-        }))
-        .into_iter()
-        .collect()
-    }
-
-    fn update_changed(&mut self, message: Message) -> bool {
+    fn update_state(&mut self, message: Message) {
         match message {
-            Message::Switcher(event) => return self.switcher_heard(event),
-            Message::Center(event) => return self.center_heard(event),
-            Message::Connectivity(event) => return self.connectivity_bar_heard(event),
-            Message::Behind(output, light) => return self.behind(output, light),
-            Message::ShadeSettle(output) => return self.shade_settle(&output),
-            Message::Wheel(output, delta) => {
-                self.wheels.step(&self.shell.wayland, &output, delta);
-                return false;
+            Message::Windows | Message::AppMenu => {
+                self.sync_global_menu_state();
+                self.sync_workspace_bars();
             }
-            Message::WheelEnd(output) => {
-                self.wheels.reset(&output);
-                return false;
-            }
-            Message::WheelHover(output, inside) => {
-                if !inside {
-                    self.wheels.reset(&output);
-                }
-                return false;
-            }
-            other => self.update(other),
-        }
-        true
-    }
-
-    fn update(&mut self, message: Message) {
-        match message {
-            Message::Windows | Message::AppMenu => self.sync_global_menu_state(),
-            Message::Workspaces
-            | Message::Room
+            Message::Workspaces => self.sync_workspace_bars(),
+            Message::Room
             | Message::Quiet
             | Message::Recorded
             | Message::Readings
-            | Message::Notifications => {}
-            Message::Connectivity(event) => {
-                let _ = self.connectivity_bar_heard(event);
-            }
+            | Message::Notifications
+            | Message::Motion
+            | Message::Connectivity(_)
+            | Message::Behind(_, _)
+            | Message::ShadeSettle(_)
+            | Message::Wheel(_, _)
+            | Message::WheelEnd(_)
+            | Message::WheelHover(_, _)
+            | Message::Switcher(_)
+            | Message::WorkspaceBars(_)
+            | Message::WorkspaceBarsTick
+            | Message::Center(_) => {}
             Message::Settings => {
                 let panel = Self::panel();
                 for applet in self.programs.values() {
@@ -716,12 +695,6 @@ impl Component for Bars {
             Message::Outputs(outputs) => self.outputs(outputs),
             Message::Made(output, surface) => self.made(output, &surface),
             Message::Shown => program::shell_shown(),
-            Message::Behind(output, light) => {
-                let _ = self.behind(output, light);
-            }
-            Message::ShadeSettle(output) => {
-                let _ = self.shade_settle(&output);
-            }
             Message::Tint(output, Some(color)) => {
                 self.tints.insert(output, color);
             }
@@ -758,35 +731,71 @@ impl Component for Bars {
             Message::Secondary(output, instance) => {
                 self.press_program(Spot { output, instance }, 3);
             }
-            Message::Wheel(output, delta) => {
-                self.wheels.step(&self.shell.wayland, &output, delta);
-            }
-            Message::WheelEnd(output) => self.wheels.reset(&output),
-            Message::WheelHover(output, inside) => {
-                if !inside {
-                    self.wheels.reset(&output);
-                }
-            }
             Message::Rested(output, name) => dots::go_to(&self.shell.wayland, &output, &name),
             Message::LeftOut(output, lane, run, left) => self.left_out(&output, lane, run, left),
             Message::More(output, lane) => self.more(&output, lane),
-            Message::Switcher(event) => {
-                let _ = self.switcher_heard(event);
-            }
             Message::MenuClosed => self.menu_closed(),
             Message::Chose(choice) => self.chose(choice),
             Message::GlobalMenu(event) => self.global_menu_heard(event),
             Message::Tray(event) => self.tray_heard(event),
             Message::Notices(event) => self.notices_heard(event),
             Message::Card(place) => self.card_place(place),
-            Message::Center(event) => {
-                let _ = self.center_heard(event);
-            }
             Message::Action(name, confirmed) => self.run_action(&name, confirmed),
             Message::BrightnessShown(level) => {
                 self.show_level("display-brightness-symbolic", level, 1.0);
             }
         }
+    }
+}
+
+impl Component for Bars {
+    type Message = Message;
+
+    fn choices(&self, session: Choices) -> Choices {
+        session.for_shell()
+    }
+
+    fn subscriptions(&self, _: &Context) -> Vec<Subscription<Message>> {
+        (self.recording.then(|| {
+            subscription::every(std::time::Duration::from_secs(1)).map(|_| Message::Recorded)
+        }))
+        .into_iter()
+        .collect()
+    }
+
+    fn update_changed(&mut self, message: Message) -> bool {
+        match message {
+            Message::Switcher(event) => self.switcher_heard(event),
+            Message::WorkspaceBars(event) => self.workspace_bars_heard(event),
+            Message::WorkspaceBarsTick => self.workspace_bars_tick(),
+            Message::Motion => self.workspace_bars_motion_changed(),
+            Message::Center(event) => self.center_heard(event),
+            Message::Connectivity(event) => self.connectivity_bar_heard(event),
+            Message::Behind(output, light) => self.behind(output, light),
+            Message::ShadeSettle(output) => self.shade_settle(&output),
+            Message::Wheel(output, delta) => {
+                self.wheels.step(&self.shell.wayland, &output, delta);
+                false
+            }
+            Message::WheelEnd(output) => {
+                self.wheels.reset(&output);
+                false
+            }
+            Message::WheelHover(output, inside) => {
+                if !inside {
+                    self.wheels.reset(&output);
+                }
+                false
+            }
+            other => {
+                self.update_state(other);
+                true
+            }
+        }
+    }
+
+    fn update(&mut self, message: Message) {
+        let _ = self.update_changed(message);
     }
 
     fn view(&self, cx: &Context) -> Vec<Surface<Message>> {

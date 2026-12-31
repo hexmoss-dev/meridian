@@ -219,7 +219,7 @@ fn a_display_with_applets_of_its_own() {
     });
     remove(&settings, "Search");
     wait_until("Search to go from the second display only", || {
-        first_on("HEADLESS-2") == Some(placed("start", "workspace-dots"))
+        first_on("HEADLESS-2") == Some(placed("start", "workspace-bars"))
             && first_on("") == Some(placed("start", "search"))
     });
 }
@@ -1287,7 +1287,7 @@ fn an_applet_put_in_while_the_page_is_open() {
 }
 
 fn row_step(settings: &Settings) -> i32 {
-    settings.view(&[], Role::Panel, "Workspace Dots").y
+    settings.view(&[], Role::Panel, "Workspace Bars").y
         - settings.view(&[], Role::Panel, "Search").y
 }
 
@@ -1311,7 +1311,7 @@ fn the_rows_make_way_for_one_dragged() {
         (search.0 + row_step(&settings), search.1),
     );
     compositor.hold_dragged(handle(&settings, "Search"), above_tray(&settings));
-    wait_until("Workspace Dots where Search was", || {
+    wait_until("Workspace Bars where Search was", || {
         band(&compositor.screenshot(), search) == workspaces
     });
     compositor.release();

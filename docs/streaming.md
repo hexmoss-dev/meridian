@@ -51,8 +51,8 @@ Faster themselves, or say that the computer's encoder has one quality.
 
 Each computer streamed from has a workspace of its own after the client's last, ringed in
 the accent in the overview, with the computer's name and how well the stream arrives under
-it, and shown as a ringed dot after a gap in the panel's Workspace Dots and Workspaces
-applets. Windows pinned to every workspace stay hidden while viewing a stream. While a
+it, and shown ringed in the accent after a gap in the panel's Workspace Bars,
+Workspace Dots, and Workspaces applets. Windows pinned to every workspace stay hidden while viewing a stream. While a
 connected stream is shown, everything goes to the computer, including three- and four-finger
 touchpad gestures and the top edge of a touchscreen, except five fingers on a touchpad or
 touchscreen, which swipe up to open the overview and across to go to the workspace before.
