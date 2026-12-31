@@ -7,8 +7,8 @@ use std::{
 
 use meridian::{
     control::{
-        Fake, KeyAction, PointerAction, Request, Sandbox as Identity, Switch, TouchAction,
-        WorkspaceTarget,
+        Fake, KeyAction, PointerAction, Request, Response, Sandbox as Identity, Switch,
+        TouchAction, WorkspaceTarget,
     },
     settings::Animations,
 };
@@ -18,7 +18,8 @@ use wayland_protocols::{
     xdg::shell::client::xdg_toplevel::XdgToplevel,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
 };
 
 use meridian_testing::sandbox::{self, APP_ID, ENGINE, INSTANCE_ID, Sandbox, globals};
@@ -457,6 +458,296 @@ fn a_layer_grant_bound_to_an_app_id_cannot_be_stolen_and_forged_serials_do_not_s
     session.settle();
     assert!(session.window(beta_id).focused);
     assert!(session.window(alpha_id).attention);
+}
+
+fn open_desktop_menu_layer(session: &Session, menu: bool) -> Running {
+    session.open(
+        Solid::new("desktop", 0x202020)
+            .layered(Layered {
+                layer: Layer::Bottom,
+                anchor: Anchor::all(),
+                keyboard: KeyboardInteractivity::OnDemand,
+                popup: menu,
+                menu,
+                ..Layered::default()
+            })
+            .with_input(),
+    )
+}
+
+fn click_layer_at(session: &Session, layer: &Running, x: i32, y: i32, label: &str) -> u32 {
+    let mark = layer.heard().mark();
+    session.click(x, y);
+    let Heard::Pressed { serial } = layer
+        .heard()
+        .wait_since(mark, label, |heard| matches!(heard, Heard::Pressed { .. }))
+    else {
+        unreachable!()
+    };
+    serial
+}
+
+fn park_alpha_on_workspace_two(
+    session: &Session,
+    alpha_id: meridian::WindowId,
+    beta_id: meridian::WindowId,
+) {
+    session.request(Request::MoveToWorkspace {
+        window: alpha_id,
+        workspace: WorkspaceTarget::Number(2),
+    });
+    session.focus(beta_id);
+    session.settle();
+}
+
+#[test]
+fn a_desktop_menu_click_without_a_token_restores_and_focuses_an_existing_window() {
+    let session = Session::start();
+    let desktop = open_desktop_menu_layer(&session, true);
+    let [(alpha, alpha_id), (beta, beta_id)] = side_by_side(&session);
+    session.settle();
+
+    let alpha_old_serial = click(&session, &alpha, alpha_id);
+    let beta_old_serial = click(&session, &beta, beta_id);
+    session.request(Request::Minimize(alpha_id, Switch::On));
+    wait_until(|| session.window(alpha_id).minimized, "alpha minimized");
+
+    open_desktop_popup(&session, &desktop);
+
+    click_layer_at(&session, &desktop, 60, 60, "the desktop menu click");
+    let self_token = handoff::token(&surface(&alpha), Some(alpha_old_serial));
+    handoff::activate(&surface(&alpha), &self_token);
+    wait_until(
+        || !session.window(alpha_id).minimized && session.window(alpha_id).focused,
+        "alpha unminimized and focused from desktop menu",
+    );
+
+    let beta_token = handoff::token(&surface(&beta), Some(beta_old_serial));
+    handoff::activate(&surface(&beta), &beta_token);
+    session.settle();
+    assert!(session.window(alpha_id).focused);
+    assert!(session.window(beta_id).attention);
+
+    // Occluded on the same workspace.
+    session.focus(beta_id);
+    session.settle();
+    click_layer_at(&session, &desktop, 60, 60, "the desktop menu click");
+    let occluded_token = handoff::token(&surface(&alpha), Some(alpha_old_serial));
+    handoff::activate(&surface(&alpha), &occluded_token);
+    wait_until(
+        || session.window(alpha_id).focused,
+        "occluded alpha focused from desktop menu",
+    );
+}
+
+#[test]
+fn a_desktop_menu_click_during_show_desktop_restores_and_focuses_an_existing_window() {
+    let session = Session::start();
+    let desktop = open_desktop_menu_layer(&session, true);
+    let [(alpha, alpha_id), (_beta, _beta_id)] = side_by_side(&session);
+    session.settle();
+
+    let alpha_old_serial = click(&session, &alpha, alpha_id);
+    session.chord(&["Super_L", "d"]);
+    wait_until(|| !session.window(alpha_id).focused, "show desktop active");
+
+    open_desktop_popup(&session, &desktop);
+    click_layer_at(&session, &desktop, 60, 60, "the desktop menu click");
+    let show_desktop_token = handoff::token(&surface(&alpha), Some(alpha_old_serial));
+    handoff::activate(&surface(&alpha), &show_desktop_token);
+    wait_until(
+        || session.window(alpha_id).focused,
+        "alpha restored from show desktop via desktop menu",
+    );
+}
+
+#[test]
+fn a_desktop_menu_click_on_workspace_two_focuses_workspace_one_and_handles_cold_start() {
+    let session = Session::start();
+    let desktop = open_desktop_menu_layer(&session, true);
+    let [(alpha, alpha_id), (beta, beta_id)] = side_by_side(&session);
+    session.settle();
+
+    let alpha_old_serial = click(&session, &alpha, alpha_id);
+    let beta_old_serial = click(&session, &beta, beta_id);
+
+    // Occupied workspace 2 (beta focused on WS 2, alpha on WS 1).
+    session.request(Request::MoveToWorkspace {
+        window: beta_id,
+        workspace: WorkspaceTarget::Number(2),
+    });
+    session.focus(beta_id);
+    session.settle();
+    open_desktop_popup(&session, &desktop);
+    click_layer_at(&session, &desktop, 60, 60, "the desktop menu click");
+    let stale_token = handoff::token(&surface(&alpha), Some(alpha_old_serial));
+    handoff::activate(&surface(&alpha), &stale_token);
+    wait_until(
+        || {
+            session.window(alpha_id).focused
+                && matches!(
+                    session.request(Request::Workspaces(None)),
+                    Response::Workspaces { active: 1, .. }
+                )
+        },
+        "alpha on workspace 1 focused from occupied workspace 2 desktop menu",
+    );
+
+    // Fresh desktop layer on empty workspace 2 with serialless token.
+    drop(desktop);
+    let desktop = open_desktop_menu_layer(&session, true);
+    session.request(Request::MoveToWorkspace {
+        window: beta_id,
+        workspace: WorkspaceTarget::Number(1),
+    });
+    assert!(matches!(
+        session.request(Request::Workspaces(Some(2))),
+        Response::Workspaces { active: 2, .. }
+    ));
+    session.settle();
+    open_desktop_popup(&session, &desktop);
+    click_layer_at(&session, &desktop, 60, 60, "the desktop menu click");
+    let serialless = handoff::token(&surface(&alpha), None);
+    handoff::activate(&surface(&alpha), &serialless);
+    wait_until(
+        || {
+            session.window(alpha_id).focused
+                && matches!(
+                    session.request(Request::Workspaces(None)),
+                    Response::Workspaces { active: 1, .. }
+                )
+        },
+        "alpha on workspace 1 focused from empty workspace 2 desktop menu",
+    );
+
+    // Cold start after desktop menu click focuses the new window and leaves no stray grant.
+    click_layer_at(&session, &desktop, 60, 60, "the desktop menu click");
+    let (_gamma, gamma_win) = session.open_window(Solid::new("gamma", 0x30A040).with_input());
+    wait_until(
+        || session.window(gamma_win.id).focused,
+        "cold-started gamma focused",
+    );
+    let beta_token = handoff::token(&surface(&beta), Some(beta_old_serial));
+    handoff::activate(&surface(&beta), &beta_token);
+    session.settle();
+    assert!(session.window(gamma_win.id).focused);
+    assert!(session.window(beta_id).attention);
+}
+
+fn open_desktop_popup(session: &Session, desktop: &Running) {
+    let mark = desktop.heard().mark();
+    let (width, height) = session.size;
+    session.click(width - 50, height - 50);
+    desktop
+        .heard()
+        .wait_since(mark, "the desktop popup", |heard| {
+            *heard == Heard::PopupShown
+        });
+    session.settle();
+}
+
+fn open_top_bar(session: &Session) -> Running {
+    session.open(
+        Solid::new("bar", 0x202020)
+            .size(0, 30)
+            .layered(Layered {
+                anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+                zone: 30,
+                ..Layered::default()
+            })
+            .with_input(),
+    )
+}
+
+#[test]
+fn a_desktop_menu_grant_rejects_forged_serials_and_clears_on_dismiss_titlebar_or_key() {
+    let session = Session::start();
+    let desktop = open_desktop_menu_layer(&session, true);
+    let bar = open_top_bar(&session);
+    let [(alpha, alpha_id), (beta, beta_id)] = side_by_side(&session);
+    session.settle();
+
+    let alpha_old_serial = click(&session, &alpha, alpha_id);
+    park_alpha_on_workspace_two(&session, alpha_id, beta_id);
+    open_desktop_popup(&session, &desktop);
+
+    let menu_serial = click_layer_at(&session, &desktop, 60, 60, "the desktop menu click");
+    let forged = handoff::token(&surface(&alpha), Some(menu_serial + 999));
+    handoff::activate(&surface(&alpha), &forged);
+    session.settle();
+    assert!(session.window(beta_id).focused);
+    assert!(session.window(alpha_id).attention);
+
+    click_layer_at(&session, &desktop, 60, 60, "the desktop menu click");
+    let beta_win = session.window(beta_id);
+    session.click(beta_win.x + 60, beta_win.y + 80);
+    session.settle();
+    let after_dismiss = handoff::token(&surface(&alpha), Some(alpha_old_serial));
+    handoff::activate(&surface(&alpha), &after_dismiss);
+    session.settle();
+    assert!(session.window(beta_id).focused);
+    assert!(!session.window(alpha_id).focused);
+
+    // Refocus beta after the OnDemand desktop layer held keyboard focus across dismiss.
+    click(&session, &beta, beta_id);
+    click_layer_at(&session, &bar, 400, 15, "the bar click");
+    session.click(beta_win.x + 60, beta_win.y + 8);
+    session.settle();
+    let after_titlebar = handoff::token(&surface(&alpha), Some(alpha_old_serial));
+    handoff::activate(&surface(&alpha), &after_titlebar);
+    session.settle();
+    assert!(session.window(beta_id).focused);
+    assert!(!session.window(alpha_id).focused);
+
+    click_layer_at(&session, &bar, 400, 15, "the bar click");
+    let mark = beta.heard().mark();
+    session.key("a", KeyAction::Tap);
+    beta.heard().wait_since(mark, "the key", |heard| {
+        matches!(heard, Heard::Key { pressed: true, .. })
+    });
+    let stale_after_key = handoff::token(&surface(&alpha), Some(alpha_old_serial));
+    handoff::activate(&surface(&alpha), &stale_after_key);
+    session.settle();
+    assert!(session.window(beta_id).focused);
+    assert!(!session.window(alpha_id).focused);
+}
+
+#[test]
+fn a_single_click_on_an_on_demand_desktop_layer_grants_activation_and_respects_bound_grants() {
+    let session = Session::start();
+    let desktop = open_desktop_menu_layer(&session, false);
+    let bar = open_top_bar(&session);
+    let bar_surface = surface(&bar);
+    let [(alpha, alpha_id), (_beta, beta_id)] = side_by_side(&session);
+    session.settle();
+
+    let alpha_old_serial = click(&session, &alpha, alpha_id);
+    park_alpha_on_workspace_two(&session, alpha_id, beta_id);
+    assert!(session.window(beta_id).focused);
+
+    let (width, height) = session.size;
+    click_layer_at(
+        &session,
+        &desktop,
+        width - 50,
+        height - 50,
+        "the desktop click",
+    );
+    let self_token = handoff::token(&surface(&alpha), Some(alpha_old_serial));
+    handoff::activate(&surface(&alpha), &self_token);
+    wait_until(
+        || session.window(alpha_id).focused,
+        "alpha focused from single click on OnDemand desktop layer",
+    );
+
+    park_alpha_on_workspace_two(&session, alpha_id, beta_id);
+    let serial = click_layer_at(&session, &bar, 400, 15, "the bar click");
+    let _gamma_grant = handoff::token_for_app(&bar_surface, Some(serial), "gamma");
+    let alpha_token = handoff::token(&surface(&alpha), Some(alpha_old_serial));
+    handoff::activate(&surface(&alpha), &alpha_token);
+    session.settle();
+    assert!(session.window(beta_id).focused);
+    assert!(!session.window(alpha_id).focused);
 }
 
 #[test]

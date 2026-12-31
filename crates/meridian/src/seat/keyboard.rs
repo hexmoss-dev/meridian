@@ -528,6 +528,7 @@ impl State {
             KeyState::Pressed => wl_keyboard::KeyState::Pressed,
             KeyState::Released => wl_keyboard::KeyState::Released,
         };
+        let mut pressed_surface = None;
         match keyboard.grab.as_ref().filter(|_| !locked) {
             Some(Grab::Method(grab)) => {
                 grab.key(serial.into(), time.millis(), code.raw() - 8, wayland_state);
@@ -550,12 +551,16 @@ impl State {
                     serials::note(focus, serial);
                     if state == KeyState::Pressed {
                         keyboard.last_press = Some((serial, focus.clone()));
+                        pressed_surface = Some(focus.clone());
                     }
                 }
             }
         }
         if changed.modifiers {
             keyboard.send_modifiers(serial, locked);
+        }
+        if let Some(surface) = pressed_surface {
+            self.note_layer_press(&surface, serial);
         }
     }
 

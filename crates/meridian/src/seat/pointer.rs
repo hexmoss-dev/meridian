@@ -443,11 +443,16 @@ impl State {
     }
 
     fn note_press(&mut self, serial: Serial) {
-        let pointer = &mut self.seat.pointer;
-        pointer.press = Some(Press {
+        let focus = self.seat.pointer.focus.clone();
+        let location = self.seat.pointer.location;
+        match &focus {
+            Some((surface, _)) => self.note_layer_press(surface, serial),
+            None => self.clear_layer_press(),
+        }
+        self.seat.pointer.press = Some(Press {
             serial,
-            focus: pointer.focus.clone(),
-            location: pointer.location,
+            focus,
+            location,
         });
     }
 

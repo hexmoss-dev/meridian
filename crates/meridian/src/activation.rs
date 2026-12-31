@@ -18,7 +18,8 @@ use wayland_protocols::xdg::activation::v1::server::{
     xdg_activation_v1::{self, XdgActivationV1},
 };
 use wayland_server::{
-    Client, DataInit, DisplayHandle, New, Resource, protocol::wl_surface::WlSurface,
+    Client, DataInit, DisplayHandle, New, Resource, backend::ClientId,
+    protocol::wl_surface::WlSurface,
 };
 
 use crate::{
@@ -32,10 +33,10 @@ use crate::{
 
 const VERSION: u32 = 1;
 pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(10);
-/// How long an unused token minted from a desktop layer press (such as a tray
-/// icon or its menu) grants focus to an app that asks to activate without
-/// forwarding the token; 2 s covers D-Bus delivery and slow app wakeup while
-/// expiring quickly when a menu action does not raise a window.
+/// How long a desktop layer press (a panel, dock, desktop surface, or its
+/// menu) grants focus to an app that activates without a forwarded token;
+/// 2 s covers D-Bus delivery and slow app wakeup while expiring quickly when
+/// an action raises no window.
 const LAYER_GRANT_LIFETIME: Duration = Duration::from_secs(2);
 const KEPT: usize = 64;
 
@@ -47,6 +48,16 @@ pub fn create_global(display: &DisplayHandle) {
 #[derive(Debug, Default)]
 pub struct Tokens {
     given: VecDeque<Token>,
+    last_layer_press: Option<LayerPress>,
+}
+
+#[derive(Debug)]
+struct LayerPress {
+    serial: Serial,
+    client: ClientId,
+    made: Instant,
+    focused: Option<WindowId>,
+    implicit: bool,
 }
 
 #[derive(Debug)]
@@ -55,8 +66,24 @@ struct Token {
     made: Instant,
     for_input: bool,
     had_serial: bool,
+    serial_sent: bool,
+    requester: Option<ClientId>,
     layer_press: Option<Serial>,
     app_id: Option<String>,
+}
+
+impl Token {
+    fn can_claim_layer_grant(&self, surface: &WlSurface) -> bool {
+        if self.made.elapsed() >= TOKEN_LIFETIME {
+            return false;
+        }
+        if !self.had_serial {
+            return true;
+        }
+        self.serial_sent
+            && self.requester.is_some()
+            && self.requester == surface.client().map(|client| client.id())
+    }
 }
 
 impl State {
@@ -83,12 +110,41 @@ impl State {
                 .is_some_and(|root| self.layer_of(&root).is_some())
     }
 
+    pub(crate) fn note_layer_press(&mut self, surface: &WlSurface, serial: Serial) {
+        if self.locked() || !self.is_layer_surface(surface) {
+            self.activation.last_layer_press = None;
+            return;
+        }
+        let focused = self.focused();
+        self.activation.last_layer_press = surface.client().map(|client| LayerPress {
+            serial,
+            client: client.id(),
+            made: Instant::now(),
+            focused,
+            implicit: true,
+        });
+    }
+
+    pub(crate) fn clear_layer_press(&mut self) {
+        self.activation.last_layer_press = None;
+    }
+
+    fn recorded_layer_press(&self, token: &XdgActivationTokenV1, serial: Serial) -> bool {
+        let Some(client) = token.client() else {
+            return false;
+        };
+        self.activation
+            .last_layer_press
+            .as_ref()
+            .is_some_and(|press| press.serial == serial && press.client == client.id())
+    }
+
     fn layer_press(&self, token: &XdgActivationTokenV1, serial: Serial) -> Option<Serial> {
         let ours = |surface: &WlSurface| surface.id().same_client_as(&token.id());
         let from_layer = |surface: &WlSurface| ours(surface) && self.is_layer_surface(surface);
-        let pressed = self
-            .newest_press()
-            .is_some_and(|(pressed, surface)| pressed == serial && from_layer(surface));
+        let pressed = self.newest_press().is_some_and(|(pressed, surface)| {
+            pressed == serial && (from_layer(surface) || self.recorded_layer_press(token, serial))
+        });
         let focused = self.seat.keyboard.current_focus().is_some_and(from_layer);
         (pressed || focused).then_some(serial)
     }
@@ -104,25 +160,37 @@ impl State {
             .unwrap_or_default();
         let newest = self.newest_press().map(|(serial, _)| serial);
         let last_enter = self.seat.keyboard.last_focus_change();
+        let fresh_layer_serial = |serial: Serial| {
+            newest == Some(serial)
+                && last_enter.is_none_or(|entered| serial.is_no_older_than(entered))
+        };
         let tokens = &mut self.activation.given;
-        let Some(at) = tokens.iter().rposition(|token| {
+        if let Some(at) = tokens.iter().rposition(|token| {
             token.for_input
                 && token.made.elapsed() < LAYER_GRANT_LIFETIME
                 && token
                     .app_id
                     .as_deref()
                     .is_none_or(|wanted| crate::autostart::matches_name(&window_app, wanted))
-                && token.layer_press.is_some_and(|serial| {
-                    newest == Some(serial)
-                        && last_enter.is_none_or(|entered| serial.is_no_older_than(entered))
-                })
-        }) else {
+                && token.layer_press.is_some_and(fresh_layer_serial)
+        }) {
+            if let Some(token) = tokens.remove(at) {
+                self.complete_activation_launch(&token.name, Instant::now());
+            }
+            return true;
+        }
+        let focused = self.focused();
+        let Some(press) = self.activation.last_layer_press.as_mut() else {
             return false;
         };
-        let removed = tokens.remove(at);
-        if let Some(token) = removed {
-            self.complete_activation_launch(&token.name, Instant::now());
+        if !press.implicit
+            || press.focused != focused
+            || press.made.elapsed() >= LAYER_GRANT_LIFETIME
+            || !fresh_layer_serial(press.serial)
+        {
+            return false;
         }
+        press.implicit = false;
         true
     }
 
@@ -165,7 +233,7 @@ impl State {
             Some(token) if token.for_input && token.made.elapsed() < TOKEN_LIFETIME => {
                 self.activate_window(id);
             }
-            Some(token) if !token.had_serial && token.made.elapsed() < TOKEN_LIFETIME => {
+            Some(token) if token.can_claim_layer_grant(surface) => {
                 if self.take_layer_grant(id) {
                     self.activate_window(id);
                 } else {
@@ -262,11 +330,21 @@ impl Requests<XdgActivationTokenV1> for Asking {
                 self.given.store(true, Ordering::Relaxed);
                 let serial = *self.serial.lock().expect("the token's serial");
                 let app_id = self.app_id.lock().expect("the token's app_id").clone();
+                let serial_sent = serial.is_some_and(|serial| serials::sent(resource, serial));
                 let for_input = serial.is_some_and(|serial| state.for_input(resource, serial));
                 let layer_press = for_input
                     .then_some(serial)
                     .flatten()
                     .and_then(|serial| state.layer_press(resource, serial));
+                if let Some(press_serial) = layer_press
+                    && let Some(recorded) = state.activation.last_layer_press.as_mut()
+                    && (recorded.serial == press_serial
+                        || resource
+                            .client()
+                            .is_some_and(|client| recorded.client == client.id()))
+                {
+                    recorded.implicit = false;
+                }
                 if !state.locked()
                     && for_input
                     && let Some(app_id) = app_id.as_deref()
@@ -287,6 +365,8 @@ impl Requests<XdgActivationTokenV1> for Asking {
                     made: now,
                     for_input,
                     had_serial: serial.is_some(),
+                    serial_sent,
+                    requester: resource.client().map(|client| client.id()),
                     layer_press,
                     app_id,
                 });

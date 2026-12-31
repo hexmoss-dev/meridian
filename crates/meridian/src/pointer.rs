@@ -432,14 +432,14 @@ impl State {
             self.overview_button(state == ButtonState::Pressed);
             return;
         }
-        let serial = Serial::next();
         match state {
             ButtonState::Pressed if !self.seat.pointer.is_grabbed() => {
-                if self.press(button, serial) {
+                if self.press(button) {
+                    self.clear_layer_press();
                     // Taken by the compositor: the grab, if one began, still
                     // counts the button as held.
                     if self.seat.pointer.is_grabbed() {
-                        self.pointer_button_motion(button, state, serial, time);
+                        self.pointer_button_motion(button, state, Serial::next(), time);
                     }
                     self.pointer_frame();
                     return;
@@ -455,6 +455,8 @@ impl State {
             }
             ButtonState::Pressed => {}
         }
+        // Allocated after `press` so focus changes from the click carry an earlier serial.
+        let serial = Serial::next();
         self.pointer_button_motion(button, state, serial, time);
         self.pointer_frame();
     }
@@ -474,6 +476,9 @@ impl State {
             .is_some_and(|(menu, (surface, _))| menu.id().same_client_as(&surface.id()));
         if inside {
             return false;
+        }
+        if open {
+            self.clear_layer_press();
         }
         self.release_menus(time);
         open
@@ -670,7 +675,7 @@ impl State {
         }
     }
 
-    fn press(&mut self, button: u32, serial: Serial) -> bool {
+    fn press(&mut self, button: u32) -> bool {
         let point = self.shell.pointer;
         if self.locked() {
             self.press_lock(point);
@@ -702,7 +707,7 @@ impl State {
             && let Some((id, edges)) = self.resize_target_at(point, self.press_reach())
         {
             self.focus(Some(id));
-            self.start_resize(id, edges, serial, point);
+            self.start_resize(id, edges, Serial::next(), point);
             return true;
         }
         let Some((id, surface)) = self.window_under(point) else {
@@ -729,9 +734,9 @@ impl State {
         };
         if super_held && (button == BTN_LEFT || button == resize_button) {
             if button == BTN_LEFT {
-                self.start_move(id, serial, point, false);
+                self.start_move(id, Serial::next(), point, false);
             } else if let Some(frame) = self.shell.window(id).map(Window::frame) {
-                self.start_resize(id, Edges::nearest(frame, point), serial, point);
+                self.start_resize(id, Edges::nearest(frame, point), Serial::next(), point);
             }
             return true;
         }
@@ -766,7 +771,7 @@ impl State {
             }
             _ => {
                 self.last_titlebar_click = Some((id, now));
-                self.start_move(id, serial, point, self.pointer_is_touch());
+                self.start_move(id, Serial::next(), point, self.pointer_is_touch());
             }
         }
         true
