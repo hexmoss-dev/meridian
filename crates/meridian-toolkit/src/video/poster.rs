@@ -74,8 +74,8 @@ impl PosterFrame {
 /// pixels along with its display [`Transform`] and duration.
 ///
 /// Decodes on the CPU first (`libavcodec` / `openh264` / `libde265` / `libvpx` /
-/// `dav1d`), falling back to hardware decode (V4L2 M2M or Vulkan Video) when
-/// software decode is unavailable or rejects a profile.
+/// `dav1d`), falling back to hardware decode (V4L2 M2M, Vulkan Video, or
+/// VA-API) when software decode is unavailable or rejects a profile.
 ///
 /// Performs synchronous disk I/O and decoding; call from a background thread or
 /// [`crate::Sender::spawn`].
@@ -139,32 +139,37 @@ fn try_hardware_poster(
     file: &mut std::fs::File,
     size: (u32, u32),
 ) -> Result<Option<PosterFrame>, VideoError> {
-    let Some(nal_codec) = index.video.codec.as_nal_codec() else {
-        return Ok(None);
-    };
+    let codec = index.video.codec;
     let largest = index.video.largest_packet_bytes();
     let mut first_packet = Vec::new();
     index
         .read_video_packet(file, 0, true, &mut first_packet)
         .map_err(|err| VideoError::Media(ArcError::new(err)))?;
-    let v4l2_compatible =
-        meridian_media::nal::annex_b_is_8bit_420(nal_codec, &first_packet) != Some(false);
-    if v4l2_compatible
-        && let Ok(mut v4l2) = meridian_media::decode::v4l2::V4l2::open(nal_codec, size, largest)
-        && let Ok(poster) = decode_first_poster(&mut v4l2, index, file)
-    {
-        return Ok(Some(poster));
-    }
-    if let Some(mut vulkan) = worker::open_vulkan_decoder(
-        nal_codec,
-        &first_packet,
-        largest,
-        meridian_media::video_decode::Output::Rgb,
-    ) && let Ok(poster) = decode_first_vulkan_poster(&mut vulkan, index, file)
-    {
-        return Ok(Some(poster));
-    }
-    Ok(None)
+    worker::select_hardware_first(
+        |kind| match kind {
+            worker::HardwareDecoderKind::V4l2 => {
+                let mut v4l2 = worker::open_v4l2_decoder(codec, size, largest, &first_packet)?;
+                decode_first_poster(&mut v4l2, index, file).ok().map(Some)
+            }
+            worker::HardwareDecoderKind::Vulkan => {
+                let mut vulkan = worker::open_vulkan_decoder(
+                    codec,
+                    &first_packet,
+                    largest,
+                    meridian_media::video_decode::Output::Rgb,
+                    None,
+                )?;
+                decode_first_vulkan_poster(&mut vulkan, index, file)
+                    .ok()
+                    .map(Some)
+            }
+            worker::HardwareDecoderKind::Vaapi => {
+                let mut vaapi = worker::open_vaapi_decoder(codec, None)?;
+                decode_first_poster(&mut vaapi, index, file).ok().map(Some)
+            }
+        },
+        || Ok(None),
+    )
 }
 
 fn decode_first_vulkan_poster(
@@ -366,10 +371,10 @@ fn read_dmabuf_poster(
             stride: *stride,
         });
     }
-    let color_matrix = if planes.height >= 720 {
-        crate::camera::CameraColorMatrix::Bt709
-    } else {
-        crate::camera::CameraColorMatrix::Bt601
+    let color_matrix = match planes.encoding.matrix {
+        meridian_media::gpu::YuvMatrix::Bt601 => crate::camera::CameraColorMatrix::Bt601,
+        meridian_media::gpu::YuvMatrix::Bt2020 => crate::camera::CameraColorMatrix::Bt2020,
+        _ => crate::camera::CameraColorMatrix::Bt709,
     };
     let frame = crate::camera::CameraFrame {
         width: planes.width,
@@ -380,7 +385,7 @@ fn read_dmabuf_poster(
             modifier: planes.modifier,
             planes: cam_planes,
             color_matrix,
-            full_range: false,
+            full_range: planes.encoding.full_range,
         },
         release: None,
     };

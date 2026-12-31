@@ -13,7 +13,8 @@ use rustix::event::PollFlags;
 
 use super::{
     AUDIO_RESYNC_THRESHOLD, Command, FeedOutcome, PlaybackCore, PollOutcome, apply_mute_command,
-    apply_rate_command, apply_volume_command, coalesce_commands, poll_decoder, push_decoded_slot,
+    apply_rate_command, apply_volume_command, coalesce_commands, dmabuf_slot_supported,
+    poll_decoder, push_decoded_slot,
 };
 use crate::video::VideoError;
 
@@ -31,6 +32,13 @@ enum TakeOutcome {
     Frame(usize, u64),
     Pending,
     Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotDecision {
+    Ready(usize, u64),
+    Retry,
+    Stop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -220,6 +228,9 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
         }
         self.reanchor_after_io_stall(before_io, clock_before_io);
         let Some((slot, pts_us)) = self.core.pending_frame else {
+            if !self.core.queued_commands.is_empty() {
+                return true;
+            }
             self.handle_missing_frame();
             return true;
         };
@@ -475,6 +486,7 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
         {
             let _ = dec.give_back(slot);
         }
+        self.core.pusher.cancel_pending_frame();
         self.reclaim_released();
         if !self
             .backend
@@ -485,19 +497,39 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
         self.present_seek_frame(clamped, scrub_gen);
     }
 
-    fn present_seek_frame(&mut self, clamped: Duration, scrub_gen: Option<u64>) {
+    fn decode_seek_target(
+        &mut self,
+        clamped: Duration,
+    ) -> (Option<(usize, Duration)>, Option<Duration>) {
         let mut shown = None;
+        let mut last_skipped_pts = None;
         while let Some((slot, pts_us)) = self.decode_next_frame() {
             let pts = Duration::from_micros(pts_us);
-            if let Some((prev_slot, _)) = shown.replace((slot, pts))
-                && let Some(dec) = self.backend.decoder_mut()
-            {
-                let _ = dec.give_back(prev_slot);
-            }
-            if pts >= clamped {
-                break;
+            let keep = pts >= clamped
+                || !self.backend.decoder().is_some_and(|dec| {
+                    matches!(dec.buffers(), meridian_media::decode::DecodeBuffers::Shm(_))
+                });
+            if keep {
+                if let Some((prev_slot, _)) = shown.replace((slot, pts))
+                    && let Some(dec) = self.backend.decoder_mut()
+                {
+                    let _ = dec.give_back(prev_slot);
+                }
+                if pts >= clamped {
+                    break;
+                }
+            } else {
+                last_skipped_pts = Some(pts);
+                if let Some(dec) = self.backend.decoder_mut() {
+                    let _ = dec.give_back(slot);
+                }
             }
         }
+        (shown, last_skipped_pts)
+    }
+
+    fn present_seek_frame(&mut self, clamped: Duration, scrub_gen: Option<u64>) {
+        let (shown, last_skipped_pts) = self.decode_seek_target(clamped);
         if !self.core.is_active() {
             if let Some((slot, _)) = shown
                 && let Some(dec) = self.backend.decoder_mut()
@@ -517,7 +549,7 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             self.push_slot(slot);
             pts
         } else {
-            clamped
+            last_skipped_pts.unwrap_or(clamped)
         };
         self.core.clock.seek(landed, Instant::now());
         if let Some(output) = &self.core.audio_output {
@@ -662,6 +694,27 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
         true
     }
 
+    fn decoded_slot_supported(&self, slot: usize) -> bool {
+        self.backend
+            .decoder()
+            .is_none_or(|dec| dmabuf_slot_supported(dec, slot, &self.core.pusher))
+    }
+
+    fn accept_or_fallback_slot(&mut self, slot: usize, pts_us: u64) -> SlotDecision {
+        if self.decoded_slot_supported(slot) {
+            return SlotDecision::Ready(slot, pts_us);
+        }
+        if let Some(dec) = self.backend.decoder_mut() {
+            let _ = dec.give_back(slot);
+        }
+        if self.backend.fallback_to_cpu(&mut self.core) {
+            return SlotDecision::Retry;
+        }
+        self.core
+            .set_error(VideoError::UnsupportedPixelFormat.to_string());
+        SlotDecision::Stop
+    }
+
     pub(in crate::video) fn decode_next_frame(&mut self) -> Option<(usize, u64)> {
         loop {
             if self.should_abort_decode() {
@@ -669,7 +722,13 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             }
             self.reclaim_released();
             match self.take_decoded_frame() {
-                TakeOutcome::Frame(slot, pts_us) => return Some((slot, pts_us)),
+                TakeOutcome::Frame(slot, pts_us) => {
+                    match self.accept_or_fallback_slot(slot, pts_us) {
+                        SlotDecision::Ready(slot, pts) => return Some((slot, pts)),
+                        SlotDecision::Retry => continue,
+                        SlotDecision::Stop => return None,
+                    }
+                }
                 TakeOutcome::Failed if self.backend.fallback_to_cpu(&mut self.core) => continue,
                 TakeOutcome::Failed => return None,
                 TakeOutcome::Pending => {}
@@ -677,13 +736,29 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             if !self.core.eof_flushed {
                 match self.backend.feed_next_video(&mut self.core) {
                     FeedOutcome::Accepted => continue,
+                    FeedOutcome::Full => {
+                        if let Some(dec) = self.backend.decoder_mut() {
+                            self.core.wait_on_full_decoder(dec);
+                        }
+                        if self.core.playing
+                            && self.pull_commands()
+                            && !self.core.queued_commands.is_empty()
+                        {
+                            return None;
+                        }
+                        continue;
+                    }
                     FeedOutcome::Failed if self.backend.fallback_to_cpu(&mut self.core) => continue,
                     FeedOutcome::EndOfInput if self.flush_decoder_eof() => continue,
                     FeedOutcome::Failed | FeedOutcome::EndOfInput => return None,
                 }
             }
-            if let Some(frame) = self.drain_eof_frame() {
-                return Some(frame);
+            if let Some((slot, pts_us)) = self.drain_eof_frame() {
+                match self.accept_or_fallback_slot(slot, pts_us) {
+                    SlotDecision::Ready(slot, pts) => return Some((slot, pts)),
+                    SlotDecision::Retry => continue,
+                    SlotDecision::Stop => return None,
+                }
             }
             if !self.core.has_presented_frame
                 && !self.core.stopped
@@ -725,7 +800,7 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             self.core.decoder_gen,
             &self.core.pusher,
             &self.core.release_tx,
-            &self.core.shm_pool,
+            &mut self.core.shm_slots,
             &mut self.core.dmabuf_slots,
         );
     }

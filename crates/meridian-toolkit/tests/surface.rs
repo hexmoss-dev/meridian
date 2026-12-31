@@ -950,3 +950,87 @@ fn escape_dismisses_layer_popup_opened_without_prior_input_without_reaching_focu
     })
     .expect("the thread's own loop");
 }
+
+#[test]
+fn shm_slot_v20_uploads_in_place_and_releases_buffer() {
+    use std::{
+        io::{Seek, SeekFrom, Write},
+        os::fd::OwnedFd,
+        sync::Arc,
+    };
+
+    struct VideoStage {
+        sink: meridian_toolkit::FrameSink,
+    }
+
+    impl Component for VideoStage {
+        type Message = ();
+
+        fn update(&mut self, (): ()) {}
+
+        fn view(&self, _: &Context) -> Vec<Surface<()>> {
+            vec![window(
+                "shm-slot",
+                WindowOptions::new().title("ShmSlot").size(120, 120),
+                meridian_toolkit::frame_sink(&self.sink),
+            )]
+        }
+    }
+
+    let session = Session::start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).unwrap();
+        let sink = display.frame_sink();
+        let pusher = sink.pusher();
+        let _app = Running::new(&display, |_| VideoStage { sink: sink.clone() });
+
+        let mut win_id = None;
+        run_until("shm slot window mapped", || {
+            win_id = compositor
+                .windows()
+                .into_iter()
+                .find(|w| w.title == "ShmSlot")
+                .map(|w| w.id);
+            win_id.is_some()
+        });
+        let win_id = win_id.unwrap();
+        compositor.move_window(win_id, 100, 100);
+        compositor.settle();
+
+        let (width, height) = (64_u32, 64_u32);
+        let stride = width * 4;
+        let mut backing = tempfile::tempfile().expect("backing shm file");
+        let blue_bgrx: Vec<u8> = [0xFF_u8, 0x00, 0x00, 0xFF].repeat((width * height) as usize);
+        backing.write_all(&blue_bgrx).expect("write blue");
+        let fd = OwnedFd::from(backing.try_clone().expect("clone shm fd"));
+        assert!(pusher.register_shm_slot(0, fd, width, height, stride));
+
+        let released_one = Arc::new(AtomicBool::new(false));
+        let flag_one = Arc::clone(&released_one);
+        assert!(pusher.present_shm_slot(0, move || {
+            flag_one.store(true, Ordering::SeqCst);
+        }));
+        run_until("first v20 shm slot frame painted and released", || {
+            released_one.load(Ordering::SeqCst)
+                && compositor.screenshot().pixel(160, 160) == [0, 0, 0xFF]
+        });
+
+        let green_bgrx: Vec<u8> = [0x00_u8, 0xFF, 0x00, 0xFF].repeat((width * height) as usize);
+        backing.seek(SeekFrom::Start(0)).expect("rewind");
+        backing.write_all(&green_bgrx).expect("write green");
+        let released_two = Arc::new(AtomicBool::new(false));
+        let flag_two = Arc::clone(&released_two);
+        assert!(pusher.present_shm_slot(0, move || {
+            flag_two.store(true, Ordering::SeqCst);
+        }));
+        run_until(
+            "second v20 shm slot frame updated in place and released",
+            || {
+                released_two.load(Ordering::SeqCst)
+                    && compositor.screenshot().pixel(160, 160) == [0, 0xFF, 0]
+            },
+        );
+    })
+    .expect("the thread's own loop");
+}

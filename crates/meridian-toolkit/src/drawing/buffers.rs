@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io,
     os::{
-        fd::{AsFd, BorrowedFd},
+        fd::{AsFd, BorrowedFd, OwnedFd},
         unix::fs::FileExt,
     },
     sync::{
@@ -18,12 +18,88 @@ use std::{
 
 use drm_fourcc::DrmFourcc;
 use meridian_renderer::geometry::{Buffer, Physical, Rectangle, Size};
-use meridian_vulkan::{Region, Renderer, Texture, VulkanError};
+use meridian_vulkan::{Pixels, Region, Renderer, Row, Texture, VulkanError};
 use rustix::fs::MemfdFlags;
 use wayland_client::protocol::wl_shm;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Flags as DmabufFlags;
 
-use super::{CanvasBuffer, DrawError, MAX_BUFFERS, Memory, OwnCanvas, presented};
+use super::{CanvasBuffer, DrawError, MAX_BUFFERS, Memory, OwnCanvas, OwnDrawing, presented};
+
+struct FdPixels<'a>(&'a OwnedFd);
+
+impl Pixels for FdPixels<'_> {
+    fn read(&mut self, rows: &mut [Row<'_>]) -> Result<(), VulkanError> {
+        for row in rows {
+            let mut filled = 0;
+            while filled < row.bytes.len() {
+                let at = u64::try_from(row.offset.saturating_add(filled))
+                    .map_err(|_| VulkanError::Misuse("pixel offset overflow"))?;
+                match rustix::io::pread(self.0.as_fd(), &mut row.bytes[filled..], at) {
+                    Ok(0) => {
+                        return Err(VulkanError::Misuse("the pixels are fewer than the texture"));
+                    }
+                    Ok(read) => filled += read,
+                    Err(rustix::io::Errno::INTR) => {}
+                    Err(_) => {
+                        return Err(VulkanError::Misuse("cannot read shared pixel buffer"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl OwnDrawing {
+    pub(crate) fn upload_slot_shm_fd(
+        &self,
+        slot: u32,
+        fd: &OwnedFd,
+        (width, height): (u32, u32),
+        stride: u32,
+    ) -> Result<(), VulkanError> {
+        let fourcc = DrmFourcc::Xrgb8888 as u32;
+        let existing = self
+            .resources
+            .borrow()
+            .image(meridian_canvas::ImageId(slot))
+            .filter(|img| {
+                img.texture.size() == (width, height)
+                    && img.texture.format().fourcc == fourcc
+                    && !img.texture.is_shared()
+            })
+            .map(|img| img.texture.clone());
+        let mut pixels = FdPixels(fd);
+        let texture = if let Some(texture) = existing {
+            let whole = Region {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            self.renderer.borrow_mut().upload_pixels(
+                &texture,
+                &mut pixels,
+                stride as usize,
+                &[whole],
+            )?;
+            texture
+        } else {
+            self.renderer.borrow_mut().import_pixels(
+                &mut pixels,
+                fourcc,
+                (width, height),
+                stride as usize,
+                false,
+            )?
+        };
+        self.resources
+            .borrow_mut()
+            .update_slot_texture(slot, texture, None, Vec::new());
+        self.arm_idle_cleanup(Instant::now());
+        Ok(())
+    }
+}
 
 // Maximum step when bucket-sizing dmabufs during resize so each drag step
 // reuses existing memory via `wp_viewport` instead of allocating every frame.

@@ -176,15 +176,17 @@ impl<'a> Dmabuf<'a> {
     }
 }
 
+pub(crate) fn fd_identity(fd: BorrowedFd<'_>) -> Option<(u64, u64)> {
+    rustix::fs::fstat(fd)
+        .ok()
+        .map(|stat| (stat.st_dev, stat.st_ino))
+}
+
 pub(super) fn dmabuf_plane_ids(dmabuf: &OwnedDmabuf) -> Option<Vec<(u64, u64)>> {
     dmabuf
         .planes
         .iter()
-        .map(|plane| {
-            rustix::fs::fstat(&plane.fd)
-                .ok()
-                .map(|stat| (stat.st_dev, stat.st_ino))
-        })
+        .map(|plane| fd_identity(plane.fd.as_fd()))
         .collect()
 }
 

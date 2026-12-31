@@ -346,14 +346,6 @@ impl ActiveDecoder {
             false
         }
     }
-
-    #[cfg(feature = "streaming")]
-    pub(in crate::video) fn into_boxed(self) -> Box<dyn Decoder> {
-        match self {
-            Self::Hardware(dec) => dec,
-            Self::Cpu(dec) => Box::new(dec),
-        }
-    }
 }
 
 pub(in crate::video) fn apply_mute_command(

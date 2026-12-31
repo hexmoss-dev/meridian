@@ -897,3 +897,184 @@ seg1.ts\n\
         "HLS backend must stop after decoder open failure without fetching segment 1: {paths:?}"
     );
 }
+
+struct StubHwDecoder {
+    fail_feed: bool,
+    fed: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+}
+
+impl meridian_media::decode::Decoder for StubHwDecoder {
+    fn ready_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+
+    fn ready_for(&self) -> rustix::event::PollFlags {
+        rustix::event::PollFlags::empty()
+    }
+
+    fn feed(
+        &mut self,
+        _: u64,
+        data: &[u8],
+    ) -> Result<meridian_media::decode::Fed, meridian_media::decode::DecodeError> {
+        self.fed.lock().expect("fed").push(data.to_vec());
+        if self.fail_feed {
+            return Err(meridian_media::decode::DecodeError::NoDecoder);
+        }
+        Ok(meridian_media::decode::Fed::Accepted)
+    }
+
+    fn buffers(&self) -> meridian_media::decode::DecodeBuffers<'_> {
+        meridian_media::decode::DecodeBuffers::Dmabuf(&[])
+    }
+
+    fn take(&mut self) -> Result<Option<(usize, u64)>, meridian_media::decode::DecodeError> {
+        Ok(None)
+    }
+
+    fn give_back(&mut self, _: usize) -> Result<(), meridian_media::decode::DecodeError> {
+        Ok(())
+    }
+}
+
+struct HlsUnitHarness {
+    _event_loop: meridian_loop::Loop,
+    _sink: crate::FrameSink,
+    _tx: std::sync::mpsc::Sender<crate::video::worker::Command>,
+    core: crate::video::worker::PlaybackCore,
+    backend: crate::video::stream::hls::HlsBackend,
+    server: std::thread::JoinHandle<()>,
+}
+
+fn make_hls_unit_harness(name: &str) -> HlsUnitHarness {
+    const MEDIA: &[u8] = b"\
+#EXTM3U\n\
+#EXT-X-VERSION:3\n\
+#EXT-X-TARGETDURATION:2\n\
+#EXT-X-MEDIA-SEQUENCE:0\n\
+#EXTINF:2.0,\n\
+seg0.ts\n\
+#EXT-X-ENDLIST\n";
+    let (url, server) = serve_hls_routes("/playlist.m3u8", 1, |_| MEDIA);
+    let stream = HlsStream::open(StreamSource::new(&url)).expect("open playlist");
+    let event_loop = meridian_loop::Loop::new().expect("event loop");
+    let sink = crate::FrameSink::headless();
+    let shared = Arc::new(crate::video::worker::SharedState::new(
+        (64, 48),
+        stream.duration(),
+        Vec::new(),
+        Vec::new(),
+        None,
+    ));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let core = crate::video::worker::PlaybackCore::new(
+        name.to_owned(),
+        sink.pusher(),
+        shared,
+        rx,
+        1,
+        Duration::ZERO,
+    );
+    let backend =
+        crate::video::stream::hls::HlsBackend::new(stream, None, Vec::new(), None, Duration::ZERO);
+    HlsUnitHarness {
+        _event_loop: event_loop,
+        _sink: sink,
+        _tx: tx,
+        core,
+        backend,
+        server,
+    }
+}
+
+#[test]
+fn hls_ensure_decoder_prefers_hardware_before_cpu_and_replays_on_fallback() {
+    use meridian_media::container::VideoCodec;
+
+    use crate::video::worker::{ActiveDecoder, PlaybackBackend};
+
+    let mut harness = make_hls_unit_harness("hls-hw-order");
+    let hw_codecs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hw_fed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let codecs_seen = Arc::clone(&hw_codecs);
+    let fed_seen = Arc::clone(&hw_fed);
+    assert!(harness.backend.ensure_decoder_with(
+        &mut harness.core,
+        VideoCodec::Vp9,
+        b"vp9-keyframe",
+        move |codec, _, _, _, _| {
+            codecs_seen.lock().expect("codecs").push(codec);
+            Ok(ActiveDecoder::Hardware(Box::new(StubHwDecoder {
+                fail_feed: false,
+                fed: fed_seen,
+            })))
+        },
+    ));
+    assert_eq!(
+        *hw_codecs.lock().expect("codecs"),
+        vec![VideoCodec::Vp9],
+        "HLS must invoke hardware-first selection directly on VideoCodec before CPU"
+    );
+
+    assert!(harness.backend.fallback_to_cpu(&mut harness.core));
+    assert!(
+        !harness.backend.fallback_to_cpu(&mut harness.core),
+        "fallback_to_cpu is one-shot once hw_disabled is set"
+    );
+
+    let hw_called_after_disable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&hw_called_after_disable);
+    assert!(harness.backend.ensure_decoder_with(
+        &mut harness.core,
+        VideoCodec::H264,
+        b"h264-keyframe",
+        move |_, _, _, _, _| {
+            flag.store(true, Ordering::SeqCst);
+            unreachable!("hardware probe must be skipped once hw_disabled is set")
+        },
+    ));
+    assert!(!hw_called_after_disable.load(Ordering::SeqCst));
+    harness.server.join().expect("server thread");
+}
+
+#[test]
+fn hls_feed_error_on_hardware_requeues_keyframe_for_cpu_fallback() {
+    use meridian_media::{container::VideoCodec, stream::hls::MediaPacket};
+
+    use crate::video::worker::{ActiveDecoder, FeedOutcome, PlaybackBackend};
+
+    let mut harness = make_hls_unit_harness("hls-hw-feed-err");
+    let hw_fed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let fed_seen = Arc::clone(&hw_fed);
+    assert!(harness.backend.ensure_decoder_with(
+        &mut harness.core,
+        VideoCodec::H264,
+        b"keyframe",
+        move |_, _, _, _, _| {
+            Ok(ActiveDecoder::Hardware(Box::new(StubHwDecoder {
+                fail_feed: true,
+                fed: fed_seen,
+            })))
+        },
+    ));
+
+    let failing_keyframe = MediaPacket {
+        pts: Duration::from_millis(100),
+        dts: Duration::from_millis(100),
+        keyframe: true,
+        data: vec![0, 0, 0, 1, 0x67],
+    };
+    assert!(
+        harness
+            .backend
+            .feed_packet(&mut harness.core, failing_keyframe)
+            == FeedOutcome::Failed
+    );
+    assert!(harness.backend.fallback_to_cpu(&mut harness.core));
+    assert_eq!(
+        harness.backend.queued_video_len(),
+        1,
+        "failing hardware keyframe must remain queued for CPU fallback replay"
+    );
+    harness.server.join().expect("server thread");
+}

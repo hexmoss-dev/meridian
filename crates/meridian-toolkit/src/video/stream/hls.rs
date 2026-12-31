@@ -9,25 +9,25 @@ use std::{
 use meridian_media::{
     audio::{AudioDecoder, AudioOutput},
     container::VideoCodec,
-    decode::{DecodeBuffers, Decoder, Fed, cpu::CpuDecoder},
+    decode::{Decoder, Fed},
     mp4::AudioTrack,
     stream::hls::{Demuxed, HlsError, HlsStream, MediaPacket, Rendition, RenditionKind},
 };
 
 use crate::{
-    error::ArcError,
     image::FramePusher,
     video::{
         AudioTrackInfo, VideoError,
         worker::{
             AUDIO_RESYNC_THRESHOLD, ActiveDecoder, Command, FeedOutcome, PlaybackBackend,
-            PlaybackCore, PlaybackRunner, SharedState, open_decoder_for,
+            PlaybackCore, PlaybackRunner, SharedState, open_cpu_decoder, open_decoder_for,
         },
     },
 };
 
 const HLS_DEFAULT_SIZE: (u32, u32) = (640, 360);
 const HLS_DEFAULT_LARGEST_PACKET: usize = 2 << 20;
+const MAX_HW_REPLAY_PACKETS: usize = 64;
 /// Holds roughly 30 seconds of 48 kHz AAC packets (~47 packets/s) while
 /// capping memory when audio output is absent or stalled under wall-clock
 /// playback.
@@ -148,9 +148,11 @@ pub(super) struct HlsBackend {
     audio_stream: Option<HlsStream>,
     renditions: Vec<(usize, Rendition)>,
     active_rendition: Option<usize>,
-    decoder: Option<Box<dyn Decoder>>,
+    decoder: Option<ActiveDecoder>,
+    hw_disabled: bool,
     video_codec: Option<VideoCodec>,
     video_queue: VecDeque<MediaPacket>,
+    hw_replay: Vec<MediaPacket>,
     audio_queue: VecDeque<MediaPacket>,
     audio_drop_before: Option<Duration>,
     segments_done: bool,
@@ -171,46 +173,66 @@ impl HlsBackend {
             renditions,
             active_rendition,
             decoder: None,
+            hw_disabled: false,
             video_codec: None,
             video_queue: VecDeque::new(),
+            hw_replay: Vec::new(),
             audio_queue: VecDeque::new(),
             audio_drop_before: None,
             segments_done: false,
             buffered_until: start_at,
         }
     }
+
     fn reset_decoder(&mut self, core: &mut PlaybackCore) {
         self.decoder = None;
         self.video_codec = None;
+        self.hw_replay.clear();
         core.bump_decoder_gen();
     }
 
-    fn ensure_decoder(
+    fn hint_size(&self) -> (u32, u32) {
+        self.stream
+            .variants()
+            .get(self.stream.variant())
+            .and_then(|v| v.resolution)
+            .unwrap_or(HLS_DEFAULT_SIZE)
+    }
+
+    pub(super) fn ensure_decoder_with(
         &mut self,
         core: &mut PlaybackCore,
         codec: VideoCodec,
         first_packet: &[u8],
+        open_hw_first: impl FnOnce(
+            VideoCodec,
+            (u32, u32),
+            usize,
+            &[u8],
+            Option<u64>,
+        ) -> Result<ActiveDecoder, VideoError>,
     ) -> bool {
         if self.decoder.is_some() && self.video_codec == Some(codec) {
             return true;
         }
-        let hint = self
-            .stream
-            .variants()
-            .get(self.stream.variant())
-            .and_then(|v| v.resolution)
-            .unwrap_or(HLS_DEFAULT_SIZE);
-        let opened = CpuDecoder::open(codec, hint)
-            .map(|dec| Box::new(dec.with_auto_resize(true)) as Box<dyn Decoder>)
-            .map_err(|err| VideoError::Decode(ArcError::new(err)))
-            .or_else(|_| {
-                open_decoder_for(codec, hint, HLS_DEFAULT_LARGEST_PACKET, first_packet)
-                    .map(ActiveDecoder::into_boxed)
-            });
+        let hint = self.hint_size();
+        let opened = if self.hw_disabled {
+            open_cpu_decoder(codec, hint).map(ActiveDecoder::Cpu)
+        } else {
+            open_hw_first(
+                codec,
+                hint,
+                HLS_DEFAULT_LARGEST_PACKET,
+                first_packet,
+                core.pusher.dmabuf_device(),
+            )
+        };
         match opened {
             Ok(dec) => {
+                self.hw_disabled |= !dec.is_hardware();
                 self.decoder = Some(dec);
                 self.video_codec = Some(codec);
+                self.hw_replay.clear();
                 core.bump_decoder_gen();
                 true
             }
@@ -219,6 +241,15 @@ impl HlsBackend {
                 false
             }
         }
+    }
+
+    fn ensure_decoder(
+        &mut self,
+        core: &mut PlaybackCore,
+        codec: VideoCodec,
+        first_packet: &[u8],
+    ) -> bool {
+        self.ensure_decoder_with(core, codec, first_packet, open_decoder_for)
     }
 
     fn fetch_next_segment(&mut self, core: &mut PlaybackCore) -> bool {
@@ -316,13 +347,22 @@ impl HlsBackend {
         false
     }
 
+    #[cfg(test)]
+    pub(super) fn queued_video_len(&self) -> usize {
+        self.video_queue.len()
+    }
+
     fn record_hls_error(&self, core: &mut PlaybackCore, error: &HlsError) {
         tracing::warn!("HLS playback error: {error}");
         core.set_buffering(false, self.buffered_until);
         core.set_error(error.to_string());
     }
 
-    fn feed_packet(&mut self, core: &mut PlaybackCore, packet: MediaPacket) -> FeedOutcome {
+    pub(super) fn feed_packet(
+        &mut self,
+        core: &mut PlaybackCore,
+        packet: MediaPacket,
+    ) -> FeedOutcome {
         let Some(dec) = &mut self.decoder else {
             return if core.shared.has_error() {
                 FeedOutcome::Failed
@@ -331,14 +371,29 @@ impl HlsBackend {
             };
         };
         let pts_us = u64::try_from(packet.pts.as_micros()).unwrap_or(u64::MAX);
-        match dec.feed(pts_us, &packet.data) {
-            Ok(Fed::Accepted | Fed::Skipped) => FeedOutcome::Accepted,
-            Ok(Fed::Full) => {
-                self.video_queue.push_front(packet);
-                core.wait_on_full_decoder(&mut **dec);
+        match dec.as_decoder_mut().feed(pts_us, &packet.data) {
+            Ok(Fed::Accepted | Fed::Skipped) => {
+                if !self.hw_disabled && dec.is_hardware() {
+                    if packet.keyframe {
+                        self.hw_replay.clear();
+                    }
+                    if self.hw_replay.len() < MAX_HW_REPLAY_PACKETS {
+                        self.hw_replay.push(packet);
+                    }
+                }
                 FeedOutcome::Accepted
             }
+            Ok(Fed::Full) => {
+                self.video_queue.push_front(packet);
+                FeedOutcome::Full
+            }
             Err(error) => {
+                if !self.hw_disabled && dec.is_hardware() {
+                    if packet.keyframe {
+                        self.hw_replay.clear();
+                    }
+                    self.video_queue.push_front(packet);
+                }
                 core.record_decode_error(&error);
                 FeedOutcome::Failed
             }
@@ -352,13 +407,11 @@ impl PlaybackBackend for HlsBackend {
     }
 
     fn decoder(&self) -> Option<&dyn Decoder> {
-        self.decoder.as_deref()
+        self.decoder.as_ref().map(ActiveDecoder::as_decoder)
     }
 
     fn decoder_mut(&mut self) -> Option<&mut (dyn Decoder + '_)> {
-        self.decoder
-            .as_deref_mut()
-            .map(|dec| dec as &mut dyn Decoder)
+        self.decoder.as_mut().map(ActiveDecoder::as_decoder_mut)
     }
 
     fn has_more_video(&self) -> bool {
@@ -509,16 +562,40 @@ impl PlaybackBackend for HlsBackend {
         }
     }
 
-    fn before_push_slot(&mut self, core: &PlaybackCore, slot: usize) {
-        if let Some(dec) = &self.decoder
-            && let DecodeBuffers::Shm(buffers) = dec.buffers()
-            && let Some(shm) = buffers.get(slot)
+    fn fallback_to_cpu(&mut self, core: &mut PlaybackCore) -> bool {
+        if self.hw_disabled
+            || !self
+                .decoder
+                .as_ref()
+                .is_some_and(ActiveDecoder::is_hardware)
         {
-            *core
-                .shared
-                .coded_size
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = (shm.width, shm.height);
+            return false;
+        }
+        let Some(codec) = self.video_codec else {
+            return false;
+        };
+        self.hw_disabled = true;
+        let cpu = match open_cpu_decoder(codec, self.hint_size()) {
+            Ok(cpu) => cpu,
+            Err(error) => {
+                tracing::debug!(%error, "HLS software video fallback unavailable");
+                return false;
+            }
+        };
+        tracing::info!("switching HLS video playback from hardware decode to CPU");
+        self.decoder = Some(ActiveDecoder::Cpu(cpu));
+        for pkt in self.hw_replay.drain(..).rev() {
+            self.video_queue.push_front(pkt);
+        }
+        core.eof_flushed = false;
+        core.clear_error();
+        core.bump_decoder_gen();
+        true
+    }
+
+    fn before_push_slot(&mut self, core: &PlaybackCore, slot: usize) {
+        if let Some(dec) = &self.decoder {
+            core.update_coded_size_for_slot(dec.as_decoder(), slot);
         }
     }
 }

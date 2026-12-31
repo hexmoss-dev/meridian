@@ -18,7 +18,7 @@ use wayland_client::{
 
 use super::{
     Handed, Held, Image,
-    present::present_compositor,
+    present::{ensure_compositor_slot, present_compositor},
     sink::{DamageRect, LiveFrame, ReleaseGuard, fire_callbacks},
 };
 use crate::{
@@ -52,17 +52,6 @@ pub(super) struct ShmStaging {
     height: u32,
     stride: u32,
     slots: Vec<ShmSlot>,
-    // Most recent `MeridianCanvasImageV1` uploaded for v9 `present_image`,
-    // kept alive until replaced or dropped.
-    presented_image: Option<MeridianCanvasImageV1>,
-}
-
-impl Drop for ShmStaging {
-    fn drop(&mut self) {
-        if let Some(image) = self.presented_image.take() {
-            image.destroy();
-        }
-    }
 }
 
 pub(super) fn copy_damaged_rows(
@@ -238,11 +227,120 @@ fn pick_and_write_shm_slot(
     Ok((slot_idx, !full_copy))
 }
 
+fn try_upload_v20_shm_slot<'a>(
+    cell: &Rc<RefCell<LiveFrame>>,
+    mut live: std::cell::RefMut<'a, LiveFrame>,
+    display: &Display,
+    manager: &MeridianCanvasManagerV1,
+    buffer: &WlBuffer,
+    size: (u32, u32),
+    damage: &[DamageRect],
+) -> Result<bool, std::cell::RefMut<'a, LiveFrame>> {
+    if manager.version() < 20 {
+        return Err(live);
+    }
+    let target = live
+        .surface
+        .as_ref()
+        .and_then(|id| display.canvas_for(id))
+        .or_else(|| display.single_canvas())
+        .filter(|(_, canvas)| canvas.version() >= 20);
+    let Some((surface, canvas)) = target else {
+        return Err(live);
+    };
+    let first_or_resized = live.compositor_slot.is_none() || live.size != Some(size);
+    let Ok(slot_id) = ensure_compositor_slot(&mut live, manager) else {
+        drop(live);
+        return Ok(false);
+    };
+    let callbacks = live.cancel_all();
+    live.active_pushed_slot = None;
+    live.active_pushed_shm_slot = None;
+    if let Some(prev) = live.presented_shm_image.take() {
+        prev.destroy();
+    }
+    for rect in damage {
+        if rect.width > 0 && rect.height > 0 {
+            canvas.damage_image(slot_id.0, rect.x, rect.y, rect.width, rect.height);
+        }
+    }
+    canvas.upload_image_slot(slot_id.0, buffer);
+    let commit = !crate::surface::has_pending_commit(&surface);
+    if commit {
+        surface.commit();
+    }
+    live.size = Some(size);
+    if first_or_resized {
+        display.0.heard.borrow_mut().changed = true;
+    }
+    drop(live);
+    fire_callbacks(callbacks);
+    cell.borrow_mut().prune_retired_slots();
+    if commit {
+        display.flush();
+    }
+    if first_or_resized {
+        display.tell();
+    }
+    Ok(true)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShmUploadOutcome {
+    Committed,
+    SentOnly,
+    NotSent,
+}
+
+pub(super) fn upload_or_commit_shm_buffer(
+    cell: &Rc<RefCell<LiveFrame>>,
+    live: std::cell::RefMut<'_, LiveFrame>,
+    display: &Display,
+    manager: &MeridianCanvasManagerV1,
+    buffer: &WlBuffer,
+    size: (u32, u32),
+    damage: &[DamageRect],
+) -> ShmUploadOutcome {
+    let live = match try_upload_v20_shm_slot(cell, live, display, manager, buffer, size, damage) {
+        Ok(true) => return ShmUploadOutcome::Committed,
+        Ok(false) => return ShmUploadOutcome::NotSent,
+        Err(live) => live,
+    };
+    // Create the compositor image after pixels are written so synchronous
+    // wl_shm uploads read the updated frame on every call.
+    let (source_id, image_object) = {
+        let mut pictures = display.0.pictures.borrow_mut();
+        let Ok(id) = pictures.next_handle() else {
+            drop(pictures);
+            drop(live);
+            return ShmUploadOutcome::NotSent;
+        };
+        let obj = manager.create_image(id.0, buffer, &pictures.handle, size);
+        (id, obj)
+    };
+    let committed = commit_shm_image(
+        cell,
+        live,
+        display,
+        manager,
+        source_id,
+        image_object,
+        size,
+        damage,
+    );
+    display.flush();
+    if committed {
+        ShmUploadOutcome::Committed
+    } else {
+        ShmUploadOutcome::SentOnly
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "commits staged wl_shm frame across v9 and legacy compositor paths"
 )]
-fn commit_shm_image(
+pub(super) fn commit_shm_image(
     cell: &Rc<RefCell<LiveFrame>>,
     mut live: std::cell::RefMut<'_, LiveFrame>,
     display: &Display,
@@ -253,11 +351,10 @@ fn commit_shm_image(
     damage: &[DamageRect],
 ) -> bool {
     live.active_pushed_slot = None;
+    live.active_pushed_shm_slot = None;
     if manager.version() >= 9 {
         let callbacks = live.cancel_legacy();
-        if let Some(staging) = &mut live.shm_staging
-            && let Some(prev) = staging.presented_image.replace(image_object)
-        {
+        if let Some(prev) = live.presented_shm_image.replace(image_object) {
             prev.destroy();
         }
         let dummy_release = Rc::new(RefCell::new(None));
@@ -279,6 +376,9 @@ fn commit_shm_image(
         return ok;
     }
     let callbacks = live.cancel_all();
+    if let Some(prev) = live.presented_shm_image.take() {
+        prev.destroy();
+    }
     let next_image = Image(Rc::new(Held {
         id: source_id,
         size,
@@ -290,6 +390,33 @@ fn commit_shm_image(
     }
     live.size = Some(size);
     live.compositor = Some(next_image);
+    display.0.heard.borrow_mut().changed = true;
+    drop(live);
+    fire_callbacks(callbacks);
+    cell.borrow_mut().prune_retired_slots();
+    display.flush();
+    display.tell();
+    true
+}
+
+fn update_compositor_pixels_oneshot(
+    cell: &Rc<RefCell<LiveFrame>>,
+    display: &Display,
+    (width, height, stride): (u32, u32, u32),
+    pixels: &[u8],
+) -> bool {
+    let Some(image) = display.image_from_pixels(width, height, stride, pixels) else {
+        return false;
+    };
+    let mut live = cell.borrow_mut();
+    let callbacks = live.cancel_all();
+    live.active_pushed_slot = None;
+    live.active_pushed_shm_slot = None;
+    if let Some((_, object)) = live.compositor_slot.take() {
+        object.destroy();
+    }
+    live.size = Some(image.size());
+    live.compositor = Some(image);
     display.0.heard.borrow_mut().changed = true;
     drop(live);
     fire_callbacks(callbacks);
@@ -334,7 +461,6 @@ pub(super) fn update_compositor_pixels_damaged(
             height,
             stride,
             slots: Vec::new(),
-            presented_image: None,
         });
     }
     let Ok((slot_idx, partial)) = pick_and_write_shm_slot(
@@ -350,49 +476,26 @@ pub(super) fn update_compositor_pixels_damaged(
     // upload to avoid mutating an unreleased buffer.
     if slot_idx == usize::MAX {
         drop(live);
-        let Some(image) = display.image_from_pixels(width, height, stride, pixels) else {
-            return false;
-        };
-        let mut live = cell.borrow_mut();
-        let callbacks = live.cancel_all();
-        live.active_pushed_slot = None;
-        if let Some((_, object)) = live.compositor_slot.take() {
-            object.destroy();
-        }
-        live.size = Some(image.size());
-        live.compositor = Some(image);
-        display.0.heard.borrow_mut().changed = true;
-        drop(live);
-        fire_callbacks(callbacks);
-        cell.borrow_mut().prune_retired_slots();
-        display.flush();
-        display.tell();
-        return true;
+        return update_compositor_pixels_oneshot(cell, &display, (width, height, stride), pixels);
     }
-    // Create the compositor image AFTER writing pixels into the memfd so
-    // Meridian's synchronous wl_shm upload reads the updated frame on every call.
-    let (source_id, image_object) = {
-        let staging = live.shm_staging.as_ref().expect("staging");
-        let mut pictures = display.0.pictures.borrow_mut();
-        let Ok(id) = pictures.next_handle() else {
-            return false;
-        };
-        let obj = manager.create_image(
-            id.0,
-            &staging.slots[slot_idx].buffer,
-            &pictures.handle,
-            (width, height),
-        );
-        (id, obj)
+    let (slot_buffer, slot_busy) = {
+        let slot = &live.shm_staging.as_ref().expect("staging").slots[slot_idx];
+        (slot.buffer.clone(), Arc::clone(&slot.busy))
     };
-    commit_shm_image(
+    match upload_or_commit_shm_buffer(
         cell,
         live,
         &display,
         &manager,
-        source_id,
-        image_object,
+        &slot_buffer,
         (width, height),
         effective_damage,
-    )
+    ) {
+        ShmUploadOutcome::Committed => true,
+        ShmUploadOutcome::SentOnly => false,
+        ShmUploadOutcome::NotSent => {
+            slot_busy.store(false, Ordering::Release);
+            false
+        }
+    }
 }
