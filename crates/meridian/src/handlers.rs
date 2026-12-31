@@ -59,7 +59,12 @@ impl State {
         // where the walk from the window finds it.
         let brought = (drew && self.backend.logs_pacing() && !is_sync_subsurface(surface))
             .then(|| brought(surface));
-        scene::committed(surface, client_scale, self.shell.desktop.animations);
+        scene::committed(
+            surface,
+            client_scale,
+            self.shell.desktop.animations,
+            &mut self.backend.gpu_mut().renderer,
+        );
         if !scene::is_mapped(surface) {
             self.clear_text_loupe_for(surface);
         }

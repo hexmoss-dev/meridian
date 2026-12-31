@@ -7,7 +7,10 @@
 use std::{cell::RefCell, collections::HashMap, os::fd::BorrowedFd, sync::Arc, time::Instant};
 
 use meridian_vulkan::{Fenced, Renderer};
-use wayland_server::{Resource, protocol::wl_surface::WlSurface};
+use wayland_server::{
+    Resource,
+    protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
+};
 
 use crate::{
     compositor::{Cacheable, SurfaceData, with_states},
@@ -59,6 +62,35 @@ pub enum IncomingSize {
 #[derive(Debug, Default)]
 pub struct Edits(Vec<Step>, ScannedSize);
 
+/// Shared-memory buffer queued for `upload_image_slot`; releases the buffer on
+/// drop if the pending step is discarded before commit or fails to upload.
+#[derive(Debug)]
+struct PendingUploadBuffer(Option<WlBuffer>);
+
+impl PendingUploadBuffer {
+    fn new(buffer: WlBuffer) -> Self {
+        Self(Some(buffer))
+    }
+
+    fn as_ref(&self) -> Option<&WlBuffer> {
+        self.0.as_ref()
+    }
+
+    fn release_now(&mut self) {
+        if let Some(buffer) = self.0.take()
+            && buffer.is_alive()
+        {
+            buffer.release();
+        }
+    }
+}
+
+impl Drop for PendingUploadBuffer {
+    fn drop(&mut self) {
+        self.release_now();
+    }
+}
+
 #[derive(Debug)]
 enum Step {
     Start {
@@ -79,6 +111,10 @@ enum Step {
         source: u32,
         acquire: Option<SyncPoint>,
         release: Option<Release>,
+    },
+    UploadSlot {
+        slot: u32,
+        buffer: PendingUploadBuffer,
     },
     TooLarge,
     End,
@@ -313,7 +349,12 @@ pub fn is_canvas_only(surface: &WlSurface) -> bool {
 /// Applies the canvas edits of a surface's commit, at `now`, its
 /// animations moving as `animations` say: what it shows of its canvas from
 /// then on.
-pub fn committed(states: &SurfaceData, now: Instant, animations: Animations) -> Content {
+pub fn committed(
+    states: &SurfaceData,
+    now: Instant,
+    animations: Animations,
+    renderer: &mut Renderer,
+) -> Content {
     let steps = std::mem::take(states.cached_state.get::<Edits>().current()).0;
     let mut canvas = kept(states).borrow_mut();
     let mut started = false;
@@ -366,6 +407,15 @@ pub fn committed(states: &SurfaceData, now: Instant, animations: Animations) -> 
                 if let Some(canvas) = canvas.as_mut() {
                     present_slot(canvas, slot, source, release, damage);
                 }
+            }
+            Step::UploadSlot { slot, mut buffer } => {
+                let damage = damage_by_slot.remove(&slot).unwrap_or_default();
+                if let Some(canvas) = canvas.as_mut()
+                    && let Some(wl_buffer) = buffer.as_ref()
+                {
+                    upload_shm_slot(canvas, slot, wl_buffer, damage, renderer);
+                }
+                buffer.release_now();
             }
             Step::TooLarge => {
                 if let Some(canvas) = canvas.as_ref() {
@@ -431,6 +481,33 @@ pub fn set_opaque_interior(surface: &WlSurface, opaque: bool) {
 /// window.
 pub fn has_opaque_interior(states: &SurfaceData) -> bool {
     with_canvas(states, |canvas| canvas.opaque_interior).unwrap_or(false)
+}
+
+fn upload_shm_slot(
+    canvas: &mut Canvas,
+    slot: u32,
+    buffer: &WlBuffer,
+    damage: Vec<Rectangle<i32, Buffer>>,
+    renderer: &mut Renderer,
+) {
+    let mut resources = canvas.resources.get().borrow_mut();
+    if !resources.has_slot(slot) {
+        return;
+    }
+    let existing = resources
+        .image(meridian_canvas::ImageId(slot))
+        .map(|img| img.texture.clone());
+    match scene::upload_into(renderer, buffer, existing, damage) {
+        Ok(Some((texture, applied))) => {
+            if !applied.is_empty() {
+                resources.update_slot_texture(slot, texture, None, applied);
+            }
+        }
+        Err(error) if !error.is_device_lost() => {
+            tracing::warn!("a canvas slot could not upload shared memory: {error}");
+        }
+        Ok(None) | Err(_) => {}
+    }
 }
 
 fn tell_started(object: &MeridianCanvasV1, now: Instant) {
@@ -608,6 +685,7 @@ pub fn pending_content(states: &SurfaceData) -> Option<bool> {
             | Step::Tint(_)
             | Step::Damage { .. }
             | Step::Present { .. }
+            | Step::UploadSlot { .. }
             | Step::TooLarge => was,
         })
 }

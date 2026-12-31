@@ -341,7 +341,7 @@ fn present_slot_preserves_client_buffer_encoding_for_direct_scanout() {
             ],
             ScannedSize::Unscanned,
         );
-        let content = committed(states, now, Animations::default());
+        let content = committed(states, now, Animations::default(), &mut renderer);
         assert_eq!(content, Content::Shown(Size::from((64, 64))));
 
         let gpu_glyphs = crate::render::text::Glyphs::default();

@@ -133,6 +133,7 @@ fn scan_pending_edits(steps: &[Step], scale: f64, resources: Option<Arc<Shared>>
             | Step::Tint(_)
             | Step::Damage { .. }
             | Step::Present { .. }
+            | Step::UploadSlot { .. }
             | Step::TooLarge => {}
             Step::Bytes(bytes) => {
                 // One that cannot be read ends the client as it is applied.
