@@ -364,13 +364,7 @@ pub fn committed(states: &SurfaceData, now: Instant, animations: Animations) -> 
             } => {
                 let damage = damage_by_slot.remove(&slot).unwrap_or_default();
                 if let Some(canvas) = canvas.as_mut() {
-                    let held =
-                        release.map(|r| scene::Held::new(SlotRelease(RefCell::new(Some(r)))));
-                    canvas
-                        .resources
-                        .get()
-                        .borrow_mut()
-                        .present_slot(slot, source, held, damage);
+                    present_slot(canvas, slot, source, release, damage);
                 }
             }
             Step::TooLarge => {
@@ -401,6 +395,28 @@ pub fn committed(states: &SurfaceData, now: Instant, animations: Animations) -> 
             content
         }
     }
+}
+
+fn present_slot(
+    canvas: &mut Canvas,
+    slot: u32,
+    source: u32,
+    release: Option<Release>,
+    damage: Vec<Rectangle<i32, Buffer>>,
+) {
+    let mut resources = canvas.resources.get().borrow_mut();
+    let client_buffer = resources
+        .image(meridian_canvas::ImageId(source))
+        .and_then(|img| img.held.as_ref())
+        .and_then(scene::Held::downcast_ref::<scene::ClientBuffer>)
+        .cloned();
+    let held = match (client_buffer, release) {
+        (Some(cb), Some(rel)) => Some(scene::Held::new(cb.with_release(rel))),
+        (Some(cb), None) => Some(scene::Held::new(cb)),
+        (None, Some(rel)) => Some(scene::Held::new(SlotRelease(RefCell::new(Some(rel))))),
+        (None, None) => None,
+    };
+    resources.present_slot(slot, source, held, damage);
 }
 
 /// Records whether `surface`'s canvas last painted an opaque interior covering

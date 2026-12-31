@@ -63,8 +63,7 @@ fn test_client_buffer(
         }],
     )
     .expect("dmabuf");
-    let mut held = ClientBuffer::of(buffer, dmabuf);
-    held.encoding = encoding;
+    let held = ClientBuffer::of(buffer, dmabuf, encoding);
     (display, client_end, held)
 }
 
