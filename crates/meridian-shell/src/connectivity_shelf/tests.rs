@@ -30,7 +30,10 @@ use super::{
         CancelDispatch, INTERNAL_SENDER, active_dock_transfers, install as install_dock_bridge,
         route_cancel, sync_into_dock,
     },
-    view::{SHELF_WIDTH, ShelfCardState, build_shelf_card},
+    view::{
+        SHELF_GAP_BELOW_BAR, SHELF_WIDTH, ShelfCardState, build_shelf_card, frame_shelf_card,
+        plate_top_margin,
+    },
 };
 
 fn enabled_config() -> ShelfConfig {
@@ -2206,6 +2209,97 @@ fn shelf_top_strip_buttons_work_cleanly_after_touch_pin_interaction() {
         !after_close.is_open(),
         "Close must still close shelf after PlateInteracted fires on touch down"
     );
+}
+
+struct FramedShelfHost {
+    messages: Vec<Message>,
+}
+
+impl meridian_toolkit::surface::Component for FramedShelfHost {
+    type Message = Message;
+
+    fn update(&mut self, message: Message) {
+        self.messages.push(message);
+    }
+
+    fn view(
+        &self,
+        _: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<Message>> {
+        let snapshot = ConnectSnapshot::default();
+        let dismissed = HashSet::new();
+        let state = ShelfCardState {
+            snapshot: &snapshot,
+            dismissed: &dismissed,
+            drag_target: None,
+            hovered_device: None,
+            hovered_tile: None,
+            open_menu: None,
+        };
+        let framed = frame_shelf_card(build_shelf_card(
+            &state,
+            SHELF_WIDTH,
+            meridian_motion::MotionStyle::DepthPeel,
+        ));
+        vec![meridian_toolkit::surface::window(
+            "framed-shelf-probe",
+            meridian_toolkit::surface::WindowOptions::default(),
+            framed,
+        )]
+    }
+}
+
+#[test]
+fn shelf_frame_reserves_top_room_without_shifting_visual_gap() {
+    let mut driver =
+        meridian_toolkit::testing::Driver::with_size(640.0, 420.0, |_| FramedShelfHost {
+            messages: Vec::new(),
+        });
+    let card = driver
+        .drawn_background_of_key("shelf-card")
+        .expect("drawn shelf card")
+        .rect;
+    let style = meridian_toolkit::style::Style::new(meridian_toolkit::style::Choices::default());
+    let top_shadow =
+        (style.shadows.card.blur + style.shadows.card.spread - style.shadows.card.y).max(2.0);
+    let fan = crate::motion::card_pose(
+        meridian_motion::MotionStyle::MagneticFan,
+        crate::motion::SurfaceAnchor::Top,
+    );
+    let fan_reach = fan.offset.1.abs() + (SHELF_WIDTH * 0.5) * fan.turn.abs().to_radians().sin();
+    let lift = crate::motion::card_pose(
+        meridian_motion::MotionStyle::StackLift,
+        crate::motion::SurfaceAnchor::Top,
+    );
+    let lift_reach = lift.offset.1.abs() + lift.lift * 1.4;
+    assert!(card.y >= top_shadow, "top room must clear shadow/rim");
+    assert!(
+        card.y >= fan_reach + top_shadow,
+        "top room must clear MagneticFan travel plus shadow"
+    );
+    assert!(
+        card.y >= lift_reach + top_shadow,
+        "top room must clear StackLift travel plus shadow"
+    );
+
+    assert_eq!(plate_top_margin(24), 0);
+    for bar_thickness in [32, 40, 64, 72] {
+        let margin = plate_top_margin(bar_thickness);
+        assert!(margin >= 0);
+        assert_eq!(
+            margin + card.y.round() as i32,
+            bar_thickness + SHELF_GAP_BELOW_BAR
+        );
+    }
+
+    driver.pointer_move(card.x + 20.0, 10.0);
+    driver.click_at(card.x + 20.0, 10.0);
+    assert!(driver.with(|host| {
+        !host
+            .messages
+            .iter()
+            .any(|msg| matches!(msg, Message::PlateHover(_) | Message::PlateInteracted))
+    }));
 }
 
 fn parse_connectivity_keys(path: &Path) -> BTreeMap<String, BTreeSet<String>> {
