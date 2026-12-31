@@ -104,6 +104,7 @@ impl Showing for WindowSurface {
         #[cfg(feature = "own-drawing")]
         if let Some(Canvas::Own(canvas)) = &self.painted.canvas {
             canvas.set_frame(self.frame());
+            canvas.set_resizing(self.painted.told().resizing);
             self.set_geometry(self.content.get());
         }
         self.painted
@@ -807,6 +808,15 @@ pub(crate) fn classify_layout_tiled(transition: ConfigureTransition) -> bool {
         return transition.prev_layout_tiled;
     }
     true
+}
+
+#[cfg(test)]
+impl WindowSurface {
+    pub(crate) fn set_suspended(told: &super::Shared, suspended: bool) {
+        told.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .suspended = suspended;
+    }
 }
 
 #[cfg(test)]

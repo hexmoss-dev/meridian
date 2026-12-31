@@ -65,7 +65,10 @@ use wayland_protocols::wp::{
 };
 
 pub(crate) use self::own_canvas::OwnCanvas;
-use self::own_canvas::{Bounds, CanvasBuffer, Frosted, Memory, framed};
+use self::{
+    effects::FrostState,
+    own_canvas::{Bounds, CanvasBuffer, Memory, framed},
+};
 use crate::{
     display::Heard,
     image::Dmabuf,
@@ -76,6 +79,9 @@ use crate::{
 const CLEAR: [f32; 4] = [0.0; 4];
 
 const MAX_BUFFERS: usize = 3;
+// Keeps one 4 MiB shared GPU block warm while canvases live so glyphs, icons,
+// and small internal textures avoid main-thread `vkAllocateMemory` stalls.
+const OWN_WARM_HEAP_BYTES: u64 = 4 << 20;
 /// Caps how long an `OwnDrawing` canvas waits for first-frame icons before
 /// attaching its initial buffer so slow storage never stalls window mapping.
 const FIRST_FRAME_ICON_HOLD: Duration = Duration::from_millis(150);
@@ -247,7 +253,10 @@ impl OwnDrawing {
         handle: QueueHandle<Heard>,
     ) -> Result<Self, VulkanError> {
         let mut renderer = gpu::open(node, false)?;
-        renderer.time_passes(tracing::enabled!(tracing::Level::TRACE));
+        let trace = tracing::enabled!(tracing::Level::TRACE);
+        renderer.time_gpu(trace);
+        renderer.time_passes(trace);
+        let _ = renderer.warm_shared_block(OWN_WARM_HEAP_BYTES);
         let drawn: Vec<u64> = renderer
             .dmabuf_formats(vk::ImageUsageFlags::COLOR_ATTACHMENT)
             .into_iter()
@@ -310,7 +319,7 @@ impl OwnDrawing {
                 (renderer.running() || renderer.has_released()).then_some(now + IDLE_CLEANUP_POLL);
             (poll, renderer.spares_until())
         };
-        let pictures = self
+        let canvas_due = self
             .canvases
             .borrow()
             .iter()
@@ -319,11 +328,16 @@ impl OwnDrawing {
                 [
                     canvas.model.borrow().pictures_until(),
                     canvas.framing.borrow().model.pictures_until(),
+                    canvas.frosted.borrow().spare_until(),
+                    canvas.idle_oversized_drop_at(),
+                    canvas
+                        .has_stale_oversized_buffer()
+                        .then_some(now + IDLE_CLEANUP_POLL),
                 ]
             })
             .flatten()
             .min();
-        [poll, spares, pictures].into_iter().flatten().min()
+        [poll, spares, canvas_due].into_iter().flatten().min()
     }
 
     pub(crate) fn run_idle_cleanup(&self, now: Instant) -> Option<Instant> {
@@ -335,9 +349,14 @@ impl OwnDrawing {
         for canvas in &canvases {
             canvas.model.borrow_mut().let_go_of_pictures(now);
             canvas.framing.borrow_mut().model.let_go_of_pictures(now);
+            canvas.frosted.borrow_mut().let_go_of_spare(now);
+            canvas.drop_idle_oversized_buffers(now);
         }
         {
             let mut renderer = self.renderer.borrow_mut();
+            if canvases.is_empty() {
+                let _ = renderer.warm_shared_block(0);
+            }
             renderer.flush_idle();
             renderer.let_go_of_spares(now);
         }
@@ -718,32 +737,32 @@ impl OwnDrawing {
         told: Told,
         shown: bool,
     ) -> Rc<OwnCanvas> {
-        // Drawn at a fractional scale, a buffer is shown at its logical
-        // size through a viewport.
-        let scaled = shown
-            .then_some(
-                self.bound
-                    .fractional
-                    .as_ref()
-                    .zip(self.bound.viewporter.as_ref()),
-            )
+        let viewport = shown
+            .then_some(self.bound.viewporter.as_ref())
             .flatten()
-            .map(|(fractional, viewporter)| {
-                (
-                    fractional.get_fractional_scale(surface, &self.handle, Arc::clone(&told)),
-                    viewporter.get_viewport(surface, &self.handle, ()),
-                )
+            .map(|viewporter| viewporter.get_viewport(surface, &self.handle, ()));
+        let fractional = viewport
+            .as_ref()
+            .and_then(|_| self.bound.fractional.as_ref())
+            .map(|fractional| {
+                fractional.get_fractional_scale(surface, &self.handle, Arc::clone(&told))
             });
         let canvas = Rc::new(OwnCanvas {
             drawing: Rc::clone(self),
             surface: surface.clone(),
-            scaled,
+            fractional,
+            viewport,
+            viewport_dest: Cell::new(None),
+            viewport_source: Cell::new(None),
+            buffer_scale: Cell::new(1),
             told,
             shown,
             model: RefCell::default(),
             tracker: RefCell::default(),
             target: RefCell::default(),
             drawn: Cell::new(None),
+            resizing: Cell::new(false),
+            oversized_since: Cell::new(None),
             history: RefCell::default(),
             buffers: RefCell::default(),
             framed: Seen::new(),
@@ -758,7 +777,7 @@ impl OwnDrawing {
             blurred: RefCell::default(),
             synced: RefCell::default(),
             bases: RefCell::default(),
-            frosted: RefCell::default(),
+            frosted: RefCell::new(FrostState::default()),
             pending_waits: RefCell::default(),
             first_frame_hold: Cell::new(None),
             hold_timer: RefCell::default(),
@@ -791,8 +810,16 @@ impl OwnDrawing {
             .borrow()
             .iter()
             .filter_map(Weak::upgrade)
-            .filter(|canvas| canvas.shown && canvas.told().suspended())
-            .filter_map(|canvas| canvas.model.borrow().settles_at())
+            .filter(|canvas| canvas.shown)
+            .flat_map(|canvas| {
+                let suspended_settle = canvas
+                    .told()
+                    .suspended()
+                    .then(|| canvas.model.borrow().settles_at())
+                    .flatten();
+                [suspended_settle, canvas.shrink_redraw_at()]
+            })
+            .flatten()
             .min()
     }
 

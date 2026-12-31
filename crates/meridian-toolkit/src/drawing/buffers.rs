@@ -2,6 +2,7 @@
 //! shared memory.
 
 use std::{
+    cmp::Reverse,
     fs::File,
     io,
     os::{
@@ -9,9 +10,10 @@ use std::{
         unix::fs::FileExt,
     },
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use drm_fourcc::DrmFourcc;
@@ -22,6 +24,76 @@ use wayland_client::protocol::wl_shm;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Flags as DmabufFlags;
 
 use super::{CanvasBuffer, DrawError, MAX_BUFFERS, Memory, OwnCanvas, presented};
+
+// Maximum step when bucket-sizing dmabufs during resize so each drag step
+// reuses existing memory via `wp_viewport` instead of allocating every frame.
+const DMABUF_RESIZE_BUCKET: i32 = 256;
+// Idle settle period after resize ends before shrinking oversized bucketed
+// dmabufs back to exact physical dimensions.
+pub(super) const SHRINK_OVERSIZED_AFTER: Duration = Duration::from_secs(2);
+
+pub(super) fn bucket_dmabuf_size((width, height): (i32, i32)) -> (i32, i32) {
+    (bucket_axis(width), bucket_axis(height))
+}
+
+fn bucket_axis(side: i32) -> i32 {
+    if side < 48 {
+        return side.max(1);
+    }
+    let max_step = (side / 3).min(DMABUF_RESIZE_BUCKET);
+    let step = (1_i32 << (31 - max_step.leading_zeros())).clamp(16, DMABUF_RESIZE_BUCKET);
+    side.cast_unsigned()
+        .checked_next_multiple_of(step.cast_unsigned())
+        .and_then(|aligned| i32::try_from(aligned).ok())
+        .unwrap_or(side)
+}
+
+pub(super) fn buffer_covers_within_ratio(
+    buf: (i32, i32),
+    phys: (i32, i32),
+    allow_oversize: bool,
+) -> bool {
+    if buf == phys {
+        return true;
+    }
+    if !allow_oversize || buf.0 < phys.0 || buf.1 < phys.1 {
+        return false;
+    }
+    let buf_area = i64::from(buf.0) * i64::from(buf.1);
+    let phys_area = i64::from(phys.0) * i64::from(phys.1);
+    buf_area <= phys_area.saturating_mul(2)
+}
+
+pub(super) fn clamp_damage_to_size(
+    damage: &[Rectangle<i32, Physical>],
+    (width, height): (i32, i32),
+) -> Vec<Rectangle<i32, Physical>> {
+    let bounds = Rectangle::from_size(Size::from((width.max(0), height.max(0))));
+    damage
+        .iter()
+        .filter_map(|rect| rect.intersection(bounds))
+        .collect()
+}
+
+fn want_signalled_by(sync_file: BorrowedFd<'_>, by: Instant) {
+    static UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+    if UNSUPPORTED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Err(error) = meridian_vulkan::set_deadline(sync_file, by) {
+        if matches!(
+            rustix::io::Errno::from_io_error(&error),
+            Some(
+                rustix::io::Errno::NOTTY | rustix::io::Errno::NOSYS | rustix::io::Errno::OPNOTSUPP
+            )
+        ) {
+            UNSUPPORTED.store(true, Ordering::Relaxed);
+            tracing::info!("fences take no deadlines here: {error}");
+        } else {
+            tracing::warn!("a frame's fence took no deadline: {error}");
+        }
+    }
+}
 
 impl OwnCanvas {
     pub(super) fn copy_behind(
@@ -65,13 +137,24 @@ impl OwnCanvas {
     pub(super) fn attach(
         &self,
         buffer: &mut CanvasBuffer,
+        phys: (i32, i32),
         damage: &[Rectangle<i32, Physical>],
         fence: Option<BorrowedFd<'_>>,
+        renderer: &Renderer,
     ) {
-        self.sync(buffer, fence);
+        if let Some(fence) = fence
+            && let Some(deadline) = self
+                .presented
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .deadline(Instant::now())
+        {
+            want_signalled_by(fence, deadline);
+        }
+        self.sync(buffer, fence, renderer);
         buffer.busy.store(true, Ordering::Relaxed);
         self.surface.attach(Some(&buffer.buffer), 0, 0);
-        for rect in damage {
+        for rect in clamp_damage_to_size(damage, phys) {
             self.surface
                 .damage_buffer(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
         }
@@ -91,7 +174,7 @@ impl OwnCanvas {
         self.attached.set(true);
     }
 
-    fn sync(&self, buffer: &mut CanvasBuffer, fence: Option<BorrowedFd<'_>>) {
+    fn sync(&self, buffer: &mut CanvasBuffer, fence: Option<BorrowedFd<'_>>, renderer: &Renderer) {
         let drawing = &*self.drawing;
         let synced = {
             let explicit = drawing.explicit.borrow();
@@ -109,6 +192,9 @@ impl OwnCanvas {
             Some(Ok(())) => return,
             Some(Err(error)) => {
                 tracing::warn!("dmabufs are synced by their fences: {error}");
+                if let (Memory::Shared(texture), Some(fence)) = (&buffer.memory, fence) {
+                    renderer.import_dmabuf_sync_file(texture, fence);
+                }
                 drawing.explicit.replace(None);
             }
             None => {}
@@ -119,27 +205,44 @@ impl OwnCanvas {
         buffer.release = None;
     }
 
-    pub(super) fn free_buffer(
+    pub(super) fn find_free_buffer(
+        &self,
+        buffers: &mut Vec<CanvasBuffer>,
+        phys: (i32, i32),
+        exact_only: bool,
+    ) -> Option<usize> {
+        let allow_oversize = self.viewport.is_some() && !exact_only;
+        let compatible = |buffer: &CanvasBuffer| {
+            let can_crop = allow_oversize && matches!(buffer.memory, Memory::Shared(_));
+            buffer_covers_within_ratio(buffer.size, phys, can_crop)
+        };
+        if buffers.iter().any(|b| compatible(b) && b.free()) {
+            buffers.retain(|b| compatible(b) || !b.free());
+            return buffers
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| compatible(b) && b.free())
+                .min_by_key(|(_, b)| (i64::from(b.size.0) * i64::from(b.size.1), Reverse(b.count)))
+                .map(|(at, _)| at);
+        }
+        None
+    }
+
+    pub(super) fn next_slot(buffers: &[CanvasBuffer]) -> usize {
+        (0..=buffers.len())
+            .find(|&slot| buffers.iter().all(|b| b.slot != slot))
+            .unwrap_or(buffers.len())
+    }
+
+    pub(super) fn allocate_buffer(
         &self,
         buffers: &mut Vec<CanvasBuffer>,
         renderer: &mut Renderer,
-        size: (i32, i32),
+        phys: (i32, i32),
+        slot: usize,
+        bucketed: bool,
     ) -> Result<usize, DrawError> {
         let free = CanvasBuffer::free;
-        // Buffers of a size no longer drawn are kept until this size has
-        // one free, each a memory to take in the meantime.
-        if buffers
-            .iter()
-            .any(|buffer| buffer.size == size && free(buffer))
-        {
-            buffers.retain(|buffer| buffer.size == size || !free(buffer));
-        }
-        if let Some(at) = buffers
-            .iter()
-            .position(|buffer| buffer.size == size && free(buffer))
-        {
-            return Ok(at);
-        }
         // The oldest buffer of another size let go of gives up its memory,
         // where the driver lets an image of the new size take it.
         let replaced = buffers.iter().position(free).map(|at| buffers.remove(at));
@@ -154,15 +257,22 @@ impl OwnCanvas {
             };
             buffers.remove(oldest);
         }
-        let shared = self.shared_buffer(renderer, size, reusing).transpose();
+        let alloc_size = if bucketed && self.viewport.is_some() {
+            bucket_dmabuf_size(phys)
+        } else {
+            phys
+        };
+        let shared = self
+            .shared_buffer(renderer, alloc_size, reusing, slot)
+            .transpose();
         let buffer = match shared {
             Some(Ok(buffer)) => buffer,
             Some(Err(error)) => {
                 tracing::warn!("canvases are drawn into shared memory: {error}");
                 self.drawing.shareable.borrow_mut().clear();
-                self.shm_buffer(size)?
+                self.shm_buffer(phys, slot)?
             }
-            None => self.shm_buffer(size)?,
+            None => self.shm_buffer(phys, slot)?,
         };
         buffers.push(buffer);
         Ok(buffers.len() - 1)
@@ -173,6 +283,7 @@ impl OwnCanvas {
         renderer: &mut Renderer,
         (width, height): (i32, i32),
         reusing: Option<&Texture>,
+        slot: usize,
     ) -> Result<Option<CanvasBuffer>, VulkanError> {
         let drawing = &*self.drawing;
         let shareable = drawing.shareable.borrow();
@@ -232,11 +343,13 @@ impl OwnCanvas {
             size: (width, height),
             busy,
             release,
+            slot,
+            drawn: false,
             count: 0,
         }))
     }
 
-    fn shm_buffer(&self, size: (i32, i32)) -> Result<CanvasBuffer, DrawError> {
+    fn shm_buffer(&self, size: (i32, i32), slot: usize) -> Result<CanvasBuffer, DrawError> {
         let drawing = &*self.drawing;
         let shm = drawing.bound.shm.as_ref().ok_or(DrawError::NoShm)?;
         let (width, height) = size;
@@ -271,13 +384,15 @@ impl OwnCanvas {
             size,
             busy,
             release: None,
+            slot,
+            drawn: false,
             count: 0,
         })
     }
 }
 
 impl CanvasBuffer {
-    fn free(&self) -> bool {
+    pub(super) fn free(&self) -> bool {
         match &self.release {
             Some(release) => release.given_back(),
             None => !self.busy.load(Ordering::Relaxed),

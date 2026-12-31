@@ -124,6 +124,7 @@ fn run_compositor_stub(mut stream: std::os::unix::net::UnixStream) {
             };
             send_global(1, "wl_compositor", 4);
             send_global(2, "wl_shm", 1);
+            send_global(3, "wp_viewporter", 1);
         } else if object == 1 && opcode == 0 && payload.len() >= 4 {
             let cb = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
             let mut reply = Vec::with_capacity(24);
@@ -171,12 +172,13 @@ impl DrawingHarness {
             .bind(&handle, 4..=4, ())
             .expect("wl_compositor global");
         let shm: Option<WlShm> = globals.bind(&handle, 1..=1, ()).ok();
+        let viewporter: Option<WpViewporter> = globals.bind(&handle, 1..=1, ()).ok();
         let bound = Bound {
             compositor,
             shm,
             dmabuf: None,
             fractional: None,
-            viewporter: None,
+            viewporter,
             effects: None,
             syncobj: None,
             presentation: None,
@@ -1086,4 +1088,210 @@ fn own_canvas_corner_outline_and_glass_sidebar_match_smooth_single_mask() {
             }
         }
     }
+}
+
+#[test]
+fn bucket_dmabuf_size_stays_within_two_x_area_and_clamps_damage() {
+    use super::buffers::{bucket_dmabuf_size, buffer_covers_within_ratio, clamp_damage_to_size};
+    use meridian_renderer::geometry::Physical;
+
+    for (w, h) in [
+        (16, 16),
+        (47, 47),
+        (48, 48),
+        (64, 48),
+        (120, 90),
+        (320, 240),
+        (600, 400),
+        (769, 769),
+        (1440, 900),
+        (1710, 1244),
+        (2320, 1520),
+        (3840, 2160),
+    ] {
+        let bucket = bucket_dmabuf_size((w, h));
+        assert!(bucket.0 >= w && bucket.1 >= h, "{bucket:?} < ({w}, {h})");
+        assert!(
+            buffer_covers_within_ratio(bucket, (w, h), true),
+            "bucket {bucket:?} exceeds 2x area for ({w}, {h})"
+        );
+        if w >= 768 {
+            assert_eq!(
+                bucket.0 % 256,
+                0,
+                "width >= 768 must align to 256: {bucket:?}"
+            );
+        }
+    }
+    assert!(buffer_covers_within_ratio((1024, 768), (800, 600), true));
+    assert!(!buffer_covers_within_ratio((1024, 768), (800, 600), false));
+    assert!(!buffer_covers_within_ratio((2048, 2048), (800, 600), true));
+
+    let clamped = clamp_damage_to_size(
+        &[
+            Rectangle::<i32, Physical>::new((-10, -5).into(), (40, 25).into()),
+            Rectangle::<i32, Physical>::new((90, 95).into(), (30, 30).into()),
+            Rectangle::<i32, Physical>::new((200, 200).into(), (10, 10).into()),
+        ],
+        (100, 100),
+    );
+    assert_eq!(
+        clamped,
+        vec![
+            Rectangle::<i32, Physical>::new((0, 0).into(), (30, 20).into()),
+            Rectangle::<i32, Physical>::new((90, 95).into(), (10, 5).into()),
+        ]
+    );
+}
+
+fn solid_rect_scene_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let id = NodeId(NonZeroU32::new(1).expect("node id"));
+    for edit in [
+        Edit::Size { width, height },
+        Edit::Node {
+            id,
+            node: NodeData::Rectangle(Filled {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: width as f32,
+                    height: height as f32,
+                },
+                radii: [0.0; 4],
+                color: [0.2, 0.3, 0.4, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Root(Some(id)),
+    ] {
+        edit.write_within_limits(&mut bytes);
+    }
+    bytes
+}
+
+#[test]
+fn own_drawing_disables_gpu_timing_outside_trace_and_skips_empty_damage_alloc() {
+    let harness = DrawingHarness::new();
+    let drawing = Rc::new(harness.drawing);
+    if !tracing::enabled!(tracing::Level::TRACE) {
+        assert!(
+            drawing.renderer.borrow_mut().take_gpu_runs().is_none(),
+            "non-TRACE OwnDrawing must disable GPU timestamp queries"
+        );
+    }
+
+    let surface = drawing
+        .bound
+        .compositor
+        .create_surface(&drawing.handle, crate::surface::Shared::default());
+    let canvas = drawing.canvas(&surface, crate::surface::Shared::default(), true);
+    canvas.apply(&solid_rect_scene_bytes(80, 60), Instant::now());
+    canvas.draw(Instant::now());
+    assert_eq!(canvas.buffers.borrow().len(), 1);
+    assert!(canvas.attached.get());
+
+    // Leave the first buffer marked busy and draw an unchanged scene: must not
+    // allocate a second buffer when damage is empty.
+    canvas.draw(Instant::now());
+    assert_eq!(
+        canvas.buffers.borrow().len(),
+        1,
+        "empty damage must skip allocating a second buffer while first is busy"
+    );
+
+    // wp_viewport binds independently of wp_fractional_scale_v1 and caches
+    // destination/source state across repeated frames.
+    assert!(canvas.viewport.is_some());
+    assert!(canvas.fractional.is_none());
+    assert_eq!(canvas.viewport_dest.get(), Some((80, 60)));
+    assert_eq!(canvas.viewport_source.get(), None);
+
+    // Scale changes keep exact buffer sizing; same-scale size changes mark a resize.
+    let mut buffers = canvas.buffers.borrow_mut();
+    assert!(!canvas.reset_drawn_size(&mut buffers, Size::from((160, 120)), 240));
+    assert!(canvas.reset_drawn_size(&mut buffers, Size::from((200, 140)), 240));
+}
+
+#[test]
+fn oversized_shrink_timers_return_none_when_suspended_or_only_busy_buffer() {
+    use super::buffers::SHRINK_OVERSIZED_AFTER;
+    use std::sync::atomic::Ordering;
+
+    let harness = DrawingHarness::new();
+    let drawing = Rc::new(harness.drawing);
+    let told = crate::surface::Shared::default();
+    let surface = drawing
+        .bound
+        .compositor
+        .create_surface(&drawing.handle, told.clone());
+    let canvas = drawing.canvas(&surface, told.clone(), true);
+    let now = Instant::now();
+    canvas.apply(&solid_rect_scene_bytes(80, 60), now);
+    canvas.draw(now);
+    assert_eq!(canvas.buffers.borrow().len(), 1);
+    assert!(canvas.attached.get());
+
+    // Simulate an expired oversized buffer that is still busy on the compositor.
+    let expired = now
+        .checked_sub(SHRINK_OVERSIZED_AFTER + Duration::from_secs(1))
+        .expect("past instant");
+    {
+        let mut buffers = canvas.buffers.borrow_mut();
+        buffers[0].size = (128, 128);
+        buffers[0].busy.store(true, Ordering::Relaxed);
+    }
+    canvas.oversized_since.set(Some(expired));
+    drawing.renderer.borrow_mut().cleanup();
+
+    // Sole oversized buffer is busy: idle_cleanup_at must not spin at 0 ms.
+    assert!(
+        drawing.idle_cleanup_at(now).is_none_or(|at| at > now),
+        "idle_cleanup_at must return no past deadline while sole oversized buffer is busy: {:?}",
+        drawing.idle_cleanup_at(now)
+    );
+
+    // Mark the initial frame callback done so the canvas starts framed and ready.
+    canvas.framed.told_shown(1);
+    assert!(canvas.framed());
+    assert_eq!(drawing.rests_at(), Some(expired + SHRINK_OVERSIZED_AFTER));
+
+    // Suspended, awaited, pending-commit, unframed, or unattached canvases
+    // cannot redraw-shrink: rests_at must return None.
+    crate::surface::WindowSurface::set_suspended(&told, true);
+    assert_eq!(drawing.rests_at(), None);
+    crate::surface::WindowSurface::set_suspended(&told, false);
+
+    canvas.framed.await_shown();
+    assert_eq!(drawing.rests_at(), None);
+    assert!(canvas.framed.take_shown());
+
+    canvas.told().uncommitted = true;
+    assert_eq!(drawing.rests_at(), None);
+    canvas.told().uncommitted = false;
+
+    canvas.framed.ask(&surface, &drawing.handle);
+    assert_eq!(drawing.rests_at(), None);
+    canvas.framed.told_shown(2);
+
+    canvas.attached.set(false);
+    assert_eq!(drawing.rests_at(), None);
+    canvas.attached.set(true);
+
+    // Once active and redrawable, rests_at schedules the shrink redraw.
+    assert_eq!(drawing.rests_at(), Some(expired + SHRINK_OVERSIZED_AFTER));
+
+    // Freeing the oversized buffer lets run_idle_cleanup drop it cleanly.
+    canvas.buffers.borrow()[0]
+        .busy
+        .store(false, Ordering::Relaxed);
+    assert_eq!(
+        drawing.idle_cleanup_at(now),
+        Some(expired + SHRINK_OVERSIZED_AFTER)
+    );
+    let _ = drawing.run_idle_cleanup(now);
+    assert!(canvas.buffers.borrow().is_empty());
+    assert_eq!(drawing.rests_at(), None);
+    assert!(drawing.idle_cleanup_at(now).is_none_or(|at| at > now));
 }

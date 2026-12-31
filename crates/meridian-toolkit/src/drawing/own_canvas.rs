@@ -14,7 +14,6 @@ use meridian_canvas::{Edit, Group, NodeData, NodeId, Point as At, Rect, Rim, Sha
 use meridian_renderer::{
     canvas::{self, Painting, Spot, model::Model},
     geometry::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform},
-    glass::backdrop::Backdrop,
     gpu,
     rounded::{Radii, RoundedRect},
     scene::{self, History, Id, Tracker},
@@ -33,7 +32,10 @@ use wayland_protocols::wp::{
     viewporter::client::wp_viewport::WpViewport,
 };
 
-use super::{CLEAR, DrawError, FIRST_FRAME_ICON_HOLD, Frame, OwnDrawing, presented};
+use super::{
+    CLEAR, DrawError, FIRST_FRAME_ICON_HOLD, Frame, OwnDrawing, buffers::SHRINK_OVERSIZED_AFTER,
+    effects::FrostState, presented,
+};
 use crate::{
     image::Pixels,
     outputs,
@@ -47,6 +49,8 @@ pub(super) struct CanvasBuffer {
     pub(super) size: (i32, i32),
     pub(super) busy: Arc<AtomicBool>,
     pub(super) release: Option<syncobj::Release>,
+    pub(super) slot: usize,
+    pub(super) drawn: bool,
     pub(super) count: u64,
 }
 
@@ -58,13 +62,19 @@ pub(super) enum Memory {
 pub(crate) struct OwnCanvas {
     pub(super) drawing: Rc<OwnDrawing>,
     pub(super) surface: WlSurface,
-    pub(super) scaled: Option<(WpFractionalScaleV1, WpViewport)>,
+    pub(super) fractional: Option<WpFractionalScaleV1>,
+    pub(super) viewport: Option<WpViewport>,
+    pub(super) viewport_dest: Cell<Option<(i32, i32)>>,
+    pub(super) viewport_source: Cell<Option<(i32, i32)>>,
+    pub(super) buffer_scale: Cell<i32>,
     pub(super) told: Told,
     pub(super) shown: bool,
     pub(super) model: RefCell<Model>,
     pub(super) tracker: RefCell<Tracker<Texture>>,
     pub(super) target: RefCell<Option<Texture>>,
     pub(super) drawn: Cell<Option<(Size<i32, Physical>, u32)>>,
+    pub(super) resizing: Cell<bool>,
+    pub(super) oversized_since: Cell<Option<Instant>>,
     pub(super) history: RefCell<History>,
     pub(super) buffers: RefCell<Vec<CanvasBuffer>>,
     pub(super) framed: Arc<Seen>,
@@ -80,15 +90,10 @@ pub(crate) struct OwnCanvas {
     pub(super) blurred: RefCell<Vec<Bounds>>,
     pub(super) synced: RefCell<Option<WpLinuxDrmSyncobjSurfaceV1>>,
     pub(super) bases: RefCell<HashMap<Id, Id>>,
-    pub(super) frosted: RefCell<HashMap<Id, Frosted>>,
+    pub(super) frosted: RefCell<FrostState>,
     pub(super) pending_waits: RefCell<Vec<OwnedFd>>,
     pub(super) first_frame_hold: Cell<Option<Instant>>,
     pub(super) hold_timer: RefCell<Option<meridian_loop::Source>>,
-}
-
-pub(super) struct Frosted {
-    pub(super) backdrop: Backdrop,
-    pub(super) inside: Id,
 }
 
 pub(super) type Bounds = (i32, i32, i32, i32);
@@ -100,6 +105,7 @@ pub(super) struct Framing {
 }
 
 struct SubmittedFrame {
+    at: usize,
     ended: Ended,
     damage: Vec<Rectangle<i32, Physical>>,
 }
@@ -120,12 +126,97 @@ impl OwnCanvas {
         }
     }
 
+    pub(crate) fn set_resizing(&self, resizing: bool) {
+        self.resizing.set(resizing);
+    }
+
     pub(crate) fn corner_scale(&self) -> f32 {
         self.drawing.look.borrow().corner_scale
     }
 
     pub(crate) fn dark(&self) -> bool {
         self.drawing.look.borrow().dark
+    }
+
+    fn oversized_shrink_at(&self) -> Option<Instant> {
+        (!self.resizing.get())
+            .then(|| self.oversized_since.get())
+            .flatten()
+            .map(|since| since + SHRINK_OVERSIZED_AFTER)
+    }
+
+    pub(super) fn shrink_redraw_at(&self) -> Option<Instant> {
+        let told = self.told();
+        let ready = self.attached.get()
+            && !told.suspended()
+            && self.framed()
+            && !self.framed.awaited()
+            && !told.awaits_commit();
+        drop(told);
+        ready.then(|| self.oversized_shrink_at()).flatten()
+    }
+
+    pub(super) fn idle_oversized_drop_at(&self) -> Option<Instant> {
+        let (size, _) = self.drawn.get()?;
+        let phys = (size.w, size.h);
+        let has_free_oversized = self
+            .buffers
+            .borrow()
+            .iter()
+            .any(|b| b.size != phys && b.free());
+        has_free_oversized
+            .then(|| self.oversized_shrink_at())
+            .flatten()
+    }
+
+    pub(super) fn has_stale_oversized_buffer(&self) -> bool {
+        let Some((size, _)) = self.drawn.get() else {
+            return false;
+        };
+        let phys = (size.w, size.h);
+        let buffers = self.buffers.borrow();
+        buffers.iter().any(|b| b.size == phys) && buffers.iter().any(|b| b.size != phys)
+    }
+
+    pub(super) fn drop_idle_oversized_buffers(&self, now: Instant) {
+        let Some((size, _)) = self.drawn.get() else {
+            return;
+        };
+        if self.resizing.get() {
+            return;
+        }
+        let phys = (size.w, size.h);
+        let mut buffers = self.buffers.borrow_mut();
+        let has_exact = buffers.iter().any(|b| b.size == phys);
+        let expired = self
+            .oversized_since
+            .get()
+            .is_some_and(|since| now.saturating_duration_since(since) >= SHRINK_OVERSIZED_AFTER);
+        if has_exact || expired {
+            buffers.retain(|b| b.size == phys || !b.free());
+            if buffers.iter().all(|b| b.size == phys) {
+                self.oversized_since.set(None);
+            }
+        }
+    }
+
+    fn needs_oversized_shrink(&self, now: Instant) -> bool {
+        if self.resizing.get() {
+            return false;
+        }
+        let expired = self
+            .oversized_since
+            .get()
+            .is_some_and(|since| now.saturating_duration_since(since) >= SHRINK_OVERSIZED_AFTER);
+        if !expired {
+            return false;
+        }
+        self.drop_idle_oversized_buffers(now);
+        let Some((size, _)) = self.drawn.get() else {
+            return false;
+        };
+        let phys = (size.w, size.h);
+        self.buffers.borrow().iter().any(|b| b.size != phys)
     }
 
     /// Whether the compositor showed what was last committed, so that a
@@ -143,6 +234,10 @@ impl OwnCanvas {
     }
 
     pub(crate) fn draw(&self, now: Instant) {
+        self.draw_with_shrink(now, false);
+    }
+
+    fn draw_with_shrink(&self, now: Instant, force_shrink: bool) {
         let (first, aimed) = self
             .presented
             .lock()
@@ -154,7 +249,7 @@ impl OwnCanvas {
         }
         self.due.set(false);
         self.aiming.set(Some((first, aimed)));
-        if let Err(error) = self.draw_shown(aimed) {
+        if let Err(error) = self.draw_shown(aimed, force_shrink) {
             tracing::warn!("cannot draw a canvas: {error}");
             self.tracker.borrow_mut().reset();
         }
@@ -169,14 +264,15 @@ impl OwnCanvas {
         if !self.shown || !self.framed() || self.framed.awaited() || self.told().awaits_commit() {
             return false;
         }
+        let shrink = self.attached.get() && self.needs_oversized_shrink(now);
         let rescaled = self.attached.get()
             && self.drawn.get().map(|(_, scale)| scale) != Some(self.wanted_scale());
         let animating = self.model.borrow().animating() || self.drawing.corner_animating(now);
-        if !(self.due.get() || animating || rescaled) {
+        if !(self.due.get() || animating || rescaled || shrink) {
             return false;
         }
         let before = self.told().settled.len();
-        self.draw(now);
+        self.draw_with_shrink(now, shrink);
         if !self.attached.get() {
             return self.told().settled.len() > before;
         }
@@ -269,7 +365,7 @@ impl OwnCanvas {
 
     fn wanted_scale(&self) -> u32 {
         let told = self.told();
-        if self.scaled.is_some()
+        if self.fractional.is_some()
             && let Some(scale) = told.fractional_scale
         {
             return scale.max(1);
@@ -284,88 +380,176 @@ impl OwnCanvas {
         whole.max(1).unsigned_abs().saturating_mul(120)
     }
 
-    fn reset_drawn_size(
+    pub(super) fn reset_drawn_size(
         &self,
         buffers: &mut [CanvasBuffer],
         size: Size<i32, Physical>,
         scale: u32,
-    ) {
+    ) -> bool {
         if self.drawn.get() == Some((size, scale)) {
-            return;
+            return false;
         }
+        let size_changed = self
+            .drawn
+            .get()
+            .is_some_and(|(prev, prev_scale)| prev != size && prev_scale == scale);
         self.target.replace(None);
         self.tracker.borrow_mut().reset();
         self.history.replace(History::default());
         // What they hold was drawn before the history began again.
         for buffer in buffers {
             buffer.count = 0;
+            buffer.drawn = false;
         }
         self.drawn.set(Some((size, scale)));
+        size_changed
     }
 
-    fn submit_buffer(
+    fn draw_into_target(
         &self,
         renderer: &mut Renderer,
-        buffer: &mut CanvasBuffer,
+        into: &Texture,
+        explicit_sync: bool,
         size: Size<i32, Physical>,
-        elements: Vec<meridian_renderer::OutputElement>,
-    ) -> Result<Option<SubmittedFrame>, DrawError> {
-        let (into, age) = match &buffer.memory {
-            Memory::Shared(texture) => {
-                let behind = self.history.borrow().count() + 1 - buffer.count;
-                let age = if buffer.count == 0 { 0 } else { behind };
-                (texture.clone(), usize::try_from(age).unwrap_or(usize::MAX))
-            }
-            Memory::Shm(_) => (self.target(renderer, size)?, 1),
-        };
-        let mut tracker = self.tracker.borrow_mut();
-        let drawn = tracker.changed_frame(elements, size, age, CLEAR);
-        if drawn.is_empty() && self.attached.get() {
-            renderer.flush()?;
-            return Ok(None);
+        drawn: &scene::Drawn<'_, Texture>,
+    ) -> Result<Ended, DrawError> {
+        let mut frame = renderer.frame(into, (size.w.cast_unsigned(), size.h.cast_unsigned()))?;
+        if explicit_sync {
+            frame.explicit_target_sync();
         }
-        let mut drawing_into = || -> Result<Ended, DrawError> {
-            let mut frame =
-                renderer.frame(&into, (size.w.cast_unsigned(), size.h.cast_unsigned()))?;
-            for wait in self.pending_waits.borrow_mut().drain(..) {
-                frame.wait(wait);
-            }
-            scene::draw(&mut frame, &drawn, size, Transform::Normal, CLEAR)?;
-            Ok(frame.finish()?)
-        };
-        let drew = drawing_into();
-        drop(drawn);
-        let ended = match drew {
-            Ok(ended) => ended,
-            Err(error) => {
-                tracker.reset();
-                return Err(error);
-            }
-        };
-        let damage = tracker.last_damage().map(<[_]>::to_vec).unwrap_or_default();
-        drop(tracker);
-        if let Memory::Shm(file) = &buffer.memory {
-            self.copy_behind(renderer, &into, file, buffer.count)?;
+        for wait in self.pending_waits.borrow_mut().drain(..) {
+            frame.wait(wait);
         }
-        renderer.flush()?;
-        Ok(Some(SubmittedFrame { ended, damage }))
+        scene::draw(&mut frame, drawn, size, Transform::Normal, CLEAR)?;
+        Ok(frame.finish()?)
     }
 
-    fn update_viewport(&self, (width, height): (u32, u32), scale: u32) -> Result<(), DrawError> {
-        match &self.scaled {
-            Some((_, viewport)) => viewport.set_destination(
+    fn update_viewport(
+        &self,
+        (width, height): (u32, u32),
+        phys: (i32, i32),
+        buf_size: (i32, i32),
+        scale: u32,
+    ) -> Result<(), DrawError> {
+        if let Some(viewport) = &self.viewport {
+            let dest = (
                 i32::try_from(width).map_err(|_| DrawError::TooLarge(width, height, scale))?,
                 i32::try_from(height).map_err(|_| DrawError::TooLarge(width, height, scale))?,
-            ),
-            None if self.surface.version() >= 3 => {
-                self.surface.set_buffer_scale((scale / 120).cast_signed());
+            );
+            if self.viewport_dest.get() != Some(dest) {
+                viewport.set_destination(dest.0, dest.1);
+                self.viewport_dest.set(Some(dest));
             }
-            None => {}
+            let source = (buf_size != phys).then_some(phys);
+            if self.viewport_source.get() != source {
+                match source {
+                    Some((w, h)) => viewport.set_source(0.0, 0.0, f64::from(w), f64::from(h)),
+                    None => viewport.set_source(-1.0, -1.0, -1.0, -1.0),
+                }
+                self.viewport_source.set(source);
+            }
+        } else if self.surface.version() >= 3 {
+            let whole = (scale / 120).cast_signed().max(1);
+            if self.buffer_scale.get() != whole {
+                self.surface.set_buffer_scale(whole);
+                self.buffer_scale.set(whole);
+            }
         }
         Ok(())
     }
 
-    fn draw_shown(&self, now: Instant) -> Result<(), DrawError> {
+    fn update_oversized_state(
+        &self,
+        buffers: &[CanvasBuffer],
+        phys: (i32, i32),
+        resizing: bool,
+        force_shrink: bool,
+    ) {
+        let any_oversized = buffers.iter().any(|b| b.size != phys);
+        if !any_oversized || resizing || force_shrink {
+            self.oversized_since.set(None);
+        } else if self.oversized_since.get().is_none() {
+            self.oversized_since.set(Some(Instant::now()));
+        }
+    }
+
+    fn render_buffer(
+        &self,
+        renderer: &mut Renderer,
+        buffer: &mut CanvasBuffer,
+        size: Size<i32, Physical>,
+        drawn: &scene::Drawn<'_, Texture>,
+    ) -> Result<(Ended, Texture), DrawError> {
+        let (into, explicit_sync) = match &buffer.memory {
+            Memory::Shared(texture) => (
+                texture.clone(),
+                self.drawing.explicit.borrow().is_some() && buffer.release.is_some(),
+            ),
+            Memory::Shm(_) => (self.target(renderer, size)?, false),
+        };
+        let ended = self.draw_into_target(renderer, &into, explicit_sync, size, drawn)?;
+        Ok((ended, into))
+    }
+
+    fn plan_and_submit(
+        &self,
+        renderer: &mut Renderer,
+        buffers: &mut Vec<CanvasBuffer>,
+        elements: Vec<meridian_renderer::OutputElement>,
+        size: Size<i32, Physical>,
+        (resizing, resized, force_shrink): (bool, bool, bool),
+    ) -> Result<Option<SubmittedFrame>, DrawError> {
+        let phys = (size.w, size.h);
+        let existing = self.find_free_buffer(buffers, phys, force_shrink);
+        let (slot, fresh) = self.target_slot(buffers, existing);
+        let catch_up = force_shrink || !self.attached.get();
+        let mut tracker = self.tracker.borrow_mut();
+        let drawn = if catch_up {
+            tracker.slot_frame(elements, size, slot, fresh, CLEAR)
+        } else {
+            tracker.changed_slot_frame(elements, size, slot, fresh, CLEAR)
+        };
+        if drawn.is_empty() {
+            drop(drawn);
+            drop(tracker);
+            renderer.flush()?;
+            return Ok(None);
+        }
+        let bucketed = !force_shrink && (resizing || resized);
+        let at = match existing {
+            Some(at) => at,
+            None => match self.allocate_buffer(buffers, renderer, phys, slot, bucketed) {
+                Ok(at) => at,
+                Err(error) => {
+                    drop(drawn);
+                    tracker.reset();
+                    return Err(error);
+                }
+            },
+        };
+        let outcome = self.render_buffer(renderer, &mut buffers[at], size, &drawn);
+        drop(drawn);
+        let (ended, into) = outcome.inspect_err(|_| tracker.reset())?;
+        let damage = tracker.last_damage().map(<[_]>::to_vec).unwrap_or_default();
+        drop(tracker);
+        if let Memory::Shm(file) = &buffers[at].memory {
+            self.copy_behind(renderer, &into, file, buffers[at].count)?;
+        }
+        renderer.flush()?;
+        Ok(Some(SubmittedFrame { at, ended, damage }))
+    }
+
+    fn target_slot(&self, buffers: &[CanvasBuffer], existing: Option<usize>) -> (usize, bool) {
+        match existing {
+            Some(at) => match &buffers[at].memory {
+                Memory::Shared(_) => (buffers[at].slot, !buffers[at].drawn),
+                Memory::Shm(_) => (0, self.target.borrow().is_none()),
+            },
+            None => (Self::next_slot(buffers), true),
+        }
+    }
+
+    fn draw_shown(&self, now: Instant, force_shrink: bool) -> Result<(), DrawError> {
         let scale = self.wanted_scale();
         let model = &mut *self.model.borrow_mut();
         let (width, height) = model.tree.size();
@@ -378,23 +562,30 @@ impl OwnCanvas {
             i32::try_from((u64::from(side) * u64::from(scale) + 60) / 120).map_err(|_| too_large())
         };
         let size = Size::<i32, Physical>::from((pixel(width)?, pixel(height)?));
+        let phys = (size.w, size.h);
         let drawing = &*self.drawing;
         let renderer = &mut *drawing.renderer.borrow_mut();
         let mut buffers = self.buffers.borrow_mut();
-        self.reset_drawn_size(&mut buffers, size, scale);
+        let resized = self.reset_drawn_size(&mut buffers, size, scale);
         drawing.prepare(renderer);
         if self.defer_for_first_frame_icons(model, scale, Instant::now()) {
             return Ok(());
         }
         let elements = self.elements(model, renderer, size, scale, now);
-        let at = self.free_buffer(&mut buffers, renderer, (size.w, size.h))?;
-        let buffer = &mut buffers[at];
-        let Some(SubmittedFrame { ended, damage }) =
-            self.submit_buffer(renderer, buffer, size, elements)?
+        let resizing = self.resizing.get();
+        let Some(SubmittedFrame { at, ended, damage }) = self.plan_and_submit(
+            renderer,
+            &mut buffers,
+            elements,
+            size,
+            (resizing, resized, force_shrink),
+        )?
         else {
             return Ok(());
         };
-        let count = self.history.borrow().changed(
+        let buffer = &mut buffers[at];
+        buffer.drawn = true;
+        buffer.count = self.history.borrow().changed(
             damage
                 .iter()
                 .map(|rect| {
@@ -405,9 +596,10 @@ impl OwnCanvas {
                 })
                 .collect(),
         );
-        buffer.count = count;
-        self.attach(buffer, &damage, ended.sync_file());
-        self.update_viewport((width, height), scale)
+        let buf_size = buffer.size;
+        self.attach(buffer, phys, &damage, ended.sync_file(), renderer);
+        self.update_oversized_state(&buffers, phys, resizing, force_shrink);
+        self.update_viewport((width, height), phys, buf_size, scale)
     }
 
     pub(super) fn elements(
@@ -508,7 +700,6 @@ impl OwnCanvas {
             return Ok(target.clone());
         }
         let made = gpu::texture_of(renderer, "canvas", DrmFourcc::Argb8888, (size.w, size.h))?;
-        self.tracker.borrow_mut().reset();
         Ok(target.insert(made).clone())
     }
 
@@ -704,8 +895,10 @@ impl Drop for OwnCanvas {
         if let Some(synced) = self.synced.get_mut().take() {
             synced.destroy();
         }
-        if let Some((fractional, viewport)) = &self.scaled {
+        if let Some(fractional) = self.fractional.take() {
             fractional.destroy();
+        }
+        if let Some(viewport) = self.viewport.take() {
             viewport.destroy();
         }
     }

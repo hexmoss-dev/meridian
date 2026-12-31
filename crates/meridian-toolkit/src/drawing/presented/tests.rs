@@ -68,3 +68,26 @@ fn a_time_on_a_compositor_clock_is_the_instant_it_names() {
         assert!(apart < Duration::from_millis(1), "{clock:?}: {apart:?}");
     }
 }
+
+#[test]
+fn deadline_leaves_compositor_margin_ahead_of_next_refresh() {
+    let start = Instant::now();
+    assert_eq!(Shown::default().deadline(start), None);
+
+    let refresh_120 = Duration::from_micros(8_333);
+    let mut shown = Shown::default();
+    shown.presented(start, start + refresh_120, refresh_120);
+    let now = start + refresh_120 + Duration::from_millis(1);
+    let expected = (start + refresh_120 * 2)
+        .checked_sub(MAX_DEADLINE_MARGIN)
+        .expect("within refresh");
+    assert_eq!(shown.deadline(now), Some(expected));
+
+    let refresh_240 = Duration::from_micros(4_166);
+    shown.presented(start, start + refresh_240, refresh_240);
+    let now = start + refresh_240 + Duration::from_micros(500);
+    let expected_240 = (start + refresh_240 * 2)
+        .checked_sub(refresh_240 / 4)
+        .expect("within refresh");
+    assert_eq!(shown.deadline(now), Some(expected_240));
+}

@@ -21,6 +21,9 @@ use crate::display::Heard;
 /// to be shown at: past that it was a stall, not how the compositor paces
 /// the surface.
 const MAX_BEHIND: u32 = 3;
+// Leaves compositor compositing and KMS latch headroom ahead of the next
+// refresh when hinting GPU clock boost deadlines on the frame sync file.
+const MAX_DEADLINE_MARGIN: Duration = Duration::from_millis(2);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Grid {
@@ -41,6 +44,13 @@ impl Shown {
         };
         let first = first_refresh_after(grid, now);
         (first, first + grid.refresh * self.behind)
+    }
+
+    pub(crate) fn deadline(&self, now: Instant) -> Option<Instant> {
+        let grid = self.grid?;
+        let first = first_refresh_after(grid, now);
+        let margin = (grid.refresh / 4).min(MAX_DEADLINE_MARGIN);
+        Some(first.checked_sub(margin).unwrap_or(now))
     }
 
     fn presented(&mut self, first: Instant, shown: Instant, refresh: Duration) {
