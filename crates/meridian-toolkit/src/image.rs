@@ -4,10 +4,12 @@
 //! as the program holds it.
 
 mod dmabuf;
+mod dmabuf_slot;
 mod pixels;
 mod present;
 mod pusher;
 mod shm;
+mod shm_slot;
 mod sink;
 #[cfg(test)]
 mod tests;
@@ -28,11 +30,10 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
     protocol::wl_buffer::{self, WlBuffer},
 };
-use wayland_protocols::wp::linux_dmabuf::zv1::client::{
-    zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
-    zwp_linux_dmabuf_v1::{self, ZwpLinuxDmabufV1},
-};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1;
 
+#[cfg(feature = "video")]
+pub(crate) use self::dmabuf::fd_identity;
 use self::dmabuf::{create_dmabuf_wl_buffer, validate_dmabuf_planes};
 pub(crate) use self::shm::validate_shm_geometry;
 #[cfg(feature = "own-drawing")]
@@ -282,6 +283,15 @@ impl Display {
                 Some(Box::new(released)),
             );
         }
+        if !self.supports_dmabuf_format(dmabuf.fourcc, dmabuf.modifier) {
+            tracing::debug!(
+                fourcc = dmabuf.fourcc,
+                modifier = dmabuf.modifier,
+                "compositor does not advertise dmabuf format and modifier"
+            );
+            released();
+            return None;
+        }
         let released: Released = Arc::new(Mutex::new(Some(Box::new(released))));
         let on_failure = Arc::clone(&released);
         let image = self.hand_over(
@@ -381,18 +391,6 @@ impl Display {
 }
 
 wayland_client::delegate_noop!(Heard: ignore ZwpLinuxBufferParamsV1);
-
-impl Dispatch<ZwpLinuxDmabufV1, ()> for Heard {
-    fn event(
-        _: &mut Self,
-        _: &ZwpLinuxDmabufV1,
-        _: zwp_linux_dmabuf_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
 
 impl Dispatch<WlBuffer, Arc<AtomicBool>> for Heard {
     fn event(

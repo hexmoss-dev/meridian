@@ -13,6 +13,7 @@ mod presented;
 use std::num::NonZeroU32;
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     io,
     os::fd::OwnedFd,
     rc::{Rc, Weak},
@@ -200,6 +201,7 @@ pub(crate) struct OwnDrawing {
     corner_motion: Cell<meridian_motion::Animated>,
     bound: Bound,
     shareable: RefCell<Vec<u64>>,
+    sampled_dmabuf_formats: Arc<HashSet<(u32, u64)>>,
     /// Explicit sync of the dmabufs, where the compositor and the kernel
     /// have it; their fences otherwise.
     explicit: RefCell<Option<syncobj::Explicit>>,
@@ -263,6 +265,13 @@ impl OwnDrawing {
             .filter(|format| format.fourcc == DrmFourcc::Argb8888 as u32)
             .map(|format| format.modifier)
             .collect();
+        let sampled_dmabuf_formats: Arc<HashSet<(u32, u64)>> = Arc::new(
+            renderer
+                .dmabuf_formats(vk::ImageUsageFlags::SAMPLED)
+                .into_iter()
+                .map(|format| (format.fourcc, format.modifier))
+                .collect(),
+        );
         let shareable = if bound.dmabuf.is_some() {
             offered
                 .iter()
@@ -297,6 +306,7 @@ impl OwnDrawing {
             ))),
             bound,
             shareable: RefCell::new(shareable),
+            sampled_dmabuf_formats,
             explicit: RefCell::new(explicit),
             handle,
             canvases: RefCell::default(),
@@ -583,6 +593,19 @@ impl OwnDrawing {
 
     pub(crate) fn device(&self) -> Arc<meridian_vulkan::Device> {
         Arc::clone(self.renderer.borrow().device())
+    }
+
+    #[cfg(any(test, feature = "video"))]
+    pub(crate) fn render_node(&self) -> Option<u64> {
+        self.renderer.borrow().device().render_node
+    }
+
+    pub(crate) fn sampled_dmabuf_formats(&self) -> Arc<HashSet<(u32, u64)>> {
+        Arc::clone(&self.sampled_dmabuf_formats)
+    }
+
+    pub(crate) fn supports_sampled_dmabuf(&self, fourcc: u32, modifier: u64) -> bool {
+        self.sampled_dmabuf_formats.contains(&(fourcc, modifier))
     }
 
     pub(crate) fn wait_on_canvas(

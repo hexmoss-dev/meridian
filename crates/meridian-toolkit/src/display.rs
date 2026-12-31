@@ -4,14 +4,13 @@
 mod events;
 mod protocol;
 
-#[cfg(feature = "own-drawing")]
-use std::sync::Arc;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     fmt,
     os::unix::net::UnixStream,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use meridian_canvas::{FontId, ImageId};
@@ -170,6 +169,7 @@ pub(crate) struct Shared {
     writing: Rc<RefCell<Option<meridian_loop::Source>>>,
     canvases: RefCell<HashMap<ObjectId, (WlSurface, MeridianCanvasV1)>>,
     dmabuf_feedback: RefCell<Option<DmabufFeedback>>,
+    dmabuf_formats: RefCell<Arc<HashSet<(u32, u64)>>>,
 }
 
 pub(crate) struct Globals {
@@ -289,6 +289,7 @@ pub(crate) struct Heard {
     main_device: Option<u64>,
     format_table: Vec<(u32, u64)>,
     offered: Vec<(u32, u64)>,
+    pub(crate) offered_set: HashSet<(u32, u64)>,
     tranches: Vec<DmabufTranche>,
     tranche_target: Option<u64>,
     tranche_formats: Vec<(u32, u64)>,
@@ -408,6 +409,7 @@ impl Display {
             writing: Rc::default(),
             canvases: RefCell::default(),
             dmabuf_feedback: RefCell::default(),
+            dmabuf_formats: RefCell::default(),
         }));
         display.finish_init(compositor_feedback);
         Ok(display)
@@ -443,6 +445,12 @@ impl Display {
                     tranches: heard.tranches.clone(),
                 }));
             }
+            let formats = match &self.0.globals.canvases {
+                Canvases::Compositor(_) => Arc::new(heard.offered_set.clone()),
+                #[cfg(feature = "own-drawing")]
+                Canvases::Own(drawing) => drawing.sampled_dmabuf_formats(),
+            };
+            self.0.dmabuf_formats.replace(formats);
         }
         self.read_as_events_come();
     }
@@ -472,6 +480,48 @@ impl Display {
     /// Default dmabuf feedback advertised by the compositor, when available.
     pub fn dmabuf_feedback(&self) -> Option<DmabufFeedback> {
         self.0.dmabuf_feedback.borrow().clone()
+    }
+
+    pub(crate) fn supports_dmabuf_format(&self, fourcc: u32, modifier: u64) -> bool {
+        match &self.0.globals.canvases {
+            Canvases::Compositor(_) => self
+                .0
+                .heard
+                .borrow()
+                .offered_set
+                .contains(&(fourcc, modifier)),
+            #[cfg(feature = "own-drawing")]
+            Canvases::Own(drawing) => drawing.supports_sampled_dmabuf(fourcc, modifier),
+        }
+    }
+
+    pub(crate) fn dmabuf_formats_snapshot(&self) -> Arc<HashSet<(u32, u64)>> {
+        match &self.0.globals.canvases {
+            Canvases::Compositor(_) => {
+                let heard = self.0.heard.borrow();
+                let mut cached = self.0.dmabuf_formats.borrow_mut();
+                if cached.len() != heard.offered_set.len() {
+                    *cached = Arc::new(heard.offered_set.clone());
+                }
+                Arc::clone(&cached)
+            }
+            #[cfg(feature = "own-drawing")]
+            Canvases::Own(drawing) => drawing.sampled_dmabuf_formats(),
+        }
+    }
+
+    #[cfg(any(test, feature = "video"))]
+    pub(crate) fn dmabuf_main_device(&self) -> Option<u64> {
+        match &self.0.globals.canvases {
+            Canvases::Compositor(_) => self
+                .0
+                .dmabuf_feedback
+                .borrow()
+                .as_ref()
+                .map(|fb| fb.main_device),
+            #[cfg(feature = "own-drawing")]
+            Canvases::Own(drawing) => drawing.render_node(),
+        }
     }
 
     /// Shared Vulkan device when the toolkit draws canvases itself; `None`

@@ -12,7 +12,7 @@ use std::{
     fs::File,
     io,
     path::Path,
-    sync::{Arc, PoisonError, atomic::Ordering, mpsc::Receiver},
+    sync::{Arc, atomic::Ordering, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
@@ -21,15 +21,16 @@ use meridian_media::{
     audio::{AudioDecoder, AudioOutput},
     avformat::{AvformatAudioInfo, AvformatDemuxer, AvformatVideoInfo, DemuxPacket},
     container::MediaError,
-    decode::{DecodeBuffers, Decoder, Fed, cpu::CpuDecoder, v4l2::V4l2},
+    decode::{DecodeBuffers, Decoder, Fed, cpu::CpuDecoder},
     video_decode::Output,
 };
 
 use super::{
     AudioTrackInfo, PosterFrame, VideoError,
     worker::{
-        self, ActiveDecoder, Command, FeedOutcome, MediaStream, PlaybackBackend, PlaybackCore,
-        PlaybackRunner, RunOptions, SharedState, format_audio_track_info, open_vulkan_decoder,
+        self, ActiveDecoder, Command, FeedOutcome, HardwareDecoderKind, MediaStream,
+        PlaybackBackend, PlaybackCore, PlaybackRunner, RunOptions, SharedState,
+        format_audio_track_info, open_v4l2_decoder, open_vulkan_decoder, select_hardware_first,
         start_audio_output,
     },
 };
@@ -134,32 +135,53 @@ fn open_avformat_cpu_decoder<R: MediaStream>(
 fn open_avformat_video_decoder<R: MediaStream>(
     demuxer: &AvformatDemuxer<R>,
     first_packet: Option<&[u8]>,
+    preferred_device: Option<u64>,
 ) -> Result<(ActiveDecoder, bool), VideoError> {
     let video = demuxer.video().ok_or(VideoError::NoFrames)?;
-    if let (Some(nal_codec), Some(raw)) = (video.nal_codec, first_packet) {
-        let mut annex_b = Vec::new();
-        if demuxer
-            .video_packet_to_annex_b(raw, true, &mut annex_b)
-            .is_ok()
+    let mut annex_b = Vec::new();
+    let annex_b_ready = match (video.nal_codec, first_packet) {
+        (Some(nal_codec), Some(raw))
+            if demuxer
+                .video_packet_to_annex_b(raw, true, &mut annex_b)
+                .is_ok() =>
         {
-            let largest = annex_b.len().max(HW_FALLBACK_LARGEST_PACKET);
-            let v4l2_ok = video.hw_nv12_compatible
-                && meridian_media::nal::annex_b_is_8bit_420(nal_codec, &annex_b) != Some(false);
-            if v4l2_ok && video.width > 0 && video.height > 0 {
-                match V4l2::open(nal_codec, (video.width, video.height), largest) {
-                    Ok(v4l2) => return Ok((ActiveDecoder::Hardware(Box::new(v4l2)), true)),
-                    Err(err) => tracing::debug!(%err, "v4l2 fallback decode unavailable"),
-                }
-            }
-            if let Some(vulkan) = open_vulkan_decoder(nal_codec, &annex_b, largest, Output::Yuv) {
-                return Ok((ActiveDecoder::Hardware(Box::new(vulkan)), true));
-            }
+            Some((
+                meridian_media::container::VideoCodec::from(nal_codec),
+                annex_b.len().max(HW_FALLBACK_LARGEST_PACKET),
+            ))
         }
-    }
-    Ok((
-        ActiveDecoder::Cpu(open_avformat_cpu_decoder(demuxer)?),
-        false,
-    ))
+        _ => None,
+    };
+    select_hardware_first(
+        |kind| match kind {
+            HardwareDecoderKind::V4l2 => {
+                let (codec, largest) = annex_b_ready?;
+                if !video.hw_nv12_compatible {
+                    return None;
+                }
+                open_v4l2_decoder(codec, (video.width, video.height), largest, &annex_b)
+                    .map(|v4l2| (ActiveDecoder::Hardware(Box::new(v4l2)), true))
+            }
+            HardwareDecoderKind::Vulkan => {
+                let (codec, largest) = annex_b_ready?;
+                open_vulkan_decoder(codec, &annex_b, largest, Output::Yuv, preferred_device)
+                    .map(|vulkan| (ActiveDecoder::Hardware(Box::new(vulkan)), true))
+            }
+            HardwareDecoderKind::Vaapi => match demuxer.open_vaapi_video_decoder() {
+                Ok(vaapi) => Some((ActiveDecoder::Hardware(Box::new(vaapi)), false)),
+                Err(err) => {
+                    tracing::debug!(%err, "vaapi fallback decode unavailable");
+                    None
+                }
+            },
+        },
+        || {
+            Ok((
+                ActiveDecoder::Cpu(open_avformat_cpu_decoder(demuxer)?),
+                false,
+            ))
+        },
+    )
 }
 
 fn push_bounded_audio(queue: &mut VecDeque<DemuxPacket>, pkt: DemuxPacket) {
@@ -253,7 +275,6 @@ impl<R: MediaStream> AvformatBackend<R> {
         core: &mut PlaybackCore,
     ) -> Result<(), VideoError> {
         if self.decoder.reset_cpu() {
-            core.bump_decoder_gen();
             return Ok(());
         }
         if self.uses_annex_b {
@@ -266,7 +287,11 @@ impl<R: MediaStream> AvformatBackend<R> {
                 false,
             )
         } else {
-            open_avformat_video_decoder(&self.demuxer, first_video.as_deref())?
+            open_avformat_video_decoder(
+                &self.demuxer,
+                first_video.as_deref(),
+                core.pusher.dmabuf_device(),
+            )?
         };
         self.hw_disabled |= !decoder.is_hardware();
         self.decoder = decoder;
@@ -298,8 +323,7 @@ impl<R: MediaStream> AvformatBackend<R> {
             }
             Ok(Fed::Full) => {
                 self.video_queue.push_front(packet);
-                core.wait_on_full_decoder(self.decoder.as_decoder_mut());
-                FeedOutcome::Accepted
+                FeedOutcome::Full
             }
             Err(error) => {
                 core.record_decode_error(&error);
@@ -539,15 +563,7 @@ impl<R: MediaStream> PlaybackBackend for AvformatBackend<R> {
     }
 
     fn before_push_slot(&mut self, core: &PlaybackCore, slot: usize) {
-        if let DecodeBuffers::Shm(buffers) = self.decoder.as_decoder().buffers()
-            && let Some(shm) = buffers.get(slot)
-        {
-            *core
-                .shared
-                .coded_size
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = (shm.width, shm.height);
-        }
+        core.update_coded_size_for_slot(self.decoder.as_decoder(), slot);
     }
 }
 
@@ -616,7 +632,8 @@ fn init_avformat_backend<R: MediaStream>(
     let (video_queue, audio_queue, demux_eof) =
         prime_initial_packets(&mut demuxer, video_stream_idx, embedded_audio)?;
     let first_video = video_queue.front().map(|p| p.data.as_slice());
-    let (decoder, uses_annex_b) = open_avformat_video_decoder(&demuxer, first_video)?;
+    let (decoder, uses_annex_b) =
+        open_avformat_video_decoder(&demuxer, first_video, pusher.dmabuf_device())?;
     if shared.is_active_worker(options.worker_gen) {
         shared
             .has_audio

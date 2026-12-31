@@ -2,8 +2,9 @@ use super::{
     ColorEncoding, DamageRect, FramePusher, FrameSink, FrameSlot, OwnedDmabuf, OwnedDmabufPlane,
     ReleaseCallback,
     dmabuf::dmabuf_plane_ids,
+    dmabuf_slot::{CachedPushedSlot, MAX_PUSHED_DMABUF_SLOTS},
     present::{PendingV9Present, attach_acquire_sync, attach_release_sync, wait_v9_acquire},
-    pusher::{CachedPushedSlot, MAX_PUSHED_DMABUF_SLOTS, wrap_release},
+    pusher::wrap_release,
     shm::{copy_damaged_rows, validate_shm_geometry},
     sink::{FrameSlotInner, ReleaseGuard, fire_callbacks},
 };

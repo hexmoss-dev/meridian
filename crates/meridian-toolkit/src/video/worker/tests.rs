@@ -65,13 +65,10 @@ impl Decoder for ShmStubDecoder {
 }
 
 #[test]
-fn push_decoded_slot_recycles_shm_buffers_and_preserves_opaque_alpha() {
-    use std::io::Write;
+fn push_decoded_slot_uses_zero_copy_shm_slots_and_releases_on_callback() {
+    use std::io::{Read, Write};
 
-    let pixels = [
-        0x10u8, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0xff, 0x70, 0x80, 0x90, 0xff, 0xa0, 0xb0, 0xc0,
-        0xff,
-    ];
+    let pixels = [0x10u8; 16];
     let fd = rustix::fs::memfd_create("shm-test", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
     let mut file = File::from(fd);
     file.write_all(&pixels).expect("write shm pixels");
@@ -97,66 +94,344 @@ fn push_decoded_slot_recycles_shm_buffers_and_preserves_opaque_alpha() {
         SinkApp(sender.frame_sink())
     });
     let pusher = driver.with(|app| app.0.pusher());
-    let (release_tx, _release_rx) = mpsc::channel();
-    let pool = PixelBufferPool::new();
+    let (release_tx, release_rx) = mpsc::channel();
+    let mut shm_slots = ShmSlotCache::default();
     let mut dmabuf_slots = DmabufSlotCache::default();
 
-    // Pushing two frames back-to-back supersedes the first and recycles its buffer immediately.
+    // First push registers the SHM slot once and keeps it in flight until release fires.
     push_decoded_slot(
         &mut decoder,
         0,
         1,
         &pusher,
         &release_tx,
-        &pool,
+        &mut shm_slots,
         &mut dmabuf_slots,
     );
-    assert_eq!(pool.len(), 0);
-    push_decoded_slot(
-        &mut decoder,
-        0,
-        1,
-        &pusher,
-        &release_tx,
-        &pool,
-        &mut dmabuf_slots,
+    assert!(
+        decoder.returned.is_empty(),
+        "zero-copy SHM slot must stay in flight until release fires"
     );
-    let recycled_ptr = pool.inspect_buffers(|buffers| {
-        assert_eq!(buffers.len(), 1);
-        assert_eq!(buffers[0].as_slice(), &pixels);
-        assert!(buffers[0].as_chunks::<4>().0.iter().all(|px| px[3] == 0xff));
-        buffers[0].as_ptr()
-    });
+    assert!(release_rx.try_recv().is_err());
 
-    // The next push reuses the pooled buffer allocation and supersedes the previous frame back into the pool.
+    // Superseding a queued frame releases the first frame asynchronously via release_tx.
     push_decoded_slot(
         &mut decoder,
         0,
         1,
         &pusher,
         &release_tx,
-        &pool,
+        &mut shm_slots,
         &mut dmabuf_slots,
     );
+    assert_eq!(release_rx.try_recv().ok(), Some((1, 0)));
+
     driver.run_until("shm frame delivered", |d| {
         d.with(|app| app.0.size()) == Some((2, 2))
     });
+    assert_eq!(release_rx.try_recv().ok(), Some((1, 0)));
 
-    pool.inspect_buffers(|buffers| {
-        assert_eq!(buffers.len(), 2);
-        assert!(
-            buffers.iter().any(|buf| buf.as_ptr() == recycled_ptr),
-            "delivered frame must return the reused buffer allocation to the pool"
-        );
-        assert!(buffers.iter().all(|buf| buf.as_slice() == pixels));
+    // Repeated presentation reuses the registration without duplicating the buffer fd.
+    let (mut reader, writer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    reader.set_nonblocking(true).expect("nonblocking reader");
+    let mut stream_dec = ShmStubDecoder {
+        buffers: vec![meridian_media::decode::ShmBuffer {
+            fd: std::os::fd::OwnedFd::from(writer),
+            width: 4,
+            height: 4,
+            stride: 16,
+        }],
+        returned: Vec::new(),
+    };
+    push_decoded_slot(
+        &mut stream_dec,
+        0,
+        2,
+        &pusher,
+        &release_tx,
+        &mut shm_slots,
+        &mut dmabuf_slots,
+    );
+    driver.run_until("registered shm slot delivered", |d| {
+        d.with(|app| app.0.size()) == Some((4, 4))
     });
-    assert_eq!(decoder.returned, vec![0, 0, 0]);
+    assert_eq!(release_rx.try_recv().ok(), Some((2, 0)));
 
-    // Pool stays bounded at 3 even if more buffers are returned.
-    for _ in 0..5 {
-        pool.recycle(vec![0u8; 16]);
+    push_decoded_slot(
+        &mut stream_dec,
+        0,
+        2,
+        &pusher,
+        &release_tx,
+        &mut shm_slots,
+        &mut dmabuf_slots,
+    );
+    stream_dec.buffers.clear();
+    let mut byte = [0u8; 1];
+    assert!(
+        matches!(reader.read(&mut byte), Ok(0)),
+        "repeated SHM slot presentation must not duplicate the memfd per frame"
+    );
+    driver.run_until("second shm present released", |_| {
+        release_rx.try_recv().ok() == Some((2, 0))
+    });
+}
+
+#[test]
+fn slot_fingerprint_detects_recycled_raw_fd_via_dev_ino_and_propagates_encoding() {
+    use std::os::fd::AsRawFd;
+
+    use meridian_media::{
+        decode::ShmBuffer,
+        gpu::{ColorEncoding, Planes, YuvMatrix},
+    };
+    use rustix::fs::{MemfdFlags, memfd_create};
+
+    use super::decode::{
+        ShmSlotFingerprint, SlotFingerprint, clone_owned_dmabuf, color_encoding_from_media,
+    };
+
+    let mut held_fd = memfd_create("slot-a", MemfdFlags::CLOEXEC).expect("memfd a");
+    let raw_a = held_fd.as_raw_fd();
+    let planes_a = Planes {
+        fourcc: drm_fourcc::DrmFourcc::Nv12 as u32,
+        modifier: 0,
+        width: 64,
+        height: 48,
+        planes: vec![(held_fd.try_clone().expect("clone a"), 0, 64)],
+        encoding: ColorEncoding::LIMITED_BT2020,
+    };
+    let fp_a = SlotFingerprint::of(&planes_a).expect("fingerprint a");
+    assert!(fp_a.matches(&planes_a));
+
+    let owned = clone_owned_dmabuf(&planes_a).expect("clone owned dmabuf");
+    assert_eq!(
+        owned.encoding,
+        crate::image::ColorEncoding::LIMITED_BT2020,
+        "clone_owned_dmabuf must propagate Planes.encoding instead of hardcoding BT.709"
+    );
+    assert_eq!(
+        color_encoding_from_media(ColorEncoding::FULL_BT601),
+        crate::image::ColorEncoding::FULL_BT601
+    );
+
+    // Changing ColorEncoding on the same fd must invalidate the fingerprint.
+    let mut planes_recolored = planes_a;
+    planes_recolored.encoding = ColorEncoding::new(YuvMatrix::Bt601, true);
+    assert!(!fp_a.matches(&planes_recolored));
+
+    // Drop the cloned plane fd, then replace `held_fd` in place via dup2 so the
+    // new memfd occupies the exact same RawFd integer with a distinct (st_dev, st_ino).
+    drop(planes_recolored);
+    let fresh_fd = memfd_create("slot-b", MemfdFlags::CLOEXEC).expect("memfd b");
+    rustix::io::dup2(&fresh_fd, &mut held_fd).expect("dup2 onto same raw fd");
+    drop(fresh_fd);
+    assert_eq!(held_fd.as_raw_fd(), raw_a);
+    let planes_b = Planes {
+        fourcc: drm_fourcc::DrmFourcc::Nv12 as u32,
+        modifier: 0,
+        width: 64,
+        height: 48,
+        planes: vec![(held_fd, 0, 64)],
+        encoding: ColorEncoding::LIMITED_BT2020,
+    };
+    assert_eq!(planes_b.planes[0].0.as_raw_fd(), raw_a);
+    assert!(
+        !fp_a.matches(&planes_b),
+        "SlotFingerprint must reject a recycled RawFd with a new (st_dev, st_ino)"
+    );
+
+    // ShmSlotFingerprint likewise distinguishes recycled RawFd integers via (st_dev, st_ino).
+    let mut held_shm = memfd_create("shm-a", MemfdFlags::CLOEXEC).expect("shm a");
+    let raw_shm = held_shm.as_raw_fd();
+    let shm_a = ShmBuffer {
+        fd: held_shm.try_clone().expect("clone shm a"),
+        width: 32,
+        height: 16,
+        stride: 128,
+    };
+    let shm_fp = ShmSlotFingerprint::of(&shm_a).expect("shm fingerprint");
+    assert!(shm_fp.matches(&shm_a));
+    drop(shm_a);
+    let fresh_shm = memfd_create("shm-b", MemfdFlags::CLOEXEC).expect("shm b");
+    rustix::io::dup2(&fresh_shm, &mut held_shm).expect("dup2 shm");
+    drop(fresh_shm);
+    assert_eq!(held_shm.as_raw_fd(), raw_shm);
+    let shm_b = ShmBuffer {
+        fd: held_shm,
+        width: 32,
+        height: 16,
+        stride: 128,
+    };
+    assert!(!shm_fp.matches(&shm_b));
+}
+
+#[test]
+fn select_hardware_first_follows_v4l2_vulkan_vaapi_cpu_order() {
+    use super::decode::{HardwareDecoderKind, select_hardware_first};
+
+    let mut probed = Vec::new();
+    let chosen: Result<&str, ()> = select_hardware_first(
+        |kind| {
+            probed.push(kind);
+            None
+        },
+        || Ok("cpu"),
+    );
+    assert_eq!(chosen, Ok("cpu"));
+    assert_eq!(
+        probed,
+        vec![
+            HardwareDecoderKind::V4l2,
+            HardwareDecoderKind::Vulkan,
+            HardwareDecoderKind::Vaapi,
+        ]
+    );
+
+    let mut probed = Vec::new();
+    let chosen: Result<HardwareDecoderKind, ()> = select_hardware_first(
+        |kind| {
+            probed.push(kind);
+            (kind == HardwareDecoderKind::Vaapi).then_some(kind)
+        },
+        || unreachable!("CPU must not open once VA-API succeeds"),
+    );
+    assert_eq!(chosen, Ok(HardwareDecoderKind::Vaapi));
+    assert_eq!(
+        probed,
+        vec![
+            HardwareDecoderKind::V4l2,
+            HardwareDecoderKind::Vulkan,
+            HardwareDecoderKind::Vaapi,
+        ]
+    );
+}
+
+#[test]
+fn dmabuf_slot_cache_preserves_registered_slots_across_lazy_pool_growth() {
+    let (_reader0, planes0) = make_dmabuf_plane(64, 48);
+    let (_reader1, planes1) = make_dmabuf_plane(64, 48);
+    let mut harness = make_test_worker(
+        Vec::new(),
+        Box::new(DmabufStubDecoder {
+            buffers: vec![planes0],
+        }),
+    );
+    let dec_gen = harness.worker.core.decoder_gen;
+    let key0 = dec_gen << 16;
+
+    harness.worker.push_slot(0);
+    harness
+        .event_loop
+        .turn_until(|| harness.sink.size() == Some((64, 48)));
+    assert_eq!(
+        harness.worker.core.release_rx.try_recv().ok(),
+        Some((dec_gen, 0))
+    );
+
+    // Append slot 1 (simulating lazy VA-API surface export) without touching slot 0.
+    let mut grown = Vec::with_capacity(2);
+    if let ActiveDecoder::Hardware(dec) = &harness.worker.backend.decoder
+        && let DecodeBuffers::Dmabuf(existing) = dec.buffers()
+    {
+        for p in existing {
+            grown.push(meridian_media::gpu::Planes {
+                fourcc: p.fourcc,
+                modifier: p.modifier,
+                width: p.width,
+                height: p.height,
+                planes: p
+                    .planes
+                    .iter()
+                    .map(|(fd, off, stride)| (fd.try_clone().expect("clone"), *off, *stride))
+                    .collect(),
+                encoding: p.encoding,
+            });
+        }
     }
-    assert_eq!(pool.len(), 3);
+    grown.push(planes1);
+    harness.worker.backend.decoder =
+        ActiveDecoder::Hardware(Box::new(DmabufStubDecoder { buffers: grown }));
+
+    harness.worker.push_slot(1);
+    harness
+        .event_loop
+        .turn_until(|| harness.worker.core.release_rx.try_recv().ok() == Some((dec_gen, 1)));
+    assert!(
+        harness.sink.pusher().present_dmabuf_slot(key0, None, || {}),
+        "lazy pool growth must keep existing slot 0 registered instead of invalidating it"
+    );
+}
+
+#[test]
+fn container_backend_falls_back_to_cpu_on_unadvertised_dmabuf_modifier() {
+    use std::collections::HashSet;
+
+    struct BadModifierDecoder {
+        buffers: Vec<meridian_media::gpu::Planes>,
+        ready: bool,
+        returned: Arc<Mutex<Vec<usize>>>,
+    }
+    impl Decoder for BadModifierDecoder {
+        fn ready_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+            None
+        }
+        fn ready_for(&self) -> PollFlags {
+            PollFlags::empty()
+        }
+        fn feed(&mut self, _: u64, _: &[u8]) -> Result<Fed, DecodeError> {
+            self.ready = true;
+            Ok(Fed::Accepted)
+        }
+        fn buffers(&self) -> DecodeBuffers<'_> {
+            DecodeBuffers::Dmabuf(&self.buffers)
+        }
+        fn take(&mut self) -> Result<Option<(usize, u64)>, DecodeError> {
+            Ok(std::mem::take(&mut self.ready).then_some((0, 0)))
+        }
+        fn give_back(&mut self, slot: usize) -> Result<(), DecodeError> {
+            self.returned.lock().expect("returned").push(slot);
+            Ok(())
+        }
+    }
+
+    if meridian_media::live::supported_live_encoders().is_empty() {
+        return;
+    }
+    let fd = rustix::fs::memfd_create("bad-mod", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+    let bad_planes = meridian_media::gpu::Planes {
+        fourcc: drm_fourcc::DrmFourcc::Nv12 as u32,
+        modifier: 0x0100_0000_0000_0099,
+        width: 64,
+        height: 48,
+        planes: vec![(fd, 0, 64)],
+        encoding: meridian_media::gpu::ColorEncoding::default(),
+    };
+    let returned = Arc::new(Mutex::new(Vec::new()));
+    let mut harness = make_test_worker(
+        Vec::new(),
+        Box::new(BadModifierDecoder {
+            buffers: vec![bad_planes],
+            ready: false,
+            returned: Arc::clone(&returned),
+        }),
+    );
+    populate_two_keyframes(&mut harness.worker);
+    harness.worker.backend.hw_disabled = false;
+    harness
+        .worker
+        .core
+        .pusher
+        .set_dmabuf_formats_for_test(HashSet::from([(drm_fourcc::DrmFourcc::Nv12 as u32, 0)]));
+
+    let frame = harness.worker.decode_next_frame();
+    assert!(
+        frame.is_some(),
+        "unadvertised dmabuf modifier must fall back cleanly to CPU decode"
+    );
+    assert_eq!(*returned.lock().expect("returned"), vec![0]);
+    assert!(!harness.worker.backend.decoder.is_hardware());
+    assert!(!harness.worker.core.shared.has_error());
 }
 
 #[test]

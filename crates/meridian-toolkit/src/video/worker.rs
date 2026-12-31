@@ -6,8 +6,10 @@ mod runner;
 mod state;
 
 pub(super) use decode::{
-    DmabufSlotCache, bgrx_to_rgba_in_place, open_hardware_first, open_vulkan_decoder, poll_decoder,
-    push_decoded_slot, start_audio_output,
+    DmabufSlotCache, HardwareDecoderKind, ShmSlotCache, bgrx_to_rgba_in_place,
+    dmabuf_slot_supported, open_cpu_decoder, open_hardware_first, open_v4l2_decoder,
+    open_vaapi_decoder, open_vulkan_decoder, poll_decoder, push_decoded_slot,
+    select_hardware_first, start_audio_output,
 };
 #[cfg(feature = "streaming")]
 pub(super) use decode::{open_decoder_for, open_indexed_audio_track_with};
@@ -22,7 +24,7 @@ use std::{
     fs::File,
     io::{Read, Seek},
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::Ordering,
         mpsc::{self, Receiver, Sender},
     },
@@ -33,7 +35,7 @@ use meridian_media::{
     audio::{AudioDecoder, AudioOutput},
     clock::PlaybackClock,
     container::MediaIndex,
-    decode::{DecodeError, Decoder, Fed, cpu::CpuDecoder},
+    decode::{DecodeBuffers, DecodeError, Decoder, Fed, cpu::CpuDecoder},
 };
 
 use rustix::event::PollFlags;
@@ -42,10 +44,7 @@ use self::decode::open_audio_track;
 use super::VideoError;
 #[cfg(feature = "streaming")]
 use super::fallback::{CompanionAudio, combine_buffering};
-use crate::{
-    error::ArcError,
-    image::{FramePusher, PixelBufferPool},
-};
+use crate::{error::ArcError, image::FramePusher};
 
 pub(super) const AUDIO_LEAD_TARGET: Duration = Duration::from_millis(200);
 pub(super) const AUDIO_RESYNC_THRESHOLD: Duration = Duration::from_millis(300);
@@ -63,6 +62,7 @@ impl MediaStream for File {}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FeedOutcome {
     Accepted,
+    Full,
     EndOfInput,
     Failed,
 }
@@ -97,7 +97,7 @@ pub(super) struct PlaybackCore {
     pub(super) clock: PlaybackClock,
     pub(super) last_notify: Instant,
     pub(super) pcm_buf: Vec<f32>,
-    pub(super) shm_pool: PixelBufferPool,
+    pub(super) shm_slots: ShmSlotCache,
     pub(super) dmabuf_slots: DmabufSlotCache,
 }
 
@@ -140,7 +140,7 @@ impl PlaybackCore {
             clock,
             last_notify: now,
             pcm_buf: Vec::new(),
-            shm_pool: PixelBufferPool::new(),
+            shm_slots: ShmSlotCache::default(),
             dmabuf_slots: DmabufSlotCache::default(),
         }
     }
@@ -203,10 +203,28 @@ impl PlaybackCore {
     }
 
     pub(super) fn bump_decoder_gen(&mut self) {
+        self.shm_slots.clear();
         self.dmabuf_slots.clear();
         self.decoder_gen = SharedState::allocate_decoder_gen();
         if self.is_active() {
             self.pusher.invalidate_slots();
+        }
+    }
+
+    pub(super) fn update_coded_size_for_slot(&self, decoder: &dyn Decoder, slot: usize) {
+        let size = match decoder.buffers() {
+            DecodeBuffers::Shm(buffers) => buffers.get(slot).map(|shm| (shm.width, shm.height)),
+            DecodeBuffers::Dmabuf(planes) => planes
+                .get(slot)
+                .filter(|p| p.width > 0 && p.height > 0)
+                .map(|p| (p.width, p.height)),
+        };
+        if let Some(size) = size {
+            *self
+                .shared
+                .coded_size
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = size;
         }
     }
 
@@ -318,6 +336,7 @@ impl PlaybackCore {
 
 impl Drop for PlaybackCore {
     fn drop(&mut self) {
+        self.shm_slots.clear();
         self.dmabuf_slots.clear();
         if self.is_active() {
             self.pusher.invalidate_slots();
@@ -355,7 +374,6 @@ impl<R: MediaStream> ContainerBackend<R> {
         scrub_gen: Option<u64>,
     ) -> bool {
         if self.decoder.reset_cpu() {
-            core.bump_decoder_gen();
             return true;
         }
         let opened = if self.hw_disabled {
@@ -371,7 +389,7 @@ impl<R: MediaStream> ContainerBackend<R> {
                 core.set_error(error.to_string());
                 return false;
             }
-            open_hardware_first(&self.index, &self.packet_buf)
+            open_hardware_first(&self.index, &self.packet_buf, core.pusher.dmabuf_device())
         };
         match opened {
             Ok(decoder) => {
@@ -538,10 +556,7 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
                 self.video_cursor += 1;
                 FeedOutcome::Accepted
             }
-            Ok(Fed::Full) => {
-                core.wait_on_full_decoder(self.decoder.as_decoder_mut());
-                FeedOutcome::Accepted
-            }
+            Ok(Fed::Full) => FeedOutcome::Full,
             Err(error) => {
                 core.record_decode_error(&error);
                 FeedOutcome::Failed
@@ -633,7 +648,7 @@ pub(super) fn run<R: MediaStream>(
         }
         return;
     }
-    let decoder = match open_hardware_first(&index, &first_packet) {
+    let decoder = match open_hardware_first(&index, &first_packet, pusher.dmabuf_device()) {
         Ok(decoder) => decoder,
         Err(error) => {
             if shared.is_active_worker(options.worker_gen) {

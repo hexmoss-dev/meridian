@@ -615,7 +615,7 @@ fn commit_v9_now(
     Ok(())
 }
 
-fn ensure_compositor_slot(
+pub(super) fn ensure_compositor_slot(
     live: &mut LiveFrame,
     manager: &MeridianCanvasManagerV1,
 ) -> Result<ImageId, FrameError> {

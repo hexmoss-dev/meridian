@@ -21,12 +21,14 @@ use super::present::{OwnRelease, populate_own_slot, present_own};
 use super::{
     Image, ReleaseCallback, Released, create_canvas_image,
     dmabuf::{Dmabuf, create_dmabuf_wl_buffer, validate_dmabuf_planes},
+    dmabuf_slot::CachedPushedSlot,
     present::{
         CompositorTimeline, PendingLegacyWatch, PendingV9Present, present_compositor,
         present_compositor_legacy, submit_v9_present,
     },
-    pusher::{CachedPushedSlot, PusherRelay},
+    pusher::PusherRelay,
     shm::{ShmStaging, update_compositor_pixels_damaged, validate_shm_geometry},
+    shm_slot::CachedShmSlot,
 };
 #[cfg(feature = "own-drawing")]
 use crate::drawing::OwnDrawing;
@@ -183,12 +185,17 @@ pub(super) struct LiveFrame {
     pub(super) legacy_generation: u64,
     pub(super) pending_legacy_watch: Option<PendingLegacyWatch>,
     pub(super) shm_staging: Option<ShmStaging>,
+    pub(super) presented_shm_image: Option<MeridianCanvasImageV1>,
     pub(super) pushed_slots: HashMap<u64, CachedPushedSlot>,
+    pub(super) pushed_shm_slots: HashMap<u64, CachedShmSlot>,
     pub(super) headless_pushed_slots: HashMap<u64, (u32, u32)>,
+    pub(super) headless_pushed_shm_slots: HashMap<u64, (u32, u32)>,
     pub(super) pushed_slot_use: u64,
     pub(super) active_pushed_slot: Option<u64>,
+    pub(super) active_pushed_shm_slot: Option<u64>,
     pub(super) pushed_slot_epoch: u64,
     pub(super) retired_slots: Vec<(Arc<AtomicBool>, FrameSlot)>,
+    pub(super) retired_shm_slots: Vec<(Arc<AtomicBool>, CachedShmSlot)>,
     pub(super) drm_device: Option<Rc<OwnedFd>>,
     pub(super) compositor_acquire: Option<CompositorTimeline>,
     pub(super) surface: Option<wayland_client::backend::ObjectId>,
@@ -212,12 +219,17 @@ impl LiveFrame {
             legacy_generation: 0,
             pending_legacy_watch: None,
             shm_staging: None,
+            presented_shm_image: None,
             pushed_slots: HashMap::new(),
+            pushed_shm_slots: HashMap::new(),
             headless_pushed_slots: HashMap::new(),
+            headless_pushed_shm_slots: HashMap::new(),
             pushed_slot_use: 0,
             active_pushed_slot: None,
+            active_pushed_shm_slot: None,
             pushed_slot_epoch: 0,
             retired_slots: Vec::new(),
+            retired_shm_slots: Vec::new(),
             drm_device: None,
             compositor_acquire: None,
             surface: None,
@@ -304,10 +316,16 @@ impl Drop for LiveFrame {
             object.destroy();
         }
         let callbacks = self.cancel_all();
+        if let Some(image) = self.presented_shm_image.take() {
+            image.destroy();
+        }
         self.shm_staging = None;
         self.pushed_slots.clear();
+        self.pushed_shm_slots.clear();
         self.active_pushed_slot = None;
+        self.active_pushed_shm_slot = None;
         self.retired_slots.clear();
+        self.retired_shm_slots.clear();
         self.compositor_acquire = None;
         self.drm_device = None;
         fire_callbacks(callbacks);
@@ -357,6 +375,11 @@ impl FrameSink {
                 size: (dmabuf.width, dmabuf.height),
                 texture,
             }));
+        }
+        if !display.supports_dmabuf_format(dmabuf.fourcc, dmabuf.modifier) {
+            return Err(FrameError::Unsupported(
+                "compositor does not advertise dmabuf format and modifier",
+            ));
         }
         let mut pictures = display.0.pictures.borrow_mut();
         #[cfg_attr(
@@ -633,6 +656,7 @@ impl FrameSink {
         }
         let callbacks = live.cancel_all();
         live.active_pushed_slot = None;
+        live.active_pushed_shm_slot = None;
         live.shm_staging = None;
         live.size = Some(image.size());
         live.compositor = Some(image);
@@ -714,6 +738,9 @@ impl FrameSink {
             object.destroy();
         }
         let callbacks = live.cancel_all();
+        if let Some(image) = live.presented_shm_image.take() {
+            image.destroy();
+        }
         live.shm_staging = None;
         live.retire_all_pushed_slots();
         live.compositor = None;

@@ -23,8 +23,9 @@ use wayland_client::{
         wl_seat::WlSeat,
     },
 };
-#[cfg(feature = "own-drawing")]
-use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
+use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::{
+    self, ZwpLinuxDmabufV1,
+};
 use wayland_protocols::{
     wp::cursor_shape::v1::client::{
         wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
@@ -138,7 +139,48 @@ pub(super) fn own_drawing(
         .map_err(|error| Error::Drawing(ArcError::new(error)))
 }
 
+// Upper bound on compositor-supplied dmabuf format table size (16 MiB, 1M
+// 16-byte entries) so a malformed size event cannot cause unbounded allocation.
+const MAX_DMABUF_FORMAT_TABLE_BYTES: usize = 16 * 1024 * 1024;
+
+fn read_dmabuf_format_table(fd: std::os::fd::OwnedFd, size: u32) -> Vec<(u32, u64)> {
+    let Some(len) = usize::try_from(size)
+        .ok()
+        .filter(|&len| len <= MAX_DMABUF_FORMAT_TABLE_BYTES)
+    else {
+        tracing::warn!(
+            "ignoring dmabuf format table of {size} bytes exceeding {MAX_DMABUF_FORMAT_TABLE_BYTES}"
+        );
+        return Vec::new();
+    };
+    let mut table = vec![0; len];
+    match File::from(fd).read_exact_at(&mut table, 0) {
+        Ok(()) => table
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|entry| {
+                let (format, modifier) = entry.split_at(8);
+                (
+                    u32::from_ne_bytes([format[0], format[1], format[2], format[3]]),
+                    u64::from_ne_bytes(modifier.try_into().unwrap_or_default()),
+                )
+            })
+            .collect(),
+        Err(error) => {
+            tracing::warn!("cannot read the dmabuf format table: {error}");
+            Vec::new()
+        }
+    }
+}
+
 impl Heard {
+    pub(crate) fn record_dmabuf_format(&mut self, fourcc: u32, modifier: u64) {
+        if self.offered_set.insert((fourcc, modifier)) {
+            self.offered.push((fourcc, modifier));
+        }
+    }
+
     fn with_globals(globals: &GlobalList, handle: &QueueHandle<Self>) -> Self {
         let mut heard = Self::default();
         heard.outputs.manager = globals.bind(handle, 3..=3, ()).ok();
@@ -338,27 +380,8 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Heard {
                 heard.main_device = device.try_into().ok().map(u64::from_ne_bytes);
             }
             zwp_linux_dmabuf_feedback_v1::Event::FormatTable { fd, size } => {
-                // Each entry: the format, four bytes of padding, the
-                // modifier.
-                let mut table = vec![0; size as usize];
-                heard.format_table = match File::from(fd).read_exact_at(&mut table, 0) {
-                    Ok(()) => table
-                        .as_chunks::<16>()
-                        .0
-                        .iter()
-                        .map(|entry| {
-                            let (format, modifier) = entry.split_at(8);
-                            (
-                                u32::from_ne_bytes([format[0], format[1], format[2], format[3]]),
-                                u64::from_ne_bytes(modifier.try_into().unwrap_or_default()),
-                            )
-                        })
-                        .collect(),
-                    Err(error) => {
-                        tracing::warn!("cannot read the dmabuf format table: {error}");
-                        Vec::new()
-                    }
-                };
+                // Each entry: the format, four bytes of padding, the modifier.
+                heard.format_table = read_dmabuf_format_table(fd, size);
             }
             zwp_linux_dmabuf_feedback_v1::Event::TrancheTargetDevice { device } => {
                 heard.tranche_target = device.try_into().ok().map(u64::from_ne_bytes);
@@ -373,9 +396,7 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Heard {
                 for index in indices.as_chunks::<2>().0 {
                     let index = usize::from(u16::from_ne_bytes([index[0], index[1]]));
                     if let Some(&format) = heard.format_table.get(index) {
-                        if !heard.offered.contains(&format) {
-                            heard.offered.push(format);
-                        }
+                        heard.record_dmabuf_format(format.0, format.1);
                         if !heard.tranche_formats.contains(&format) {
                             heard.tranche_formats.push(format);
                         }
@@ -397,6 +418,27 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Heard {
                 });
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpLinuxDmabufV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &ZwpLinuxDmabufV1,
+        event: zwp_linux_dmabuf_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_linux_dmabuf_v1::Event::Modifier {
+            format,
+            modifier_hi,
+            modifier_lo,
+        } = event
+        {
+            let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
+            heard.record_dmabuf_format(format, modifier);
         }
     }
 }
@@ -453,7 +495,7 @@ impl Dispatch<XdgWmBase, ()> for Heard {
 }
 
 pub(super) const CANVAS_MIN_VERSION: u32 = meridian_canvas::WIRE_PROTOCOL_VERSION;
-pub(super) const CANVAS_MAX_VERSION: u32 = 19;
+pub(super) const CANVAS_MAX_VERSION: u32 = 20;
 
 pub(super) fn negotiated_canvas_version(advertised: u32) -> Option<u32> {
     (advertised >= CANVAS_MIN_VERSION).then(|| advertised.min(CANVAS_MAX_VERSION))

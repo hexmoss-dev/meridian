@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     os::fd::OwnedFd,
     rc::Rc,
@@ -11,12 +11,11 @@ use std::{
 
 use super::{
     ReleaseCallback,
-    dmabuf::{ColorEncoding, Dmabuf, MAX_DMABUF_PLANES, OwnedDmabuf, dmabuf_plane_ids},
-    shm::MAX_PENDING_DAMAGE_RECTS,
-    sink::{DamageRect, FrameSink, FrameSlot, LiveFrame},
+    dmabuf::{MAX_DMABUF_PLANES, OwnedDmabuf},
+    shm::{MAX_PENDING_DAMAGE_RECTS, validate_shm_geometry},
+    shm_slot::OwnedShm,
+    sink::{DamageRect, FrameSink},
 };
-
-pub(super) const MAX_PUSHED_DMABUF_SLOTS: usize = 16;
 
 const PIXEL_POOL_CAPACITY: usize = 3;
 
@@ -83,12 +82,6 @@ impl PixelBufferPool {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-
-    #[cfg(all(test, feature = "video"))]
-    pub(crate) fn inspect_buffers<R>(&self, read: impl FnOnce(&[Vec<u8>]) -> R) -> R {
-        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        read(&guard)
-    }
 }
 
 struct PendingPixels {
@@ -109,11 +102,11 @@ impl Drop for PendingPixels {
     }
 }
 
-struct PendingDmabuf {
-    slot_key: Option<u64>,
-    dmabuf: OwnedDmabuf,
-    acquire_sync_file: Option<OwnedFd>,
-    released: Option<ReleaseCallback>,
+pub(super) struct PendingDmabuf {
+    pub(super) slot_key: Option<u64>,
+    pub(super) dmabuf: OwnedDmabuf,
+    pub(super) acquire_sync_file: Option<OwnedFd>,
+    pub(super) released: Option<ReleaseCallback>,
 }
 
 impl Drop for PendingDmabuf {
@@ -124,13 +117,26 @@ impl Drop for PendingDmabuf {
     }
 }
 
-struct PendingSlotPresent {
-    slot_key: u64,
-    acquire_sync_file: Option<OwnedFd>,
-    released: Option<ReleaseCallback>,
+pub(super) struct PendingSlotPresent {
+    pub(super) slot_key: u64,
+    pub(super) acquire_sync_file: Option<OwnedFd>,
+    pub(super) released: Option<ReleaseCallback>,
 }
 
 impl Drop for PendingSlotPresent {
+    fn drop(&mut self) {
+        if let Some(released) = self.released.take() {
+            released();
+        }
+    }
+}
+
+struct PendingShmSlotPresent {
+    slot_key: u64,
+    released: Option<ReleaseCallback>,
+}
+
+impl Drop for PendingShmSlotPresent {
     fn drop(&mut self) {
         if let Some(released) = self.released.take() {
             released();
@@ -142,6 +148,7 @@ enum PendingFrame {
     Pixels(PendingPixels),
     Dmabuf(PendingDmabuf),
     PresentSlot(PendingSlotPresent),
+    PresentShmSlot(PendingShmSlotPresent),
     Clear,
 }
 
@@ -170,14 +177,29 @@ fn merge_pixel_damage(
 }
 
 #[derive(Default)]
-struct PusherState {
-    slot_epoch: u64,
-    pending_registrations: Vec<(u64, OwnedDmabuf)>,
-    registered_slots: HashMap<u64, (u32, u32)>,
+pub(super) struct PusherState {
+    pub(super) slot_epoch: u64,
+    pub(super) pending_registrations: Vec<(u64, OwnedDmabuf)>,
+    pub(super) registered_slots: HashMap<u64, (u32, u32)>,
+    pub(super) pending_shm_registrations: Vec<(u64, OwnedShm)>,
+    pub(super) registered_shm_slots: HashMap<u64, (u32, u32)>,
     pending_frame: Option<PendingFrame>,
+    dmabuf_formats: Option<Arc<HashSet<(u32, u64)>>>,
+    #[cfg(feature = "video")]
+    dmabuf_device: Option<u64>,
+    #[cfg(feature = "video")]
+    pub(super) dmabuf_import_failed_epoch: Option<u64>,
 }
 
-fn valid_dmabuf(dmabuf: &OwnedDmabuf) -> bool {
+impl PusherState {
+    fn supports_dmabuf(&self, fourcc: u32, modifier: u64) -> bool {
+        self.dmabuf_formats
+            .as_ref()
+            .is_none_or(|formats| formats.contains(&(fourcc, modifier)))
+    }
+}
+
+pub(super) fn valid_dmabuf(dmabuf: &OwnedDmabuf) -> bool {
     dmabuf.width > 0
         && dmabuf.height > 0
         && !dmabuf.planes.is_empty()
@@ -302,7 +324,7 @@ impl FramePusher {
     /// Queues a pooled multi-plane GPU [`OwnedDmabuf`] identified by `slot_key`
     /// (for example a camera or V4L2 ring-buffer index).
     ///
-    /// The sink caches the imported [`FrameSlot`] per `slot_key` across frames
+    /// The sink caches the imported [`super::FrameSlot`] per `slot_key` across frames
     /// to avoid per-frame dmabuf import overhead. `released` always runs once
     /// the frame is superseded, dropped, or no longer read.
     pub fn push_dmabuf_slot(
@@ -332,6 +354,9 @@ impl FramePusher {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
+        if !state.supports_dmabuf(dmabuf.fourcc, dmabuf.modifier) {
+            return false;
+        }
         state
             .registered_slots
             .insert(slot_key, (dmabuf.width, dmabuf.height));
@@ -378,6 +403,73 @@ impl FramePusher {
         self.notify_main()
     }
 
+    /// Registers a pooled shared-memory `XRGB8888` buffer (`memfd`) under
+    /// `slot_key` so subsequent frames can be presented via
+    /// [`Self::present_shm_slot`] without intermediate CPU copies.
+    ///
+    /// Returns `false` if the buffer geometry is invalid or the sink was dropped.
+    pub fn register_shm_slot(
+        &self,
+        slot_key: u64,
+        fd: OwnedFd,
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) -> bool {
+        if validate_shm_geometry(width, height, stride).is_err() || self.wake.is_closed() {
+            return false;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        state.registered_shm_slots.insert(slot_key, (width, height));
+        state
+            .pending_shm_registrations
+            .retain(|(existing, _)| *existing != slot_key);
+        state.pending_shm_registrations.push((
+            slot_key,
+            OwnedShm {
+                fd,
+                width,
+                height,
+                stride,
+            },
+        ));
+        drop(state);
+        self.notify_main()
+    }
+
+    /// Presents a registered shared-memory slot identified by `slot_key`.
+    ///
+    /// `released` always runs once the frame is superseded, dropped, rejected,
+    /// or released by the compositor (`wl_buffer.release`). Returns `false` if
+    /// `slot_key` is unregistered or the sink was dropped.
+    pub fn present_shm_slot(
+        &self,
+        slot_key: u64,
+        released: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        let pending = PendingShmSlotPresent {
+            slot_key,
+            released: Some(Box::new(released)),
+        };
+        if self.wake.is_closed() {
+            return false;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if !state.registered_shm_slots.contains_key(&slot_key) {
+            return false;
+        }
+        let replaced = state
+            .pending_frame
+            .replace(PendingFrame::PresentShmSlot(pending));
+        drop(state);
+        drop(replaced);
+        self.notify_main()
+    }
+
     fn queue_dmabuf(
         &self,
         slot_key: Option<u64>,
@@ -400,6 +492,9 @@ impl FramePusher {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
+        if !state.supports_dmabuf(pending.dmabuf.fourcc, pending.dmabuf.modifier) {
+            return false;
+        }
         if let Some((key, size)) = valid_slot {
             state.registered_slots.insert(key, size);
         }
@@ -407,6 +502,16 @@ impl FramePusher {
         drop(state);
         drop(replaced);
         self.notify_main()
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn cancel_pending_frame(&self) {
+        let replaced = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|mut state| state.pending_frame.take());
+        drop(replaced);
     }
 
     /// Clears cached pre-imported dmabuf slots on the next main-loop delivery
@@ -417,7 +522,16 @@ impl FramePusher {
             state.slot_epoch = state.slot_epoch.wrapping_add(1);
             state.pending_registrations.clear();
             state.registered_slots.clear();
-            if matches!(state.pending_frame, Some(PendingFrame::PresentSlot(_))) {
+            state.pending_shm_registrations.clear();
+            state.registered_shm_slots.clear();
+            #[cfg(feature = "video")]
+            {
+                state.dmabuf_import_failed_epoch = None;
+            }
+            if matches!(
+                state.pending_frame,
+                Some(PendingFrame::PresentSlot(_) | PendingFrame::PresentShmSlot(_))
+            ) {
                 replaced = state.pending_frame.take();
             }
         }
@@ -452,31 +566,37 @@ impl FramePusher {
     pub fn is_connected(&self) -> bool {
         !self.wake.is_closed()
     }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn supports_dmabuf(&self, fourcc: u32, modifier: u64) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.supports_dmabuf(fourcc, modifier))
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn dmabuf_device(&self) -> Option<u64> {
+        self.state.lock().ok().and_then(|state| state.dmabuf_device)
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn dmabuf_import_failed(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.dmabuf_import_failed_epoch == Some(state.slot_epoch))
+    }
+
+    #[cfg(all(test, feature = "video"))]
+    pub(crate) fn set_dmabuf_formats_for_test(&self, formats: HashSet<(u32, u64)>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.dmabuf_formats = Some(Arc::new(formats));
+        }
+    }
 }
 
 pub(super) struct PusherRelay {
     pub(super) pusher: FramePusher,
     _task: meridian_loop::Task,
-}
-
-pub(super) struct CachedPushedSlot {
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) fourcc: u32,
-    pub(super) modifier: u64,
-    pub(super) encoding: ColorEncoding,
-    pub(super) plane_ids: Vec<(u64, u64)>,
-    pub(super) slot: FrameSlot,
-    pub(super) last_used: u64,
-    pub(super) in_flight: Option<Arc<AtomicBool>>,
-}
-
-impl CachedPushedSlot {
-    fn is_in_flight(&self) -> bool {
-        self.in_flight
-            .as_ref()
-            .is_some_and(|done| !done.load(Ordering::Acquire))
-    }
 }
 
 pub(super) fn wrap_release(released: ReleaseCallback) -> (Arc<AtomicBool>, ReleaseCallback) {
@@ -489,78 +609,6 @@ pub(super) fn wrap_release(released: ReleaseCallback) -> (Arc<AtomicBool>, Relea
     (done, wrapped)
 }
 
-impl LiveFrame {
-    pub(super) fn prune_retired_slots(&mut self) {
-        self.retired_slots
-            .retain(|(done, _)| !done.load(Ordering::Acquire));
-    }
-
-    pub(super) fn retire_slot(&mut self, done: Arc<AtomicBool>, slot: FrameSlot) {
-        self.prune_retired_slots();
-        if !done.load(Ordering::Acquire) {
-            self.retired_slots.push((done, slot));
-        }
-    }
-
-    fn retire_cached_slot(&mut self, cached: CachedPushedSlot) {
-        if let Some(done) = cached.in_flight
-            && !done.load(Ordering::Acquire)
-        {
-            self.retired_slots.push((done, cached.slot));
-        }
-    }
-
-    pub(super) fn retire_all_pushed_slots(&mut self) {
-        self.active_pushed_slot = None;
-        self.headless_pushed_slots.clear();
-        let slots = std::mem::take(&mut self.pushed_slots);
-        for (_, cached) in slots {
-            self.retire_cached_slot(cached);
-        }
-    }
-
-    fn evict_lru_pushed_slot(&mut self) -> Option<u64> {
-        let active = self.active_pushed_slot;
-        let victim = self
-            .pushed_slots
-            .iter()
-            .filter(|(key, cached)| Some(**key) != active && !cached.is_in_flight())
-            .min_by_key(|(_, cached)| cached.last_used)
-            .or_else(|| {
-                self.pushed_slots
-                    .iter()
-                    .filter(|(key, _)| Some(**key) != active)
-                    .min_by_key(|(_, cached)| cached.last_used)
-            })
-            .map(|(key, _)| *key);
-        if let Some(key) = victim
-            && let Some(evicted) = self.pushed_slots.remove(&key)
-        {
-            self.retire_cached_slot(evicted);
-            return Some(key);
-        }
-        None
-    }
-
-    pub(super) fn insert_pushed_slot(
-        &mut self,
-        slot_key: u64,
-        cached: CachedPushedSlot,
-    ) -> Option<u64> {
-        self.prune_retired_slots();
-        let evicted = if let Some(old) = self.pushed_slots.remove(&slot_key) {
-            self.retire_cached_slot(old);
-            None
-        } else if self.pushed_slots.len() >= MAX_PUSHED_DMABUF_SLOTS {
-            self.evict_lru_pushed_slot()
-        } else {
-            None
-        };
-        self.pushed_slots.insert(slot_key, cached);
-        evicted
-    }
-}
-
 impl FrameSink {
     /// Returns a `Send + Sync + Clone` handle for pushing pixel frames from
     /// background decode threads directly to this sink on the main loop
@@ -570,7 +618,21 @@ impl FrameSink {
         if let Some(relay) = &live.pusher {
             return relay.pusher.clone();
         }
-        let state = Arc::new(Mutex::new(PusherState::default()));
+        let dmabuf_formats = live
+            .display
+            .as_ref()
+            .map(crate::display::Display::dmabuf_formats_snapshot);
+        #[cfg(feature = "video")]
+        let dmabuf_device = live
+            .display
+            .as_ref()
+            .and_then(crate::display::Display::dmabuf_main_device);
+        let state = Arc::new(Mutex::new(PusherState {
+            dmabuf_formats,
+            #[cfg(feature = "video")]
+            dmabuf_device,
+            ..PusherState::default()
+        }));
         let (wake, woken) = async_channel::bounded::<()>(1);
         let pusher = FramePusher {
             state: Arc::clone(&state),
@@ -596,12 +658,13 @@ impl FrameSink {
         // Snapshot `slot_epoch` under the same lock that drains pending
         // registrations so a concurrent `invalidate_slots()` +
         // `register_dmabuf_slot()` cannot retire the newer epoch's slots.
-        let (epoch, registrations, frame) = state
+        let (epoch, registrations, shm_registrations, frame) = state
             .lock()
             .map(|mut guard| {
                 (
                     guard.slot_epoch,
                     std::mem::take(&mut guard.pending_registrations),
+                    std::mem::take(&mut guard.pending_shm_registrations),
                     guard.pending_frame.take(),
                 )
             })
@@ -617,6 +680,7 @@ impl FrameSink {
         for (slot_key, dmabuf) in registrations {
             self.deliver_registered_dmabuf_slot(slot_key, &dmabuf, epoch, state);
         }
+        self.deliver_shm_registrations(shm_registrations, epoch, state);
         let Some(frame) = frame else {
             return;
         };
@@ -637,240 +701,34 @@ impl FrameSink {
             PendingFrame::PresentSlot(pending) => {
                 self.deliver_present_dmabuf_slot(pending);
             }
-        }
-    }
-
-    fn import_and_cache_slot(
-        &self,
-        slot_key: u64,
-        dmabuf: &OwnedDmabuf,
-        plane_ids: Option<Vec<(u64, u64)>>,
-        epoch: u64,
-        state: &Mutex<PusherState>,
-    ) -> Result<(), super::sink::FrameError> {
-        let borrowed = dmabuf.borrowed_planes();
-        let desc = Dmabuf {
-            width: dmabuf.width,
-            height: dmabuf.height,
-            fourcc: dmabuf.fourcc,
-            modifier: dmabuf.modifier,
-            planes: &borrowed,
-            encoding: dmabuf.encoding,
-        };
-        let imported = self.import_dmabuf(desc)?;
-        let evicted = self.0.borrow_mut().insert_pushed_slot(
-            slot_key,
-            CachedPushedSlot {
-                width: dmabuf.width,
-                height: dmabuf.height,
-                fourcc: dmabuf.fourcc,
-                modifier: dmabuf.modifier,
-                encoding: dmabuf.encoding,
-                plane_ids: plane_ids.unwrap_or_default(),
-                slot: imported,
-                last_used: 0,
-                in_flight: None,
-            },
-        );
-        if let Some(evicted_key) = evicted
-            && let Ok(mut guard) = state.lock()
-            && guard.slot_epoch == epoch
-        {
-            guard.registered_slots.remove(&evicted_key);
-        }
-        Ok(())
-    }
-
-    fn deliver_registered_dmabuf_slot(
-        &self,
-        slot_key: u64,
-        dmabuf: &OwnedDmabuf,
-        epoch: u64,
-        state: &Mutex<PusherState>,
-    ) {
-        if !valid_dmabuf(dmabuf) {
-            if let Ok(mut guard) = state.lock()
-                && guard.slot_epoch == epoch
-            {
-                guard.registered_slots.remove(&slot_key);
-            }
-            return;
-        }
-        if self.0.borrow().display.is_none() {
-            self.0
-                .borrow_mut()
-                .headless_pushed_slots
-                .insert(slot_key, (dmabuf.width, dmabuf.height));
-            return;
-        }
-        let plane_ids = dmabuf_plane_ids(dmabuf);
-        if let Err(error) = self.import_and_cache_slot(slot_key, dmabuf, plane_ids, epoch, state) {
-            tracing::warn!("cannot import registered dmabuf slot {slot_key}: {error}");
-            if let Ok(mut guard) = state.lock()
-                && guard.slot_epoch == epoch
-            {
-                guard.registered_slots.remove(&slot_key);
-            }
-        }
-    }
-
-    fn deliver_present_dmabuf_slot(&self, mut pending: PendingSlotPresent) {
-        let Some(released) = pending.released.take() else {
-            return;
-        };
-        let slot_key = pending.slot_key;
-        if self.0.borrow().display.is_none() {
-            let size = self
-                .0
-                .borrow()
-                .headless_pushed_slots
-                .get(&slot_key)
-                .copied();
-            if let Some(size) = size {
-                self.0.borrow_mut().size = Some(size);
-            }
-            released();
-            return;
-        }
-        let acquire = pending.acquire_sync_file.take();
-        self.present_cached_slot(slot_key, acquire, released);
-    }
-
-    fn deliver_pushed_dmabuf(
-        &self,
-        mut pending: PendingDmabuf,
-        epoch: u64,
-        state: &Mutex<PusherState>,
-    ) {
-        let Some(released) = pending.released.take() else {
-            return;
-        };
-        let dmabuf = &pending.dmabuf;
-        if !valid_dmabuf(dmabuf) {
-            released();
-            return;
-        }
-        if self.0.borrow().display.is_none() {
-            let mut live = self.0.borrow_mut();
-            if let Some(slot_key) = pending.slot_key {
-                live.headless_pushed_slots
-                    .insert(slot_key, (dmabuf.width, dmabuf.height));
-            }
-            live.size = Some((dmabuf.width, dmabuf.height));
-            drop(live);
-            released();
-            return;
-        }
-        let acquire = pending.acquire_sync_file.take();
-        if let Some(slot_key) = pending.slot_key {
-            self.deliver_pushed_dmabuf_slot(slot_key, dmabuf, acquire, released, epoch, state);
-            return;
-        }
-        let borrowed = dmabuf.borrowed_planes();
-        let desc = Dmabuf {
-            width: dmabuf.width,
-            height: dmabuf.height,
-            fourcc: dmabuf.fourcc,
-            modifier: dmabuf.modifier,
-            planes: &borrowed,
-            encoding: dmabuf.encoding,
-        };
-        if acquire.is_some() {
-            match self.import_dmabuf(desc) {
-                Ok(slot) => {
-                    let (done, wrapped) = wrap_release(released);
-                    if let Err(error) = self.present(&slot, &[], acquire, Some(wrapped)) {
-                        tracing::warn!("cannot present pushed dmabuf: {error}");
-                    } else {
-                        let mut live = self.0.borrow_mut();
-                        live.active_pushed_slot = None;
-                        live.retire_slot(done, slot);
-                    }
+            PendingFrame::PresentShmSlot(mut pending) => {
+                if let Some(released) = pending.released.take() {
+                    self.deliver_present_shm_slot(pending.slot_key, released);
                 }
+            }
+        }
+    }
+
+    fn deliver_shm_registrations(
+        &self,
+        shm_registrations: Vec<(u64, OwnedShm)>,
+        epoch: u64,
+        state: &Mutex<PusherState>,
+    ) {
+        for (slot_key, shm) in shm_registrations {
+            let remove_key = match self.deliver_registered_shm_slot(slot_key, shm) {
+                Ok(evicted_key) => evicted_key,
                 Err(error) => {
-                    tracing::warn!("cannot import pushed dmabuf: {error}");
-                    released();
+                    tracing::warn!("cannot register shm slot {slot_key}: {error}");
+                    Some(slot_key)
                 }
-            }
-            return;
-        }
-        {
-            let mut live = self.0.borrow_mut();
-            live.active_pushed_slot = None;
-            live.prune_retired_slots();
-        }
-        if !self.update_dmabuf(desc, released) {
-            tracing::warn!("cannot update frame sink from pushed dmabuf");
-        }
-        self.0.borrow_mut().prune_retired_slots();
-    }
-
-    fn deliver_pushed_dmabuf_slot(
-        &self,
-        slot_key: u64,
-        dmabuf: &OwnedDmabuf,
-        acquire: Option<OwnedFd>,
-        released: ReleaseCallback,
-        epoch: u64,
-        state: &Mutex<PusherState>,
-    ) {
-        let plane_ids = dmabuf_plane_ids(dmabuf);
-        let matches_cache = plane_ids.as_ref().is_some_and(|ids| {
-            self.0
-                .borrow()
-                .pushed_slots
-                .get(&slot_key)
-                .is_some_and(|c| {
-                    c.width == dmabuf.width
-                        && c.height == dmabuf.height
-                        && c.fourcc == dmabuf.fourcc
-                        && c.modifier == dmabuf.modifier
-                        && c.encoding == dmabuf.encoding
-                        && c.plane_ids == *ids
-                })
-        });
-        if !matches_cache
-            && let Err(error) =
-                self.import_and_cache_slot(slot_key, dmabuf, plane_ids, epoch, state)
-        {
-            tracing::warn!("cannot import pushed dmabuf slot {slot_key}: {error}");
-            if let Ok(mut guard) = state.lock()
+            };
+            if let Some(key) = remove_key
+                && let Ok(mut guard) = state.lock()
                 && guard.slot_epoch == epoch
             {
-                guard.registered_slots.remove(&slot_key);
+                guard.registered_shm_slots.remove(&key);
             }
-            released();
-            return;
-        }
-        self.present_cached_slot(slot_key, acquire, released);
-    }
-
-    fn present_cached_slot(
-        &self,
-        slot_key: u64,
-        acquire: Option<OwnedFd>,
-        released: ReleaseCallback,
-    ) {
-        // Temporarily extract the cached slot to avoid holding a `RefCell`
-        // borrow across `FrameSink::present`.
-        let cached = self.0.borrow_mut().pushed_slots.remove(&slot_key);
-        if let Some(mut cached) = cached {
-            let (done, wrapped) = wrap_release(released);
-            let result = self.present(&cached.slot, &[], acquire, Some(wrapped));
-            let mut live = self.0.borrow_mut();
-            live.prune_retired_slots();
-            live.pushed_slot_use = live.pushed_slot_use.wrapping_add(1);
-            cached.last_used = live.pushed_slot_use;
-            if result.is_ok() {
-                cached.in_flight = (!done.load(Ordering::Acquire)).then_some(done);
-                live.active_pushed_slot = Some(slot_key);
-            }
-            live.pushed_slots.insert(slot_key, cached);
-            if let Err(error) = result {
-                tracing::warn!("cannot present pushed dmabuf slot {slot_key}: {error}");
-            }
-        } else {
-            released();
         }
     }
 }
