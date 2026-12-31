@@ -288,10 +288,6 @@ impl Display {
 
     pub(crate) fn tell(&self) {
         self.read_dropped();
-        #[cfg(feature = "own-drawing")]
-        if let Canvases::Own(drawing) = &self.0.globals.canvases {
-            self.redraw_own(drawing);
-        }
         self.hand_out_pictured();
         let locks: Vec<Rc<lock::Held>> = {
             let mut locks = self.0.locks.borrow_mut();
@@ -332,8 +328,20 @@ impl Display {
         if let Some(outputs) = outputs {
             tell_each(&self.0.outputs_changed, |changed| changed(&outputs));
         }
+        #[cfg(feature = "own-drawing")]
+        let defer_redraw = changed && !self.0.changed.borrow().is_empty();
         if changed {
             tell_each(&self.0.changed, |changed| changed());
+        }
+        // When `changed` notified a runtime listener, its render pass processes
+        // newly arrived input and calls `redraw_due()`, preventing animations
+        // from consuming the frame callback ahead of input.
+        #[cfg(feature = "own-drawing")]
+        if !defer_redraw && let Canvases::Own(drawing) = &self.0.globals.canvases {
+            self.redraw_own(drawing);
+            if std::mem::take(&mut self.0.heard.borrow_mut().changed) {
+                tell_each(&self.0.changed, |changed| changed());
+            }
         }
     }
 }

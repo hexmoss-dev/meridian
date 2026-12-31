@@ -1,23 +1,36 @@
 //! Frosted glass and shadows drawn round and under a canvas's panes.
 
-use std::sync::atomic::Ordering;
+mod backdrops;
+mod cluster;
+
+use std::{collections::HashSet, sync::atomic::Ordering, time::Instant};
 
 use meridian_renderer::{
+    OutputElement,
     canvas::{self, Painting, Spot, model::Pace},
     geometry::{Physical, Rectangle, Scale},
     glass::{
-        SLACK,
-        backdrop::Backdrop,
-        blur_unit, evened, grown,
+        grown,
         pane::{Pane, derived_refraction, glass_thickness, match_glass_tint},
-        reach, thinned,
+        reach,
     },
     rounded::{Radii, RoundedRect},
     scene::Id,
 };
 use meridian_vulkan::Renderer;
 
-use super::{Bounds, CLEAR, Frame, Frosted, OwnCanvas, framed};
+pub(super) use self::backdrops::FrostState;
+use self::cluster::{
+    PaneCluster, PreparedPane, build_clusters, opaque_covers_rect, prepare_panes, shift_clusters,
+    uniform_solid_below,
+};
+use super::{Bounds, CLEAR, Frame, OwnCanvas, framed};
+
+struct BehindPane<'a> {
+    pane: &'a canvas::GlassPane,
+    clip: Option<Rectangle<i32, Physical>>,
+    alpha: f32,
+}
 
 impl OwnCanvas {
     /// Puts the blur of what the canvas draws under each of `panes` in
@@ -29,7 +42,7 @@ impl OwnCanvas {
     /// shows what is behind the surface alone.
     pub(super) fn frost(
         &self,
-        elements: &mut Vec<meridian_renderer::OutputElement>,
+        elements: &mut Vec<OutputElement>,
         panes: &[canvas::GlassPane],
         renderer: &mut Renderer,
         window: Rectangle<i32, Physical>,
@@ -38,103 +51,34 @@ impl OwnCanvas {
     ) {
         let clarity = self.drawing.look.borrow().clarity;
         let refraction = derived_refraction(clarity);
+        let resizing = self.resizing.get();
+        let now = Instant::now();
         let mut frosted = self.frosted.borrow_mut();
-        frosted.retain(|pane, _| panes.iter().any(|shown| shown.id == *pane));
-        for pane in panes {
-            if pane.behind_window {
-                frosted.remove(&pane.id);
-                continue;
+        frosted.clear_frosted_panes();
+        let prepared = prepare_panes(elements, panes, window, (clarity, refraction, scale));
+        let existing = frosted.existing_areas();
+        let mut clusters = build_clusters(prepared, elements, &existing);
+        let mut active_anchors = HashSet::with_capacity(clusters.len());
+        let mut active_panes = HashSet::with_capacity(panes.len());
+        for idx in 0..clusters.len() {
+            let spliced = frost_cluster(
+                &mut frosted,
+                renderer,
+                elements,
+                &clusters[idx],
+                (window, clarity, refraction, defer_corners, resizing, now),
+                (&mut active_anchors, &mut active_panes),
+            );
+            if !spliced.is_empty() && idx + 1 < clusters.len() {
+                shift_clusters(&mut clusters[idx + 1..], &spliced);
             }
-            let Some(index) = elements.iter().position(|element| element.id == pane.id) else {
-                continue;
-            };
-            let blur = thinned(pane.frost, f64::from(clarity), scale);
-            let clip = elements[index].clip;
-            let Some(window) = clip.map_or(Some(window), |cut| cut.intersection(window)) else {
-                frosted.remove(&pane.id);
-                continue;
-            };
-            let pane_bounds = pane.placed.extent().to_i32_up();
-            if pane_bounds.intersection(window).is_none() {
-                frosted.remove(&pane.id);
-                continue;
-            }
-            let behind = (index + 1 + pane.skip_below).min(elements.len());
-            let bent_reach = pane.placed.bend_reach(refraction);
-            let needed = grown(pane_bounds, reach(blur.0, blur.1) + bent_reach)
-                .intersection(window)
-                .filter(|needed| {
-                    elements[behind..]
-                        .iter()
-                        .filter_map(meridian_renderer::OutputElement::area)
-                        .any(|area| area.overlaps(*needed))
-                });
-            let Some(needed) = needed else {
-                frosted.remove(&pane.id);
-                continue;
-            };
-            let Some(kept) =
-                ensure_frosted_backdrop(&mut frosted, pane.id, renderer, needed, window, blur)
-            else {
-                continue;
-            };
-            if let Err(error) = kept
-                .backdrop
-                .update(renderer, &elements[behind..], needed, CLEAR)
-            {
-                tracing::warn!("cannot blur under glass: {error}");
-                continue;
-            }
-            let tint = if index > 0 {
-                let matched = match_glass_tint(&elements[index - 1], &pane.placed, clip);
-                if matched.is_some() {
-                    let fill = &mut elements[index - 1];
-                    fill.geometry.size = (0, 0).into();
-                    fill.opaque.clear();
-                    fill.hole = None;
-                    fill.alpha = 0.0;
-                }
-                matched.unwrap_or([0.0; 4])
-            } else {
-                [0.0; 4]
-            };
-            let backdrop = &kept.backdrop;
-            let mut glass = Pane {
-                id: pane.id,
-                inside_id: kept.inside,
-                blur: backdrop.blurred().clone(),
-                history: backdrop.history.clone(),
-                area: backdrop.area,
-                shape: pane.placed,
-                contrast: pane.contrast,
-                clarity,
-                refraction,
-                thickness: glass_thickness(pane.frost),
-                white: 1.0,
-                rimmed: pane.contrast != meridian_renderer::glass::Contrast::None
-                    || pane.frost == 0,
-                lens: pane.frost == 0,
-                clip: (!defer_corners).then_some(pane.clip).flatten(),
-                normalize_alpha: false,
-                behind: None,
-                tint,
-            }
-            .elements();
-            // What the canvas draws under it may leave some of the blur
-            // clear, where what is behind the surface shows.
-            for element in &mut glass {
-                element.opaque.clear();
-                if let Some(cut) = clip {
-                    element.clip_to(cut);
-                }
-            }
-            elements.splice(index..=index, glass);
         }
+        frosted.retain_active(&active_anchors, &active_panes, now);
     }
 
     pub(super) fn glass(
         &self,
-        elements: &mut Vec<meridian_renderer::OutputElement>,
+        elements: &mut Vec<OutputElement>,
         panes: &[canvas::GlassPane],
         scale: Scale<f64>,
         defer_corners: bool,
@@ -146,30 +90,33 @@ impl OwnCanvas {
             .as_ref()
             .filter(|(_, blurs)| blurs.load(Ordering::Relaxed));
         let frosted = self.frosted.borrow();
-        let behind: Vec<(&canvas::GlassPane, Option<Rectangle<i32, Physical>>)> = panes
+        let behind: Vec<BehindPane<'_>> = panes
             .iter()
             .filter(|pane| {
-                pane.behind_window || (pane.frost > 0 && !frosted.contains_key(&pane.id))
+                pane.behind_window || (pane.frost > 0 && !frosted.contains_pane(pane.id))
             })
             .filter_map(|pane| {
-                let clip = elements
+                let (clip, alpha) = elements
                     .iter()
                     .find(|element| element.id == pane.id)
-                    .and_then(|element| element.clip);
+                    .map_or((None, 1.0), |element| (element.clip, element.alpha));
+                if pane.shape.opacity * alpha <= 0.0 {
+                    return None;
+                }
                 if let Some(cut) = clip
                     && pane.placed.extent().to_i32_up().intersection(cut).is_none()
                 {
                     return None;
                 }
-                Some((pane, clip))
+                Some(BehindPane { pane, clip, alpha })
             })
             .collect();
         let mut bases = self.bases.borrow_mut();
-        bases.retain(|pane, _| behind.iter().any(|(shown, _)| shown.id == *pane));
+        bases.retain(|pane, _| behind.iter().any(|shown| shown.pane.id == *pane));
         if let Some((manager, _)) = blurs {
             let region: Vec<Bounds> = behind
                 .iter()
-                .flat_map(|(pane, clip)| clipped_strips(&pane.shape, *clip, scale))
+                .flat_map(|entry| clipped_strips(&entry.pane.shape, entry.clip, scale))
                 .collect();
             if *self.blurred.borrow() != region {
                 let mut effect = self.effect.borrow_mut();
@@ -188,13 +135,21 @@ impl OwnCanvas {
                 }
                 self.blurred.replace(region);
             }
-            for (pane, clip) in &behind {
-                let Some(veil) = pane.contrast.veil() else {
+            for entry in &behind {
+                let Some(veil) = entry.pane.contrast.veil() else {
                     continue;
                 };
-                let id = *bases.entry(pane.id).or_default();
-                let replacement = glass_base_element(id, pane, *clip, scale, defer_corners, veil);
-                replace_or_push(elements, pane.id, replacement);
+                let id = *bases.entry(entry.pane.id).or_default();
+                let replacement = glass_base_element(
+                    id,
+                    entry.pane,
+                    entry.alpha,
+                    entry.clip,
+                    scale,
+                    defer_corners,
+                    veil,
+                );
+                replace_or_push(elements, entry.pane.id, replacement);
             }
             return;
         }
@@ -203,12 +158,29 @@ impl OwnCanvas {
             self.blurred.borrow_mut().clear();
         }
         let fallback = drawing.look.borrow().glass;
-        for (pane, clip) in &behind {
-            let index = elements.iter().position(|element| element.id == pane.id);
-            let color = fuse_glass_fallback(elements, index, pane, *clip, fallback);
-            let id = *bases.entry(pane.id).or_default();
-            let replacement = glass_base_element(id, pane, *clip, scale, defer_corners, color);
-            replace_or_push(elements, pane.id, replacement);
+        for entry in &behind {
+            let index = elements
+                .iter()
+                .position(|element| element.id == entry.pane.id);
+            let color = fuse_glass_fallback(
+                elements,
+                index,
+                entry.pane,
+                entry.alpha,
+                entry.clip,
+                fallback,
+            );
+            let id = *bases.entry(entry.pane.id).or_default();
+            let replacement = glass_base_element(
+                id,
+                entry.pane,
+                entry.alpha,
+                entry.clip,
+                scale,
+                defer_corners,
+                color,
+            );
+            replace_or_push(elements, entry.pane.id, replacement);
         }
     }
 
@@ -235,41 +207,209 @@ impl OwnCanvas {
     }
 }
 
-fn ensure_frosted_backdrop<'a>(
-    frosted: &'a mut std::collections::HashMap<Id, Frosted>,
-    id: Id,
+struct ClusterBackdrop {
+    blur: meridian_vulkan::Texture,
+    history: std::rc::Rc<meridian_renderer::scene::History>,
+    area: Rectangle<i32, Physical>,
+    solid_opaque: bool,
+}
+
+fn frost_cluster(
+    frosted: &mut FrostState,
     renderer: &mut Renderer,
-    needed: Rectangle<i32, Physical>,
-    window: Rectangle<i32, Physical>,
-    blur: (u32, f32),
-) -> Option<&'a mut Frosted> {
-    let fits = frosted.get(&id).is_some_and(|kept| {
-        let backdrop = &kept.backdrop;
-        backdrop.can_serve_blur(blur) && backdrop.area.contains_rect(needed)
-    });
-    if !fits {
-        let area = grown(needed, SLACK).intersection(window).unwrap_or(needed);
-        match Backdrop::new(
-            renderer,
-            evened(area, blur_unit(blur.0, blur.1), window),
-            blur,
-        ) {
-            Ok(backdrop) => {
-                let inside = frosted.remove(&id).map_or_else(Id::new, |kept| kept.inside);
-                frosted.insert(id, Frosted { backdrop, inside });
-            }
-            Err(error) => {
-                tracing::warn!("cannot blur under glass: {error}");
-                return None;
-            }
+    elements: &mut Vec<OutputElement>,
+    cluster: &PaneCluster<'_>,
+    (window, clarity, refraction, defer_corners, resizing, now): (
+        Rectangle<i32, Physical>,
+        f32,
+        f32,
+        bool,
+        bool,
+        Instant,
+    ),
+    (active_anchors, active_panes): (&mut HashSet<Id>, &mut HashSet<Id>),
+) -> Vec<(usize, usize)> {
+    let mut behind = cluster.behind();
+    let Some(backdrop) = prepare_cluster_backdrop(
+        frosted,
+        renderer,
+        cluster,
+        &elements[behind..],
+        (window, resizing, now),
+    ) else {
+        return Vec::new();
+    };
+    active_anchors.insert(cluster.anchor);
+    let oversized = !window.contains_rect(backdrop.area);
+    let blur_reach = reach(cluster.blur.0, cluster.blur.1);
+    let mut spliced = Vec::with_capacity(cluster.members.len());
+    for member in &cluster.members {
+        active_panes.insert(member.pane.id);
+        frosted.mark_frosted(member.pane.id);
+        let inside_id = frosted.inside_id(member.pane.id);
+        let added = emit_member(
+            elements,
+            member,
+            &backdrop,
+            inside_id,
+            (clarity, refraction, defer_corners, oversized, blur_reach),
+            behind,
+        );
+        if added > 0 {
+            behind += added;
+            spliced.push((member.index, added));
         }
     }
-    let kept = frosted.get_mut(&id)?;
-    if let Err(error) = kept.backdrop.set_blur(renderer, blur) {
-        tracing::warn!("cannot update glass blur: {error}");
+    spliced
+}
+
+fn prepare_cluster_backdrop(
+    frosted: &mut FrostState,
+    renderer: &mut Renderer,
+    cluster: &PaneCluster<'_>,
+    below: &[OutputElement],
+    (window, resizing, now): (Rectangle<i32, Physical>, bool, Instant),
+) -> Option<ClusterBackdrop> {
+    if let Some(color) = uniform_solid_below(below, cluster.needed, CLEAR) {
+        let backdrop = match frosted.fit_solid(
+            renderer,
+            cluster.anchor,
+            cluster.needed,
+            cluster.blur,
+            color,
+            now,
+        ) {
+            Ok(backdrop) => backdrop,
+            Err(error) => {
+                tracing::warn!("cannot draw solid glass: {error}");
+                return None;
+            }
+        };
+        return Some(ClusterBackdrop {
+            blur: backdrop.blurred().clone(),
+            history: backdrop.history.clone(),
+            area: backdrop.area,
+            solid_opaque: color[3] >= 1.0,
+        });
+    }
+    let backdrop = match frosted.fit_backdrop(
+        renderer,
+        cluster.anchor,
+        cluster.needed,
+        window,
+        cluster.blur,
+        resizing,
+        now,
+    ) {
+        Ok(backdrop) => backdrop,
+        Err(error) => {
+            tracing::warn!("cannot blur under glass: {error}");
+            return None;
+        }
+    };
+    if let Err(error) = backdrop.update(renderer, below, cluster.needed, CLEAR) {
+        tracing::warn!("cannot blur under glass: {error}");
         return None;
     }
-    Some(kept)
+    Some(ClusterBackdrop {
+        blur: backdrop.blurred().clone(),
+        history: backdrop.history.clone(),
+        area: backdrop.area,
+        solid_opaque: false,
+    })
+}
+
+fn fuse_member_tint(elements: &mut [OutputElement], member: &PreparedPane<'_>) -> [f32; 4] {
+    if member.index == 0 {
+        return [0.0; 4];
+    }
+    let Some(matched) = match_glass_tint(&elements[member.index - 1], &member.placed, member.clip)
+    else {
+        return [0.0; 4];
+    };
+    let fill = &mut elements[member.index - 1];
+    fill.geometry.size = (0, 0).into();
+    fill.opaque.clear();
+    fill.hole = None;
+    fill.alpha = 0.0;
+    matched
+}
+
+fn clip_member_glass(
+    glass: &mut [OutputElement],
+    member: &PreparedPane<'_>,
+    backdrop: &ClusterBackdrop,
+    below: &[OutputElement],
+    blur_reach: i32,
+) {
+    for element in glass {
+        let opaque_ok = backdrop.solid_opaque
+            || element.opaque.iter().all(|&rect| {
+                let support = grown(rect, blur_reach)
+                    .intersection(backdrop.area)
+                    .unwrap_or(rect);
+                opaque_covers_rect(below, support)
+            });
+        if !opaque_ok {
+            element.opaque.clear();
+        } else if let Some(cut) = member.clip {
+            element.opaque.retain_mut(|rect| {
+                let Some(clipped) = rect.intersection(cut) else {
+                    return false;
+                };
+                *rect = clipped;
+                true
+            });
+        }
+        if let Some(cut) = member.clip {
+            element.clip_to(cut);
+        }
+    }
+}
+
+fn emit_member(
+    elements: &mut Vec<OutputElement>,
+    member: &PreparedPane<'_>,
+    backdrop: &ClusterBackdrop,
+    inside_id: Id,
+    (clarity, refraction, defer_corners, oversized, blur_reach): (f32, f32, bool, bool, i32),
+    cluster_behind: usize,
+) -> usize {
+    let tint = fuse_member_tint(elements, member);
+    let normalize_alpha = oversized
+        && (backdrop.solid_opaque
+            || opaque_covers_rect(&elements[cluster_behind..], member.needed));
+    let mut glass = Pane {
+        id: member.pane.id,
+        inside_id,
+        blur: backdrop.blur.clone(),
+        history: backdrop.history.clone(),
+        area: backdrop.area,
+        shape: member.placed,
+        contrast: member.pane.contrast,
+        clarity,
+        refraction,
+        thickness: glass_thickness(member.pane.frost),
+        white: 1.0,
+        rimmed: member.pane.contrast != meridian_renderer::glass::Contrast::None
+            || member.pane.frost == 0,
+        lens: member.pane.frost == 0,
+        clip: (!defer_corners).then_some(member.pane.clip).flatten(),
+        normalize_alpha,
+        behind: None,
+        tint,
+    }
+    .elements();
+    clip_member_glass(
+        &mut glass,
+        member,
+        backdrop,
+        &elements[cluster_behind..],
+        blur_reach,
+    );
+    let added = glass.len().saturating_sub(1);
+    elements.splice(member.index..=member.index, glass);
+    added
 }
 
 fn strips(shape: &meridian_renderer::glass::Shape) -> Vec<Bounds> {
@@ -344,6 +484,7 @@ fn clipped_strips(
 fn glass_base_element(
     id: meridian_renderer::scene::Id,
     pane: &canvas::GlassPane,
+    alpha: f32,
     clip: Option<Rectangle<i32, Physical>>,
     scale: Scale<f64>,
     defer_corners: bool,
@@ -370,7 +511,7 @@ fn glass_base_element(
             bottom_right,
             bottom_left,
         },
-        pane.shape.opacity,
+        pane.shape.opacity * alpha,
     )
     .element(scale);
     if let Some(cut) = clip {
@@ -383,13 +524,18 @@ fn fuse_glass_fallback(
     elements: &mut [meridian_renderer::OutputElement],
     index: Option<usize>,
     pane: &canvas::GlassPane,
+    alpha: f32,
     clip: Option<Rectangle<i32, Physical>>,
     fallback: [f32; 4],
 ) -> [f32; 4] {
     let Some(index) = index.filter(|&i| i > 0) else {
         return fallback;
     };
-    let Some(tint) = match_glass_tint(&elements[index - 1], &pane.placed, clip) else {
+    let placed = meridian_renderer::glass::Placed {
+        opacity: pane.placed.opacity * alpha,
+        ..pane.placed
+    };
+    let Some(tint) = match_glass_tint(&elements[index - 1], &placed, clip) else {
         return fallback;
     };
     let fill = &mut elements[index - 1];

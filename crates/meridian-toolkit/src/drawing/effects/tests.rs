@@ -177,8 +177,7 @@ fn clipped_glass_scene_bytes() -> Vec<u8> {
     bytes
 }
 
-#[test]
-fn frosted_and_fallback_glass_respect_ancestor_clip_bounds() {
+fn with_own_canvas(run: impl FnOnce(&OwnDrawing, &super::OwnCanvas)) {
     let (client, server_sock) = std::os::unix::net::UnixStream::pair().expect("socket pair");
     let server = std::thread::spawn(move || run_minimal_compositor(server_sock));
     let connection = Connection::from_socket(client).expect("wayland connection");
@@ -201,36 +200,41 @@ fn frosted_and_fallback_glass_respect_ancestor_clip_bounds() {
     let drawing =
         std::rc::Rc::new(OwnDrawing::open(None, bound, &[], handle).expect("own drawing"));
     let canvas = drawing.canvas(&surface, Told::default(), false);
-
-    let clip_rect = Rectangle::new(Point::from((0, 0)), Size::from((200, 100)));
-    let bytes = clipped_glass_scene_bytes();
-    let mut model = Model::default();
-    let now = Instant::now();
-    model.apply(&bytes, now, Pace::default());
-
-    let elements = {
-        let mut renderer = drawing.renderer.borrow_mut();
-        canvas.elements(&mut model, &mut renderer, Size::from((200, 200)), 120, now)
-    };
-    assert!(
-        !elements.is_empty(),
-        "test scene must emit frosted and fallback glass elements"
-    );
-    for element in &elements {
-        if let Some(area) = element.area() {
-            assert!(
-                clip_rect.contains_rect(area),
-                "glass element area {area:?} protrudes outside ancestor clip {clip_rect:?}"
-            );
-        }
-    }
-
+    run(&drawing, &canvas);
     drop(canvas);
     drop(drawing);
     drop(surface);
     drop(queue);
     drop(connection);
     server.join().expect("server thread");
+}
+
+#[test]
+fn frosted_and_fallback_glass_respect_ancestor_clip_bounds() {
+    with_own_canvas(|drawing, canvas| {
+        let clip_rect = Rectangle::new(Point::from((0, 0)), Size::from((200, 100)));
+        let bytes = clipped_glass_scene_bytes();
+        let mut model = Model::default();
+        let now = Instant::now();
+        model.apply(&bytes, now, Pace::default());
+
+        let elements = {
+            let mut renderer = drawing.renderer.borrow_mut();
+            canvas.elements(&mut model, &mut renderer, Size::from((200, 200)), 120, now)
+        };
+        assert!(
+            !elements.is_empty(),
+            "test scene must emit frosted and fallback glass elements"
+        );
+        for element in &elements {
+            if let Some(area) = element.area() {
+                assert!(
+                    clip_rect.contains_rect(area),
+                    "glass element area {area:?} protrudes outside ancestor clip {clip_rect:?}"
+                );
+            }
+        }
+    });
 }
 
 #[test]
@@ -249,6 +253,159 @@ fn clipped_strips_truncates_and_drops_strips_outside_clip() {
     );
 }
 
+fn fading_glass_scene_bytes(group_opacity: f32) -> Vec<u8> {
+    let id = |n| NodeId(NonZeroU32::new(n).expect("non-zero"));
+    let band_rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 200.0,
+        height: 48.0,
+    };
+    let behind_rect = Rect {
+        x: 20.0,
+        y: 80.0,
+        width: 120.0,
+        height: 40.0,
+    };
+    let edits = vec![
+        Edit::Size {
+            width: 200,
+            height: 200,
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: NodeData::Rectangle(CanvasRect {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 200.0,
+                    height: 200.0,
+                },
+                radii: [0.0; 4],
+                color: [0.2, 0.4, 0.8, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: id(3),
+            node: NodeData::Group(Group {
+                opacity: group_opacity,
+                ..Group::default()
+            }),
+        },
+        Edit::Node {
+            id: id(4),
+            node: NodeData::Glass(Glass {
+                rect: band_rect,
+                radii: [0.0; 4],
+                contrast: Contrast::None,
+                frost: 3,
+                behind_window: false,
+                at_edge: [true; 4],
+                ..Glass::default()
+            }),
+        },
+        Edit::Node {
+            id: id(5),
+            node: NodeData::Rectangle(CanvasRect {
+                rect: band_rect,
+                radii: [0.0; 4],
+                color: [0.1, 0.1, 0.1, 0.6],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: id(6),
+            node: NodeData::Glass(Glass {
+                rect: behind_rect,
+                radii: [8.0; 4],
+                contrast: Contrast::Adaptive,
+                frost: 2,
+                behind_window: true,
+                ..Glass::default()
+            }),
+        },
+        Edit::Children {
+            group: id(3),
+            children: vec![id(4), id(5), id(6)],
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2), id(3)],
+        },
+        Edit::Root(Some(id(1))),
+    ];
+    let mut bytes = Vec::new();
+    for edit in edits {
+        edit.write_within_limits(&mut bytes);
+    }
+    bytes
+}
+
+fn assert_band_and_card_alpha(
+    elements: &[meridian_renderer::OutputElement],
+    expected_alpha: f32,
+    min_band_elements: usize,
+) {
+    let frosted_band: Vec<_> = elements
+        .iter()
+        .filter(|el| el.geometry.loc.y == 0 && el.geometry.size.h == 48 && el.alpha > 0.0)
+        .collect();
+    assert!(
+        frosted_band.len() >= min_band_elements,
+        "expected >= {min_band_elements} frosted band elements, got {}",
+        frosted_band.len()
+    );
+    assert!(
+        frosted_band
+            .iter()
+            .all(|el| (el.alpha - expected_alpha).abs() < 1e-3),
+        "frosted band must honor ancestor opacity {expected_alpha}"
+    );
+    let fallback_card: Vec<_> = elements
+        .iter()
+        .filter(|el| el.geometry.loc.y == 80 && el.geometry.size.h == 40 && el.alpha > 0.0)
+        .collect();
+    assert!(!fallback_card.is_empty());
+    assert!(
+        fallback_card
+            .iter()
+            .all(|el| (el.alpha - expected_alpha).abs() < 1e-3),
+        "fallback glass must honor ancestor opacity {expected_alpha}"
+    );
+}
+
+#[test]
+fn frosted_and_fallback_glass_honor_ancestor_group_opacity() {
+    with_own_canvas(|drawing, canvas| {
+        let now = Instant::now();
+        let render_at = |opacity: f32| {
+            let bytes = fading_glass_scene_bytes(opacity);
+            let mut model = Model::default();
+            model.apply(&bytes, now, Pace::default());
+            let mut renderer = drawing.renderer.borrow_mut();
+            canvas.elements(&mut model, &mut renderer, Size::from((200, 200)), 120, now)
+        };
+
+        assert_band_and_card_alpha(&render_at(0.4), 0.4, 2);
+        assert_band_and_card_alpha(&render_at(1.0), 1.0, 1);
+
+        let hidden = render_at(0.0);
+        let visible_glass = hidden.iter().any(|el| {
+            ((el.geometry.loc.y == 0 && el.geometry.size.h == 48)
+                || (el.geometry.loc.y == 80 && el.geometry.size.h == 40))
+                && el.alpha > 0.0
+        });
+        assert!(!visible_glass, "zero-opacity group must emit no glass");
+    });
+}
+
 #[test]
 fn adaptive_contrast_veil_stays_neutral_for_external_compositor_fallback() {
     use meridian_renderer::glass::pane::Contrast as RendererContrast;
@@ -256,4 +413,412 @@ fn adaptive_contrast_veil_stays_neutral_for_external_compositor_fallback() {
     assert_eq!(RendererContrast::Adaptive.veil(), None);
     assert_eq!(RendererContrast::Dark.veil(), Some([0.0, 0.0, 0.0, 0.6]));
     assert_eq!(RendererContrast::Light.veil(), Some([0.6, 0.6, 0.6, 0.6]));
+}
+
+fn glass_pill_edit(id_num: u32, x: f32, width: f32) -> Edit {
+    Edit::Node {
+        id: NodeId(NonZeroU32::new(id_num).expect("non-zero")),
+        node: NodeData::Glass(Glass {
+            rect: Rect {
+                x,
+                y: 8.0,
+                width,
+                height: 32.0,
+            },
+            radii: [16.0; 4],
+            contrast: Contrast::Adaptive,
+            frost: 2,
+            behind_window: false,
+            ..Glass::default()
+        }),
+    }
+}
+
+fn header_with_pills_bytes(width: u32, offset_x: f32) -> Vec<u8> {
+    let id = |n| NodeId(NonZeroU32::new(n).expect("non-zero"));
+    let half = width as f32 / 2.0;
+    let rect_node = |n, x, color| Edit::Node {
+        id: id(n),
+        node: NodeData::Rectangle(CanvasRect {
+            rect: Rect {
+                x,
+                y: 0.0,
+                width: half,
+                height: 240.0,
+            },
+            radii: [0.0; 4],
+            color,
+            bottom: None,
+            border: None,
+        }),
+    };
+    let edits = vec![
+        Edit::Size { width, height: 240 },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        rect_node(2, 0.0, [0.15, 0.25, 0.55, 1.0]),
+        rect_node(3, half, [0.55, 0.25, 0.15, 1.0]),
+        Edit::Node {
+            id: id(4),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: width as f32,
+                    height: 48.0,
+                },
+                radii: [0.0; 4],
+                contrast: Contrast::None,
+                frost: 2,
+                at_edge: [true; 4],
+                behind_window: false,
+                ..Glass::default()
+            }),
+        },
+        glass_pill_edit(5, 12.0 + offset_x, 64.0),
+        glass_pill_edit(6, 92.0 + offset_x, 88.0),
+        glass_pill_edit(7, 200.0 + offset_x, 72.0),
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2), id(3), id(4), id(5), id(6), id(7)],
+        },
+        Edit::Root(Some(id(1))),
+    ];
+    let mut bytes = Vec::new();
+    for edit in edits {
+        edit.write_within_limits(&mut bytes);
+    }
+    bytes
+}
+
+#[test]
+fn header_band_and_sibling_glass_pills_share_one_clustered_backdrop_and_pool_spares() {
+    with_own_canvas(|drawing, canvas| {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.apply(&header_with_pills_bytes(400, 0.0), now, Pace::default());
+        let elements = {
+            let mut renderer = drawing.renderer.borrow_mut();
+            canvas.elements(&mut model, &mut renderer, Size::from((400, 240)), 120, now)
+        };
+        assert_eq!(
+            canvas.frosted.borrow().backdrop_count(),
+            1,
+            "header band + 3 sibling pills must coalesce into one shared backdrop"
+        );
+        assert_eq!(canvas.frosted.borrow().solid_backdrop_count(), 0);
+        let has_opaque_inside = elements.iter().any(|el| {
+            el.geometry.loc.y >= 0
+                && el.geometry.loc.y + el.geometry.size.h <= 48
+                && matches!(
+                    &el.draw,
+                    meridian_renderer::scene::Draw::Effect { shader, .. }
+                        if shader.name == meridian_renderer::gpu::programs::glass_inside::SHADER.name
+                )
+                && !el.opaque.is_empty()
+        });
+        assert!(
+            has_opaque_inside,
+            "opaque-backed frosted header band must keep glass_inside opaque"
+        );
+
+        // Removing all panes parks the released backdrop in the spare pool.
+        let id = NodeId(NonZeroU32::new(1).expect("non-zero"));
+        let mut empty_bytes = Vec::new();
+        for edit in [
+            Edit::Size {
+                width: 400,
+                height: 240,
+            },
+            Edit::Children {
+                group: id,
+                children: Vec::new(),
+            },
+            Edit::Root(Some(id)),
+        ] {
+            edit.write_within_limits(&mut empty_bytes);
+        }
+        model.apply(&empty_bytes, now, Pace::default());
+        {
+            let mut renderer = drawing.renderer.borrow_mut();
+            let _ = canvas.elements(&mut model, &mut renderer, Size::from((400, 240)), 120, now);
+        }
+        assert_eq!(canvas.frosted.borrow().backdrop_count(), 0);
+        assert_eq!(canvas.frosted.borrow().spare_count(), 1);
+
+        // Re-adding the header band reuses the pooled spare backdrop instead of allocating.
+        model.apply(&header_with_pills_bytes(400, 0.0), now, Pace::default());
+        {
+            let mut renderer = drawing.renderer.borrow_mut();
+            let _ = canvas.elements(&mut model, &mut renderer, Size::from((400, 240)), 120, now);
+        }
+        assert_eq!(canvas.frosted.borrow().backdrop_count(), 1);
+        assert_eq!(canvas.frosted.borrow().spare_count(), 0);
+    });
+}
+
+#[test]
+fn uniform_solid_below_uses_solid_backdrop_fast_path_and_preserves_opaque_inside() {
+    with_own_canvas(|drawing, canvas| {
+        let now = Instant::now();
+        let bytes = fading_glass_scene_bytes(1.0);
+        let mut model = Model::default();
+        model.apply(&bytes, now, Pace::default());
+        let elements = {
+            let mut renderer = drawing.renderer.borrow_mut();
+            canvas.elements(&mut model, &mut renderer, Size::from((200, 200)), 120, now)
+        };
+        assert_eq!(canvas.frosted.borrow().backdrop_count(), 1);
+        assert_eq!(
+            canvas.frosted.borrow().solid_backdrop_count(),
+            1,
+            "glass over uniform opaque solid must take the 1x1 solid backdrop fast path"
+        );
+        let opaque_band = elements.iter().any(|el| {
+            el.geometry.loc.y >= 0
+                && el.geometry.loc.y + el.geometry.size.h <= 48
+                && matches!(
+                    &el.draw,
+                    meridian_renderer::scene::Draw::Effect { shader, .. }
+                        if shader.name == meridian_renderer::gpu::programs::glass_inside::SHADER.name
+                )
+                && !el.opaque.is_empty()
+        });
+        assert!(
+            opaque_band,
+            "opaque-backed solid-path glass must keep glass_inside opaque"
+        );
+    });
+}
+
+#[test]
+fn translucent_backed_frosted_glass_clears_inside_opaque() {
+    with_own_canvas(|drawing, canvas| {
+        let now = Instant::now();
+        let id = |n| NodeId(NonZeroU32::new(n).expect("non-zero"));
+        let edits = vec![
+            Edit::Size {
+                width: 200,
+                height: 200,
+            },
+            Edit::Node {
+                id: id(1),
+                node: NodeData::Group(Group::default()),
+            },
+            Edit::Node {
+                id: id(2),
+                node: NodeData::Rectangle(CanvasRect {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 200.0,
+                        height: 200.0,
+                    },
+                    radii: [0.0; 4],
+                    color: [0.2, 0.4, 0.8, 0.5],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            Edit::Node {
+                id: id(3),
+                node: NodeData::Glass(Glass {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 200.0,
+                        height: 48.0,
+                    },
+                    radii: [0.0; 4],
+                    contrast: Contrast::None,
+                    frost: 2,
+                    at_edge: [true; 4],
+                    behind_window: false,
+                    ..Glass::default()
+                }),
+            },
+            Edit::Children {
+                group: id(1),
+                children: vec![id(2), id(3)],
+            },
+            Edit::Root(Some(id(1))),
+        ];
+        let mut bytes = Vec::new();
+        for edit in edits {
+            edit.write_within_limits(&mut bytes);
+        }
+        let mut model = Model::default();
+        model.apply(&bytes, now, Pace::default());
+        let elements = {
+            let mut renderer = drawing.renderer.borrow_mut();
+            canvas.elements(&mut model, &mut renderer, Size::from((200, 200)), 120, now)
+        };
+        let glass_inside_opaque = elements.iter().any(|el| {
+            matches!(
+                &el.draw,
+                meridian_renderer::scene::Draw::Effect { shader, .. }
+                    if shader.name == meridian_renderer::gpu::programs::glass_inside::SHADER.name
+            ) && !el.opaque.is_empty()
+        });
+        assert!(
+            !glass_inside_opaque,
+            "translucent-backed frosted glass must not mark glass_inside opaque"
+        );
+    });
+}
+
+fn test_glass_pane(
+    id: meridian_renderer::scene::Id,
+    rect: Rectangle<f64, meridian_renderer::geometry::Physical>,
+    skip_below: usize,
+) -> meridian_renderer::canvas::GlassPane {
+    use meridian_renderer::glass::pane::{Contrast as RendererContrast, Placed};
+
+    meridian_renderer::canvas::GlassPane {
+        id,
+        placed: Placed {
+            rect,
+            radii: [0.0; 4],
+            opacity: 1.0,
+            fade: 0.0,
+            scale: 1.0,
+            at_edge: [true; 4],
+        },
+        shape: Shape {
+            rect: Rectangle::new(
+                Point::from((rect.loc.x as i32, rect.loc.y as i32)),
+                Size::from((rect.size.w as i32, rect.size.h as i32)),
+            ),
+            radii: [0; 4],
+            opacity: 1.0,
+        },
+        contrast: RendererContrast::Adaptive,
+        frost: 2,
+        behind_window: false,
+        clip: None,
+        skip_below,
+        room: None,
+    }
+}
+
+fn test_solid_element(
+    id: meridian_renderer::scene::Id,
+    loc: (i32, i32),
+    size: (i32, i32),
+    color: [f32; 4],
+    opaque: bool,
+) -> meridian_renderer::OutputElement {
+    let geometry = Rectangle::new(Point::from(loc), Size::from(size));
+    let mut el = meridian_renderer::OutputElement::new(
+        id,
+        geometry,
+        meridian_renderer::scene::Draw::Solid(color),
+    );
+    if opaque {
+        el.opaque = vec![geometry];
+    }
+    el
+}
+
+#[test]
+fn multi_member_cluster_shifts_behind_index_past_lower_member_spliced_elements() {
+    use std::collections::HashSet;
+
+    use meridian_renderer::scene::{Draw, Id};
+
+    use super::{
+        cluster::{PaneCluster, PreparedPane},
+        frost_cluster,
+    };
+
+    with_own_canvas(|drawing, canvas| {
+        let window = Rectangle::from_size(Size::from((240, 200)));
+        let (upper_id, lower_id) = (Id::default(), Id::default());
+        let upper_rect = Rectangle::new(Point::from((12.0, 8.0)), Size::from((64.0, 32.0)));
+        let lower_rect = Rectangle::new(Point::from((0.0, 0.0)), Size::from((240.0, 48.0)));
+        let upper_pane = test_glass_pane(upper_id, upper_rect, 0);
+        let lower_pane = test_glass_pane(lower_id, lower_rect, 1);
+        let blur = (2, 1.0);
+        let needed = Rectangle::from_size(Size::from((240, 80)));
+        let cluster = PaneCluster {
+            anchor: lower_id,
+            members: vec![
+                PreparedPane {
+                    pane: &lower_pane,
+                    index: 1,
+                    behind: 3,
+                    placed: lower_pane.placed,
+                    blur,
+                    extent: lower_rect.to_i32_up(),
+                    clip: None,
+                    needed,
+                },
+                PreparedPane {
+                    pane: &upper_pane,
+                    index: 0,
+                    behind: 1,
+                    placed: upper_pane.placed,
+                    blur,
+                    extent: upper_rect.to_i32_up(),
+                    clip: None,
+                    needed: upper_rect.to_i32_up(),
+                },
+            ],
+            needed,
+            blur,
+        };
+        let mut elements = vec![
+            test_solid_element(upper_id, (12, 8), (64, 32), [0.0; 4], false),
+            test_solid_element(lower_id, (0, 0), (240, 48), [0.0; 4], false),
+            test_solid_element(Id::default(), (0, 0), (240, 80), [0.2, 0.2, 0.2, 1.0], true),
+            test_solid_element(
+                Id::default(),
+                (0, 0),
+                (120, 200),
+                [0.1, 0.2, 0.5, 0.5],
+                false,
+            ),
+            test_solid_element(
+                Id::default(),
+                (120, 0),
+                (120, 200),
+                [0.5, 0.2, 0.1, 0.5],
+                false,
+            ),
+        ];
+
+        {
+            let mut frosted = canvas.frosted.borrow_mut();
+            let mut renderer = drawing.renderer.borrow_mut();
+            let (mut active_anchors, mut active_panes) = (HashSet::new(), HashSet::new());
+            let spliced = frost_cluster(
+                &mut frosted,
+                &mut renderer,
+                &mut elements,
+                &cluster,
+                (window, 1.0, 0.5, false, false, Instant::now()),
+                (&mut active_anchors, &mut active_panes),
+            );
+            assert!(
+                spliced.iter().any(|&(idx, added)| idx == 1 && added > 0),
+                "lower rimmed member must splice >1 element"
+            );
+        }
+        let upper_inside_opaque = elements.iter().any(|el| {
+            el.geometry.loc.x >= 12
+                && el.geometry.loc.x + el.geometry.size.w <= 76
+                && matches!(
+                    &el.draw,
+                    Draw::Effect { shader, .. }
+                        if shader.name == meridian_renderer::gpu::programs::glass_inside::SHADER.name
+                )
+                && !el.opaque.is_empty()
+        });
+        assert!(
+            !upper_inside_opaque,
+            "upper cluster member must not read the shifted skipped opaque element as below-cluster backing"
+        );
+    });
 }

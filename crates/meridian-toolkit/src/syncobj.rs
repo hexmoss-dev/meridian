@@ -37,6 +37,7 @@ pub(crate) struct Explicit {
     device: Rc<OwnedFd>,
     manager: WpLinuxDrmSyncobjManagerV1,
     acquire: Timeline,
+    carrier: Syncobj,
     acquired: Cell<u64>,
 }
 
@@ -58,10 +59,12 @@ impl Explicit {
             return Err(io::Error::from(io::ErrorKind::Unsupported));
         }
         let acquire = Timeline::new(&device, &manager, handle)?;
+        let carrier = Syncobj::create(&device)?;
         Ok(Self {
             device,
             manager,
             acquire,
+            carrier,
             acquired: Cell::new(0),
         })
     }
@@ -95,7 +98,10 @@ impl Explicit {
     ) -> io::Result<()> {
         let point = self.acquired.get() + 1;
         match fence {
-            Some(fence) => self.acquire.syncobj.signal_after(point, fence)?,
+            Some(fence) => self
+                .acquire
+                .syncobj
+                .signal_after_with(&self.carrier, point, fence)?,
             None => self.acquire.syncobj.signal(point)?,
         }
         self.acquired.set(point);
@@ -185,8 +191,13 @@ impl Syncobj {
     }
 
     #[expect(unsafe_code, reason = "the sync file is put in by ioctl")]
-    pub(crate) fn signal_after(&self, point: u64, fence: BorrowedFd<'_>) -> io::Result<()> {
-        let carrier = Self::create(&self.device)?;
+    pub(crate) fn signal_after_with(
+        &self,
+        carrier: &Self,
+        point: u64,
+        fence: BorrowedFd<'_>,
+    ) -> io::Result<()> {
+        debug_assert!(Rc::ptr_eq(&self.device, &carrier.device));
         let mut importing = drm_ffi::drm_syncobj_handle {
             handle: carrier.handle,
             flags: drm_ffi::DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE,
@@ -205,6 +216,11 @@ impl Syncobj {
         }?;
         drm_ffi::syncobj::transfer(self.device.as_fd(), carrier.handle, self.handle, 0, point)?;
         Ok(())
+    }
+
+    pub(crate) fn signal_after(&self, point: u64, fence: BorrowedFd<'_>) -> io::Result<()> {
+        let carrier = Self::create(&self.device)?;
+        self.signal_after_with(&carrier, point, fence)
     }
 
     pub(crate) fn eventfd(&self, point: u64) -> io::Result<OwnedFd> {
