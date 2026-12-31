@@ -698,7 +698,9 @@ fn compute_active(
     let mag = flow.abs();
 
     let base_w = SLAB_WIDTH * ACTIVE_SCALE;
-    let base_h = SLAB_HEIGHT * ACTIVE_SCALE;
+    // Keep resting height equal to SLAB_HEIGHT so active and inactive slabs
+    // snap to identical vertical pixel rows at every display scale.
+    let base_h = SLAB_HEIGHT;
     let max_stretch = (SLAB_WIDTH * MAX_STRETCH_RATIO).max(MAX_STRETCH_FLOOR) * STRETCH_MULT;
     let stretch = max_stretch * mag;
     let max_pinch = (base_h * MAX_PINCH_HEIGHT_RATIO).min(MAX_PINCH_CAP * STRETCH_MULT);
@@ -707,9 +709,7 @@ fn compute_active(
     let width = base_w + stretch;
     let height = (base_h - pinch).max(MIN_ACTIVE_HEIGHT);
     let center_x = pos - flow * (TRAIL_BIAS * STRETCH_MULT);
-    let base_r = (CORNER_RADIUS * ACTIVE_SCALE)
-        .min(base_h / 2.0)
-        .min(base_w / 2.0);
+    let base_r = CORNER_RADIUS.min(base_h / 2.0).min(base_w / 2.0);
     let radius = lerp(base_r, height / 2.0, mag * 0.45 * STRETCH_MULT.min(1.0))
         .min(height / 2.0)
         .min(width / 2.0);
@@ -739,8 +739,8 @@ fn compute_base_slab(
     let hover_scale = hov * (HOVER_SCALE_BOOST + (1.0 - EMPTY_SCALE) * 0.22);
     let scale = resting_scale + hover_scale;
     let width = SLAB_WIDTH * scale;
-    let height = SLAB_HEIGHT * scale;
-    let radius = (CORNER_RADIUS * scale).min(height / 2.0).min(width / 2.0);
+    let height = SLAB_HEIGHT;
+    let radius = CORNER_RADIUS.min(height / 2.0).min(width / 2.0);
 
     let dist = (center_x - active.center_x).abs();
     let cover_span = (SLAB_WIDTH * COVER_SPAN_RATIO).max(COVER_SPAN_FLOOR);
