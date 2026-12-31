@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.11.2
+Version:        0.12.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -708,6 +708,13 @@ done
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Thu Dec 31 2026 sachesi <xsachesi@pm.me> - 0.12.0-1
+- Make gliding Workspace Bars the default top-panel workspace indicator while keeping Workspace Dots available as an optional applet, with spring-driven motion, click and wheel switching, middle-click overview, drag spring-load, urgent pulses, and independent per-output state
+- Add runtime libavcodec VA-API hardware video decoding with dmabuf export across meridian-media, meridian-toolkit, and meridian-stream (covering V4L2, Vulkan Video, VA-API, and CPU fallback across video playback, streaming, and poster extraction, including VP8, VP9, and AV1) alongside zero-copy shared-memory video slot uploads through meridian-canvas-v1 v20
+- Cache static canvas subtrees and live slot textures in meridian-renderer, scope canvas animation wakeups to visible surfaces on lit outputs while culling occluded wallpapers and background layers, preserve client buffers and YUV color encoding on live canvas slots for direct scanout and overlay planes, skip unchanged frames on fixed-refresh outputs, and report opaque window regions from meridian-toolkit
+- Reduce resize buffer churn and GPU work for self-drawn meridian-toolkit windows on external Wayland compositors by clustering frosted glass backdrops, bucketing resize dmabufs cropped through wp_viewport, coalescing frame damage before slot history merges, gating Vulkan GPU timing queries, and handling input ahead of eager redraws with explicit sync deadlines
+- Add instant Table::jump_to and preserve explicit mount scroll targets over lazy grids and lists in meridian-toolkit, preserve desktop context-menu activation grants so Display Settings and Change Wallpaper raise an already-running Settings window, enforce a 30-second wall-clock timeout on batch picture reads, and reap timed-out picture loader child processes before releasing worker slots
+
 * Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.11.2-1
 - Replace the standalone battery panel popup with a charge bar and remaining-time view, suppress track-change media OSDs whenever the player window is visible on an active workspace, keep manually opened Connectivity Shelves open on touchscreens, pin auto-shown shelves on touch or scroll, and dismiss the shelf with an upward swipe on its header strip
 - Keep receding Depth Peel workspace windows intact inside workspace bounds across switches and monitors with continuous canceled-swipe transitions, clamp floating interactive window resizes below outer top panels across stacked-display seams, raise modal parent chains together with focused dialogs from Overview, and restore full canvas resolution during Overview exit and gesture scrubbing

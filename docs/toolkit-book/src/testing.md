@@ -9,7 +9,7 @@ Add `meridian-toolkit` with the `testing` feature under `[dev-dependencies]`:
 
 ```toml
 [dev-dependencies]
-meridian-toolkit = { version = "0.11", features = ["testing"] }
+meridian-toolkit = { version = "0.12", features = ["testing"] }
 tempfile = "3"
 ```
 
