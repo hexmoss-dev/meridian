@@ -157,6 +157,7 @@ impl State {
         touch.fingers.push((slot, hit));
         self.flush_pending_contact_metrics(slot, &surface);
         self.text_input_pressed(&surface);
+        self.note_layer_press(&surface, serial);
     }
 
     pub(crate) fn touch_shape_of(&mut self, slot: u32, major: f64, minor: f64) {

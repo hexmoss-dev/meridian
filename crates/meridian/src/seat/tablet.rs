@@ -551,10 +551,11 @@ impl State {
         let Some(((surface, _), _)) = &state.focus else {
             return;
         };
-        if down {
+        let pressed_surface = down.then(|| {
             serials::note(surface, serial);
             state.pressed = Some((serial, surface.clone()));
-        }
+            surface.clone()
+        });
         for object in state.objects_of(surface) {
             if down {
                 object.down(serial.into());
@@ -562,6 +563,9 @@ impl State {
                 object.up();
             }
             object.frame(time.millis());
+        }
+        if let Some(surface) = pressed_surface {
+            self.note_layer_press(&surface, serial);
         }
     }
 
@@ -589,9 +593,10 @@ impl State {
         };
         let serial = Serial::next();
         serials::note(surface, serial);
-        if pressed {
+        let pressed_surface = pressed.then(|| {
             state.pressed = Some((serial, surface.clone()));
-        }
+            surface.clone()
+        });
         let button_state = if pressed {
             zwp_tablet_tool_v2::ButtonState::Pressed
         } else {
@@ -600,6 +605,9 @@ impl State {
         for object in state.objects_of(surface) {
             object.button(serial.into(), button, button_state);
             object.frame(time.millis());
+        }
+        if let Some(surface) = pressed_surface {
+            self.note_layer_press(&surface, serial);
         }
     }
 
