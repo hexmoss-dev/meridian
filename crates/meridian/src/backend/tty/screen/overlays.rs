@@ -14,6 +14,14 @@ use crate::{
 };
 
 impl Screen {
+    pub(in crate::backend::tty) fn overlays_changed(&self) -> bool {
+        self.overlays.iter().any(Overlay::changed)
+    }
+
+    pub(in crate::backend::tty) fn has_active_overlays(&self) -> bool {
+        self.overlays.iter().any(|overlay| !overlay.is_off())
+    }
+
     /// Takes the windows of `elements` that go on overlay planes out of
     /// them, for the frame drawn to show what is under them, where
     /// `allowed`: those whose own buffer shows them as they are, opaque, with

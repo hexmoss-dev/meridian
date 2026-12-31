@@ -102,6 +102,7 @@ impl Screen {
         target: &Texture,
         drawing: Drawing,
         view: Option<scene::View>,
+        clear: [f32; 4],
     ) -> bool {
         let Some(swapchain) = &mut self.swapchain else {
             return false;
@@ -118,6 +119,8 @@ impl Screen {
             self.keep_frame(target, drawing, changes.from_client, transform);
             self.frames.set_view(view);
         }
+        self.needs_redraw = false;
+        self.last_clear = Some(clear);
         self.torn = false;
         self.proven = true;
         true
@@ -251,7 +254,8 @@ impl Screen {
         });
         match committed {
             Ok(queued) => {
-                self.finish_queue_commit(&primary, frame_changes, &target, drawing, view) && queued
+                self.finish_queue_commit(&primary, frame_changes, &target, drawing, view, clear)
+                    && queued
             }
             Err(error) => {
                 self.handle_queue_error(slot, changed, &error);
@@ -368,6 +372,7 @@ impl Screen {
             transform,
             cursor,
             view,
+            clear,
             flip: Flip::new(Instant::now()),
             game: None,
             feedback: None,
@@ -411,6 +416,8 @@ impl Screen {
                 self.flip = ahead.flip;
                 self.feedback = ahead.feedback;
                 self.note_game(ahead.game, Instant::now());
+                self.needs_redraw = false;
+                self.last_clear = Some(ahead.clear);
                 self.torn = false;
                 true
             }

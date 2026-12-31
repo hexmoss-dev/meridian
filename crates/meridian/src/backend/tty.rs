@@ -645,7 +645,11 @@ impl Tty {
     /// and whether with the cursor.
     pub fn captured(&mut self, captured: &[(Output, bool)]) {
         for screen in &mut self.screens {
-            screen.captured = captured_on(captured, &screen.output);
+            let next = captured_on(captured, &screen.output);
+            if screen.captured != next {
+                screen.captured = next;
+                screen.needs_redraw = true;
+            }
         }
         for display in &mut self.virtuals {
             display.screen.captured(captured);

@@ -27,6 +27,37 @@ pub(super) struct QueuePlan {
     pub(super) has_ahead: bool,
     pub(super) free: bool,
     pub(super) unchanged: bool,
+    pub(super) scene_changed: bool,
+    pub(super) cursor_changed: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct UnchangedFrameCheck {
+    pub(super) vrr_unchanged: bool,
+    pub(super) scene_changed: bool,
+    pub(super) cursor_changed: bool,
+    pub(super) needs_redraw: bool,
+    pub(super) signal_changed: bool,
+    pub(super) cursor_plane_changed: bool,
+    pub(super) overlays_changed: bool,
+    pub(super) overlays_disabling: bool,
+    pub(super) clear_changed: bool,
+    pub(super) view_active: bool,
+    pub(super) view_matches: bool,
+}
+
+pub(super) const fn should_skip_unchanged_frame(check: UnchangedFrameCheck) -> bool {
+    check.vrr_unchanged
+        || (!check.scene_changed
+            && !check.cursor_changed
+            && !check.needs_redraw
+            && !check.signal_changed
+            && !check.cursor_plane_changed
+            && !check.overlays_changed
+            && !check.overlays_disabling
+            && !check.clear_changed
+            && !check.view_active
+            && check.view_matches)
 }
 
 pub(super) struct QueuedFrame {
@@ -264,10 +295,24 @@ pub(super) fn queue_screen_frame(
     painted: &mut crate::render::Painted,
     plan: QueuePlan,
 ) -> Option<QueuedFrame> {
-    if plan.unchanged {
+    let view = shell.loupe_view(&screen.output, plan.at);
+    let overlays_allowed =
+        view.is_none() && !shell.desktop.overlay_planes_off && screen.captured.is_none();
+    if should_skip_unchanged_frame(UnchangedFrameCheck {
+        vrr_unchanged: plan.unchanged,
+        scene_changed: plan.scene_changed,
+        cursor_changed: plan.cursor_changed,
+        needs_redraw: screen.needs_redraw,
+        signal_changed: screen.signal_changed(),
+        cursor_plane_changed: screen.cursor_changed(),
+        overlays_changed: screen.overlays_changed(),
+        overlays_disabling: !overlays_allowed && screen.has_active_overlays(),
+        clear_changed: screen.last_clear != Some(plan.clear),
+        view_active: view.is_some(),
+        view_matches: screen.frames.matches_view(None),
+    }) {
         return None;
     }
-    let view = shell.loupe_view(&screen.output, plan.at);
     if plan.has_ahead
         && let Some(queued) = try_queue_ahead(screen, device, gpu, painted, plan, view)
     {
@@ -303,16 +348,14 @@ pub(super) fn queue_screen_frame(
     let direct = shown.is_some();
     if shown == Some(true) {
         screen.frames.shown(None);
+        screen.needs_redraw = false;
+        screen.last_clear = Some(plan.clear);
     }
     let queued = shown.unwrap_or_else(|| {
         let mut elements = elements;
         // Pictures taken of the display are handed its frames,
         // which then have to hold all it shows.
-        screen.assign_overlays(
-            device,
-            &mut elements,
-            view.is_none() && !shell.desktop.overlay_planes_off && screen.captured.is_none(),
-        );
+        screen.assign_overlays(device, &mut elements, overlays_allowed);
         placed = Some(Instant::now());
         let drawing = Drawing {
             at: plan.at,

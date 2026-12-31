@@ -58,7 +58,7 @@ impl Screen {
         }
     }
 
-    pub(super) fn cursor_changed(&self) -> bool {
+    pub(in crate::backend::tty) fn cursor_changed(&self) -> bool {
         self.cursor.is_some() && self.committed_cursor != self.wanted_cursor
     }
 

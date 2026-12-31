@@ -406,6 +406,8 @@ impl Tty {
                     has_ahead: frame.ahead,
                     free,
                     unchanged,
+                    scene_changed: frame.scene_changed,
+                    cursor_changed,
                 },
             ) {
                 self.note_queued_submission(index, lock_id, &frame, queued.direct, &mut outcome);
