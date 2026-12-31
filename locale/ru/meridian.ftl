@@ -2,6 +2,7 @@
 
 search = Поиск
 workspaces = Рабочие пространства
+workspace-bars = Полосы рабочих пространств
 workspace-dots = Точки рабочих пространств
 global-menu = Глобальное меню
 focused-window = Активное окно
@@ -29,6 +30,7 @@ drives = Диски
 trash = Корзина
 a-magnifier-that-opens-search = Лупа для открытия поиска
 the-shown-workspaces-apps-dots-for = Приложения текущего рабочего пространства и точки для остальных
+a-bar-for-each-workspace-which = Полоса для каждого рабочего пространства; нажатие или прокрутка переключает, средняя кнопка открывает обзор
 a-dot-for-each-workspace-which = Точка для каждого рабочего пространства; открывает обзор и переключает прокруткой
 the-focused-apps-menu-bar = Строка меню активного приложения и действия приложения
 more-menus = Больше меню

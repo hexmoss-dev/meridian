@@ -43,12 +43,13 @@ pub(in crate::bar) const DISABLED_ICON_OPACITY: f32 = 0.45;
 pub(super) const MENU_GAP: f32 = 12.0;
 const PILL_HEIGHT: f32 = 24.0;
 const TOUCH_MIN_TARGET: f32 = 44.0;
-const KEPT: &[&str] = &[
+pub(super) const KEPT: &[&str] = &[
     "search",
     "control-center",
     "clock",
     "privacy",
     "workspaces",
+    "workspace-bars",
     "workspace-dots",
 ];
 const LEFT_OUT_SPACING: f32 = 2.0;
@@ -379,6 +380,7 @@ impl Bars {
                 .opens_on_click()
                 .tooltip(tr!("clipboard")),
             "workspaces" => self.switcher_view(style, surface.on_glass(), dot_accent, spot)?,
+            "workspace-bars" => self.workspace_bars_view(dot_accent, spot)?,
             "workspace-dots" => {
                 if !self.shell.wayland.has_workspaces() {
                     return None;

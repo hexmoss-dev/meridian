@@ -1138,6 +1138,80 @@ fn the_wheel_over_the_dots_goes_between_workspaces_in_the_overview_too() {
     assert!(compositor.overview_shown(), "still open");
 }
 
+#[test]
+fn default_panel_workspace_bars_click_scroll_and_middle_click() {
+    let panel = Panel::start();
+    let (_first, _) = panel.open("first", 1);
+    let compositor = panel.session.compositor();
+    let y = panel.usable_top() / 2;
+    let luma = |image: &Image, x: i32| -> u32 {
+        image
+            .pixel(x, y)
+            .iter()
+            .map(|&channel| u32::from(channel))
+            .sum()
+    };
+    let active_span = || -> Option<(i32, i32)> {
+        let image = panel.screenshot();
+        let bar = (40..120).map(|x| luma(&image, x)).min().unwrap_or(0);
+        let mut start = None;
+        let mut end = 0;
+        for x in 40..120 {
+            if luma(&image, x) > bar + 3 * 150 {
+                if start.is_none() {
+                    start = Some(x);
+                }
+                end = x + 1;
+            } else if start.is_some() {
+                break;
+            }
+        }
+        start.map(|s| (s, end))
+    };
+
+    wait_until("active workspace bar slab rendered", || {
+        active_span().is_some_and(|span| (12..=16).contains(&length(span)))
+    });
+    let first = active_span().expect("first active slab");
+    let first_cx = first.0.midpoint(first.1);
+    let second_cx = first_cx + 17;
+
+    // Empty second slab renders subtly brighter than the bar background and dimmer than active.
+    let before = panel.screenshot();
+    let bar = (40..120).map(|x| luma(&before, x)).min().unwrap_or(0);
+    assert!(
+        luma(&before, second_cx) > bar + 3 * 12 && luma(&before, second_cx) < bar + 3 * 120,
+        "empty second slab brightness {} vs bar {}",
+        luma(&before, second_cx),
+        bar
+    );
+
+    // Clicking the second slab activates workspace 2; first slab settles to occupied opacity.
+    compositor.click(second_cx, y);
+    wait_until("second workspace bar slab becomes active", || {
+        let image = panel.screenshot();
+        let bar = (40..120).map(|x| luma(&image, x)).min().unwrap_or(0);
+        luma(&image, second_cx) > bar + 3 * 150
+            && luma(&image, first_cx) > bar + 3 * 45
+            && luma(&image, first_cx) < bar + 3 * 140
+    });
+
+    // Wheel scroll steps back to workspace 1.
+    compositor.move_pointer(second_cx, y);
+    compositor.scroll(0.0, -1.0);
+    wait_until("wheel scroll returns to first workspace bar slab", || {
+        let image = panel.screenshot();
+        let bar = (40..120).map(|x| luma(&image, x)).min().unwrap_or(0);
+        luma(&image, first_cx) > bar + 3 * 150
+    });
+
+    // Middle-click opens the overview.
+    compositor.middle_click(first_cx, y);
+    wait_until("middle-click on workspace bars opens overview", || {
+        compositor.overview_shown()
+    });
+}
+
 fn on_two_workspaces(panel: &Panel) -> (Vec<Window>, [WindowId; 4]) {
     let compositor = panel.session.compositor();
     let mut windows = Vec::new();
@@ -1852,6 +1926,7 @@ fn a_bar_set_narrower_than_its_applets_widens_to_hold_them() {
     for style in [groups::EdgeStyle::FloatingBar, groups::EdgeStyle::Attached] {
         let panel = Panel::start_in(
             Panel::builder()
+                .size(800, 640)
                 .config::<groups::Panel>(move |panel| {
                     panel.style = style;
                     panel.width = 30;
