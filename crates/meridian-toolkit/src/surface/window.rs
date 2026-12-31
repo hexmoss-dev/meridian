@@ -249,6 +249,7 @@ impl WindowSurface {
             resizable: Cell::new(options.resizable),
             content: Cell::default(),
             geometry: Cell::default(),
+            opaque_region: RefCell::default(),
             cursor: Cell::default(),
             on_frame: Cell::default(),
         }
@@ -423,6 +424,21 @@ impl WindowSurface {
 
     pub(crate) fn layout_tiled(&self) -> bool {
         self.painted.told().layout_tiled
+    }
+
+    #[cfg_attr(
+        not(feature = "own-drawing"),
+        expect(
+            clippy::unused_self,
+            reason = "inspects self when own-drawing is enabled"
+        )
+    )]
+    pub(crate) fn blurs_behind_window(&self) -> bool {
+        #[cfg(feature = "own-drawing")]
+        if let Some(Canvas::Own(canvas)) = &self.painted.canvas {
+            return canvas.blurs_behind_window();
+        }
+        true
     }
 
     pub(crate) fn layout_constrained(&self) -> bool {

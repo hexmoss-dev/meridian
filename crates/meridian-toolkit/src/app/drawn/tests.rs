@@ -1,5 +1,6 @@
 mod damage;
 mod measure;
+mod opaque;
 mod popovers;
 mod submit;
 
