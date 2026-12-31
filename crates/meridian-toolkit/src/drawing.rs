@@ -303,6 +303,13 @@ impl OwnDrawing {
         self.arm_idle_cleanup(Instant::now());
     }
 
+    pub(crate) fn blurs_behind_window(&self) -> bool {
+        self.bound
+            .effects
+            .as_ref()
+            .is_some_and(|(_, blurs)| blurs.load(Ordering::Relaxed))
+    }
+
     pub(crate) fn idle_cleanup_at(&self, now: Instant) -> Option<Instant> {
         let (poll, spares) = {
             let renderer = self.renderer.borrow();

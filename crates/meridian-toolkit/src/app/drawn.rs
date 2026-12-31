@@ -1,6 +1,7 @@
 //! What a surface last drew, its laid-out views and what they take.
 
 mod measure;
+mod opaque;
 mod pictures;
 mod popup;
 mod popup_motion;
@@ -9,6 +10,8 @@ mod submit;
 use std::time::Instant;
 
 pub(super) use measure::GaugeSync;
+#[cfg(test)]
+pub(super) use opaque::{WindowOpaqueContext, window_opaque_region};
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use popup::anchor_of;
 use popup::popover;

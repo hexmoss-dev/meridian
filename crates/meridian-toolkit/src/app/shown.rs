@@ -705,6 +705,9 @@ impl<M: 'static> Shown<M> {
             snap_glass_ink,
         };
         let fade = self.fade_for();
+        if !shows && let Shell::Window { surface, .. } = &self.surface {
+            surface.set_opaque_region(None);
+        }
         let gauge = self
             .told_behind
             .is_none()

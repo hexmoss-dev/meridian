@@ -138,6 +138,10 @@ impl OwnCanvas {
         self.framed.take_shown()
     }
 
+    pub(crate) fn blurs_behind_window(&self) -> bool {
+        self.drawing.blurs_behind_window()
+    }
+
     pub(crate) fn await_frame(&self) {
         self.framed.await_shown();
     }

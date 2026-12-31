@@ -91,7 +91,7 @@ impl Drawn {
         if self.keys == KeysHeld::ForDrawing {
             self.keys = KeysHeld::Drawn;
         }
-        self.prepare_frame(&on, root, display, typesetter);
+        self.prepare_frame(&on, root, display, typesetter, style, fade.is_some());
         let resized = on.snap_on_resize && self.size.is_some_and(|was| was != on.size);
         let snap_reshape = on.snap_layout && !on.track_arrivals;
         let mut edits = Vec::new();
@@ -191,8 +191,13 @@ impl Drawn {
         root: &mut Node<M>,
         display: &Display,
         typesetter: &mut Typesetter,
+        style: &Style,
+        fading: bool,
     ) {
         self.allocate_with_file_pictures(on, root, display, typesetter);
+        if let Some(crate::app::Parent::Window(surface)) = on.parent {
+            super::opaque::sync_window_opaque(surface, root, style, on.shows, fading, on.content);
+        }
         if let Some(layer) = on.solid {
             let mut solid = Vec::new();
             input::solid(root, Frame::SURFACE, &mut solid);
