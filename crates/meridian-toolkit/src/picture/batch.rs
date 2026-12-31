@@ -26,6 +26,9 @@ const MAX_SMALL_WORKERS: usize = 8;
 const SMALL_WORKER_MAX_JOBS: u32 = 128;
 /// Idle warm batch workers are retired after this period without requests.
 pub(super) const SMALL_WORKER_IDLE_TTL: Duration = Duration::from_secs(15);
+/// Matches `meridian-picture`'s `LOADER_TIMEOUT` so a stalled batch worker
+/// cannot block a pool thread or hold a worker slot indefinitely.
+const BATCH_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 const BATCH_STATUS_OK: u32 = 0;
 const BATCH_STATUS_ERROR: u32 = 1;
 const BATCH_STATUS_UNSUPPORTED: u32 = 2;
@@ -82,8 +85,58 @@ enum SpawnError {
     Failed,
 }
 
+fn wait_readable_until(stdout: &ChildStdout, deadline: Instant) -> io::Result<()> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "batch loader read timed out",
+            ));
+        }
+        let timeout = rustix::event::Timespec::try_from(remaining).map_err(io::Error::other)?;
+        let mut fds = [rustix::event::PollFd::new(
+            stdout,
+            rustix::event::PollFlags::IN,
+        )];
+        match rustix::event::poll(&mut fds, Some(&timeout)) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "batch loader read timed out",
+                ));
+            }
+            Ok(_) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(io::Error::from(error)),
+        }
+    }
+}
+
+fn read_exact_until(
+    stdout: &mut ChildStdout,
+    mut buf: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !buf.is_empty() {
+        wait_readable_until(stdout, deadline)?;
+        match stdout.read(buf) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "batch loader closed stdout early",
+                ));
+            }
+            Ok(read) => buf = &mut buf[read..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 impl BatchWorker {
-    fn spawn(loader: &Path) -> Result<Self, SpawnError> {
+    fn spawn(loader: &Path, timeout: Duration) -> Result<Self, SpawnError> {
         let mut child = Command::new(loader)
             .args(["--batch", "--ready"])
             .stdin(Stdio::piped())
@@ -94,7 +147,7 @@ impl BatchWorker {
         let stdin = child.stdin.take().ok_or(SpawnError::Failed)?;
         let mut stdout = child.stdout.take().ok_or(SpawnError::Failed)?;
         let mut magic = [0_u8; 4];
-        match stdout.read_exact(&mut magic) {
+        match read_exact_until(&mut stdout, &mut magic, Instant::now() + timeout) {
             Ok(()) if magic == BATCH_READY_MAGIC => Ok(Self {
                 child,
                 stdin: Some(stdin),
@@ -110,9 +163,14 @@ impl BatchWorker {
                 let _ = child.wait();
                 Err(SpawnError::Unsupported)
             }
-            Err(_) => {
+            Err(error) => {
                 drop(stdin);
                 drop(stdout);
+                if error.kind() == io::ErrorKind::TimedOut {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(SpawnError::Failed);
+                }
                 // Exit code 2 marks unknown/invalid CLI flags; exit code 1 covers
                 // older loader binaries that predate --batch/--ready.
                 let unsupported = matches!(
@@ -156,6 +214,7 @@ impl BatchWorker {
         height: u32,
         drawing: u32,
         payload_len: usize,
+        deadline: Instant,
     ) -> io::Result<BatchOutcome> {
         let expected = u64::from(width)
             .checked_mul(u64::from(height))
@@ -172,7 +231,7 @@ impl BatchWorker {
             ));
         }
         let mut pixels = vec![0_u8; payload_len];
-        self.stdout.read_exact(&mut pixels)?;
+        read_exact_until(&mut self.stdout, &mut pixels, deadline)?;
         let picture = meridian_picture::Picture {
             width,
             height,
@@ -187,10 +246,12 @@ impl BatchWorker {
         data: &[u8],
         largest: Option<u32>,
         side: Option<u32>,
+        timeout: Duration,
     ) -> io::Result<BatchOutcome> {
         self.write_request(data, largest, side)?;
+        let deadline = Instant::now() + timeout;
         let mut reply = [0_u8; 20];
-        self.stdout.read_exact(&mut reply)?;
+        read_exact_until(&mut self.stdout, &mut reply, deadline)?;
         let word = |at: usize| {
             u32::from_le_bytes([reply[at], reply[at + 1], reply[at + 2], reply[at + 3]])
         };
@@ -199,7 +260,7 @@ impl BatchWorker {
         self.jobs += 1;
         self.last_used = Instant::now();
         match status {
-            BATCH_STATUS_OK => self.read_ok_payload(width, height, drawing, payload_len),
+            BATCH_STATUS_OK => self.read_ok_payload(width, height, drawing, payload_len, deadline),
             BATCH_STATUS_ERROR => {
                 if payload_len > BATCH_MAX_ERROR_BYTES {
                     return Err(io::Error::new(
@@ -208,7 +269,7 @@ impl BatchWorker {
                     ));
                 }
                 let mut detail = vec![0_u8; payload_len];
-                self.stdout.read_exact(&mut detail)?;
+                read_exact_until(&mut self.stdout, &mut detail, deadline)?;
                 Ok(BatchOutcome::Error(meridian_picture::LoadError::Refused(
                     String::from_utf8_lossy(&detail).into_owned(),
                 )))
@@ -249,6 +310,7 @@ pub(super) struct BatchPool {
     give_back: async_channel::Sender<()>,
     wait: async_channel::Receiver<()>,
     idle: Arc<IdleState>,
+    exchange_timeout: Duration,
     pub(super) unsupported: AtomicBool,
 }
 
@@ -336,8 +398,15 @@ impl BatchPool {
                 wake: Condvar::new(),
                 idle_ttl,
             }),
+            exchange_timeout: BATCH_EXCHANGE_TIMEOUT,
             unsupported: AtomicBool::new(false),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_exchange_timeout(mut self, timeout: Duration) -> Self {
+        self.exchange_timeout = timeout;
+        self
     }
 
     fn global() -> &'static Self {
@@ -437,13 +506,20 @@ impl BatchPool {
             Err(error) => return BatchOutcome::Error(error),
         };
         if let Some(mut worker) = self.take_idle() {
-            if let Ok(outcome) = worker.exchange(&data, largest, side) {
-                self.put_idle(worker);
-                return outcome;
+            match worker.exchange(&data, largest, side, self.exchange_timeout) {
+                Ok(outcome) => {
+                    self.put_idle(worker);
+                    return outcome;
+                }
+                Err(error) => {
+                    worker.broken = true;
+                    if error.kind() == io::ErrorKind::TimedOut {
+                        return BatchOutcome::Fallback;
+                    }
+                }
             }
-            worker.broken = true;
         }
-        let mut worker = match BatchWorker::spawn(&self.loader) {
+        let mut worker = match BatchWorker::spawn(&self.loader, self.exchange_timeout) {
             Ok(worker) => worker,
             Err(SpawnError::Unsupported) => {
                 self.unsupported.store(true, Ordering::Relaxed);
@@ -451,7 +527,7 @@ impl BatchPool {
             }
             Err(SpawnError::Failed) => return BatchOutcome::Fallback,
         };
-        if let Ok(outcome) = worker.exchange(&data, largest, side) {
+        if let Ok(outcome) = worker.exchange(&data, largest, side, self.exchange_timeout) {
             self.put_idle(worker);
             outcome
         } else {
