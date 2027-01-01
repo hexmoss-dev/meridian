@@ -14,6 +14,30 @@ pub(in super::super) struct AwayPose {
     pub(in super::super) lift: f32,
 }
 
+struct GroupFade<'a> {
+    drawn: bool,
+    pose_hidden: &'a mut bool,
+    place: Place,
+    away: Option<AwayPose>,
+}
+
+#[derive(Clone, Copy)]
+struct RestingPose {
+    translation: [f32; 4],
+    scale: [f32; 4],
+    turn: [f32; 4],
+}
+
+impl RestingPose {
+    fn from_group(group: &NodeData) -> Self {
+        Self {
+            translation: group.channel(Channel::Translation).unwrap_or_default(),
+            scale: group.channel(Channel::Scale).unwrap_or_default(),
+            turn: group.channel(Channel::Turn).unwrap_or_default(),
+        }
+    }
+}
+
 struct ArrivalGoal {
     channel: Channel,
     target: Option<[f32; 4]>,
@@ -48,19 +72,12 @@ impl Drawing<'_> {
         true
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "arrival animation takes node slot, resting pose, arrival spec, and layout"
-    )]
     pub(in super::super) fn arrive(
         &mut self,
         slot: &mut Slot,
         group: &NodeData,
-        arrival: Arrival,
-        grown: (Point, Point),
-        place: Place,
-        spring: Option<Spring>,
-        wants_cookies: bool,
+        (arrival, grown, place): (Arrival, (Point, Point), Place),
+        (spring, wants_cookies): (Option<Spring>, bool),
     ) -> Vec<(Channel, u32)> {
         if self.mode.snap_layout || !self.mode.pace.effective_speed().is_finite() {
             return Vec::new();
@@ -150,16 +167,10 @@ impl Drawing<'_> {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "fade-in helper carries resting channels, lift, and layout bounds"
-    )]
     fn animate_pose_in(
         &mut self,
         slot: &mut Slot,
-        translation: [f32; 4],
-        scale: [f32; 4],
-        turn: [f32; 4],
+        resting: RestingPose,
         away: AwayPose,
         place: Place,
         spring: Spring,
@@ -167,63 +178,61 @@ impl Drawing<'_> {
         let from_trans = slot
             .as_ref()
             .and_then(|(_, s)| s.channel(Channel::Translation))
-            .unwrap_or(translation);
+            .unwrap_or(resting.translation);
         let from_scale = slot
             .as_ref()
             .and_then(|(_, s)| s.channel(Channel::Scale))
-            .unwrap_or(scale);
+            .unwrap_or(resting.scale);
         let (vel_trans, vel_scale) = lift_velocities(
             away.lift,
             spring,
             self.mode.pace,
             from_scale,
             from_trans,
-            translation,
+            resting.translation,
             place,
         );
         let along = curve(spring);
-        self.animate_impulse(slot, Channel::Scale, scale, vel_scale, along, 0);
-        self.animate_impulse(slot, Channel::Translation, translation, vel_trans, along, 0);
+        self.animate_impulse(slot, Channel::Scale, resting.scale, vel_scale, along, 0);
+        self.animate_impulse(
+            slot,
+            Channel::Translation,
+            resting.translation,
+            vel_trans,
+            along,
+            0,
+        );
         if away.turn.is_some() {
-            self.animate(slot, Channel::Turn, turn, along, 0);
+            self.animate(slot, Channel::Turn, resting.turn, along, 0);
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "fade-in helper tracks drawn/hidden state, away pose, and layout bounds"
-    )]
     fn fade_in_group(
         &mut self,
         slot: &mut Slot,
         group: &NodeData,
-        drawn: bool,
-        pose_hidden: &mut bool,
-        place: Place,
+        target: &mut GroupFade<'_>,
         spring: Spring,
-        away: Option<AwayPose>,
     ) -> bool {
         let target_opacity = group.channel(Channel::Opacity).unwrap_or_default()[0];
-        let starting = !drawn
-            || *pose_hidden
+        let starting = !target.drawn
+            || *target.pose_hidden
             || (target_opacity > 0.0
                 && slot
                     .as_ref()
                     .is_some_and(|(_, sent)| sent.channel(Channel::Opacity) == Some([0.0; 4])));
-        *pose_hidden = false;
-        if !drawn {
+        *target.pose_hidden = false;
+        if !target.drawn {
             let mut hidden = group.clone();
             hidden.set_channel(Channel::Opacity, [0.0; 4]);
-            if let Some(away) = away {
+            if let Some(away) = target.away {
                 apply_away_pose(&mut hidden, away);
             }
             self.send(slot, hidden);
         }
-        if starting && let Some(away) = away {
-            let translation = group.channel(Channel::Translation).unwrap_or_default();
-            let scale = group.channel(Channel::Scale).unwrap_or_default();
-            let turn = group.channel(Channel::Turn).unwrap_or_default();
-            self.animate_pose_in(slot, translation, scale, turn, away, place, spring);
+        if starting && let Some(away) = target.away {
+            let resting = RestingPose::from_group(group);
+            self.animate_pose_in(slot, resting, away, target.place, spring);
         }
         self.fade(slot, target_opacity, spring, 0)
     }
@@ -298,26 +307,19 @@ impl Drawing<'_> {
         self.fade(slot, 0.0, spring, cookie)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "pose-in helper tracks drawn/hidden state, away pose, and layout bounds"
-    )]
     fn pose_in_group(
         &mut self,
         slot: &mut Slot,
         group: &NodeData,
-        drawn: bool,
-        pose_hidden: &mut bool,
-        place: Place,
+        target: &mut GroupFade<'_>,
         spring: Spring,
-        away: Option<AwayPose>,
     ) {
-        let starting = !drawn || *pose_hidden;
-        *pose_hidden = false;
-        let Some(away) = away else {
+        let starting = !target.drawn || *target.pose_hidden;
+        *target.pose_hidden = false;
+        let Some(away) = target.away else {
             return;
         };
-        if !drawn {
+        if !target.drawn {
             let mut hidden = group.clone();
             apply_away_pose(&mut hidden, away);
             self.send(slot, hidden);
@@ -325,10 +327,8 @@ impl Drawing<'_> {
         if !starting {
             return;
         }
-        let translation = group.channel(Channel::Translation).unwrap_or_default();
-        let scale = group.channel(Channel::Scale).unwrap_or_default();
-        let turn = group.channel(Channel::Turn).unwrap_or_default();
-        self.animate_pose_in(slot, translation, scale, turn, away, place, spring);
+        let resting = RestingPose::from_group(group);
+        self.animate_pose_in(slot, resting, away, target.place, spring);
     }
 
     fn pose_out_group(
@@ -346,45 +346,42 @@ impl Drawing<'_> {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "fade dispatcher carries group slot, hidden state, layout, fade, and away pose"
-    )]
     pub(in super::super) fn fade_group(
         &mut self,
         slot: &mut Slot,
         group: &mut NodeData,
-        drawn: bool,
-        pose_hidden: &mut bool,
-        place: Place,
-        fade: Fade,
-        away: Option<AwayPose>,
+        (drawn, pose_hidden): (bool, &mut bool),
+        (place, fade, away): (Place, Fade, Option<AwayPose>),
     ) -> bool {
         let translation = group.channel(Channel::Translation).unwrap_or_default();
         let motion_pace = self.mode.pace;
         let away = (!motion_pace.snaps_spatial()).then_some(away).flatten();
+        let mut target = GroupFade {
+            drawn,
+            pose_hidden,
+            place,
+            away,
+        };
         match fade {
-            Fade::In(spring, _) => {
-                self.fade_in_group(slot, group, drawn, pose_hidden, place, spring, away)
-            }
+            Fade::In(spring, _) => self.fade_in_group(slot, group, &mut target, spring),
             Fade::Unfold(spring, shift) => {
                 let from = shifted_fold(translation, shift, fold_extra_y(motion_pace, true));
-                self.unfold_group(slot, group, drawn, spring, from)
+                self.unfold_group(slot, group, target.drawn, spring, from)
             }
             Fade::Out(spring, cookie, _) => {
-                self.fade_out_group(slot, group, pose_hidden, spring, cookie, away)
+                self.fade_out_group(slot, group, target.pose_hidden, spring, cookie, target.away)
             }
             Fade::PoseIn(spring, _) => {
-                self.pose_in_group(slot, group, drawn, pose_hidden, place, spring, away);
+                self.pose_in_group(slot, group, &mut target, spring);
                 false
             }
             Fade::PoseOut(spring, _) => {
-                self.pose_out_group(slot, group, pose_hidden, spring, away);
+                self.pose_out_group(slot, group, target.pose_hidden, spring, target.away);
                 false
             }
             Fade::PoseGone(_) => {
-                *pose_hidden = true;
-                if let Some(away) = away {
+                *target.pose_hidden = true;
+                if let Some(away) = target.away {
                     apply_away_pose(group, away);
                 }
                 false
@@ -395,9 +392,9 @@ impl Drawing<'_> {
             }
             Fade::ChildrenIn | Fade::ChildrenOut(_) => false,
             Fade::Gone(_) => {
-                *pose_hidden = true;
+                *target.pose_hidden = true;
                 group.set_channel(Channel::Opacity, [0.0; 4]);
-                if let Some(away) = away {
+                if let Some(away) = target.away {
                     apply_away_pose(group, away);
                 }
                 false

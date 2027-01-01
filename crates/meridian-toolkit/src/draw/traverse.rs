@@ -327,11 +327,8 @@ impl Drawing<'_> {
             Some(fade) => self.fade_group(
                 &mut node.sent.group,
                 &mut group,
-                drawn,
-                &mut node.sent.pose_hidden,
-                node.place,
-                fade,
-                away,
+                (drawn, &mut node.sent.pose_hidden),
+                (node.place, fade, away),
             ),
             None => false,
         };
@@ -382,12 +379,14 @@ impl Drawing<'_> {
         };
         self.inside(
             node,
-            drawn,
-            self.parent_fade,
-            children_out.as_mut(),
+            children::InsidePass {
+                drawn,
+                parent_fade: self.parent_fade,
+                children_out: children_out.as_mut(),
+                fold_bounds,
+                sticky_top,
+            },
             cut,
-            fold_bounds,
-            sticky_top,
             &mut children,
         );
         self.surface_inner_rim(node, whole, &mut children);
@@ -427,11 +426,8 @@ impl Drawing<'_> {
             let cookies = self.arrive(
                 &mut node.sent.group,
                 group,
-                arrival,
-                grown,
-                node.place,
-                spring,
-                wants_settled || self.mode.track_arrivals,
+                (arrival, grown, node.place),
+                (spring, wants_settled || self.mode.track_arrivals),
             );
             if self.mode.track_arrivals
                 && let Some((id, _)) = node.sent.group

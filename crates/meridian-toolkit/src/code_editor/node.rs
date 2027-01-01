@@ -354,17 +354,18 @@ impl<M> CodeEditorNode<M> {
             self.spec.dark_mode,
             state.highlight_generation,
         );
+        let mut shape = layout::ShapeContext {
+            buffer: &state.buffer,
+            highlighter: self.spec.highlighter.as_ref(),
+            highlights: &mut self.highlights,
+            preedit: state.preedit.as_ref(),
+            typesetter,
+        };
         let mut geometry_changed = false;
         for line_idx in visible {
-            geometry_changed |= self.layout.ensure_line_measured(
-                &state.buffer,
-                line_idx,
-                self.spec.highlighter.as_ref(),
-                &mut self.highlights,
-                state.preedit.as_ref(),
-                center,
-                typesetter,
-            );
+            geometry_changed |= self
+                .layout
+                .ensure_line_measured(&mut shape, line_idx, center);
         }
         geometry_changed
     }
@@ -377,15 +378,16 @@ impl<M> CodeEditorNode<M> {
         reveal: RevealCaret,
         typesetter: &mut Typesetter,
     ) -> ViewportMetrics {
-        let caret = self.layout.caret_geometry(
-            &state.buffer,
-            self.spec.word_wrap,
-            metrics.text_width,
-            self.spec.highlighter.as_ref(),
-            &mut self.highlights,
-            state.preedit.as_ref(),
+        let mut shape = layout::ShapeContext {
+            buffer: &state.buffer,
+            highlighter: self.spec.highlighter.as_ref(),
+            highlights: &mut self.highlights,
+            preedit: state.preedit.as_ref(),
             typesetter,
-        );
+        };
+        let caret = self
+            .layout
+            .caret_geometry(&mut shape, self.spec.word_wrap, metrics.text_width);
         let updated = self.layout.metrics(
             &state.buffer,
             viewport,
@@ -492,15 +494,16 @@ impl<M> CodeEditorNode<M> {
     ) {
         let cursor = state.buffer.cursor();
         let (across, in_line) = {
-            let shaped = self.layout.ensure_line(
-                &state.buffer,
-                cursor.line,
-                self.spec.highlighter.as_ref(),
-                &mut self.highlights,
-                state.preedit.as_ref(),
-                cursor.line,
+            let mut shape = layout::ShapeContext {
+                buffer: &state.buffer,
+                highlighter: self.spec.highlighter.as_ref(),
+                highlights: &mut self.highlights,
+                preedit: state.preedit.as_ref(),
                 typesetter,
-            );
+            };
+            let shaped = self
+                .layout
+                .ensure_line(&mut shape, cursor.line, cursor.line);
             let disp_col = shaped.raw_to_display(cursor.col);
             let across = self
                 .preferred_visual_x
@@ -541,15 +544,14 @@ impl<M> CodeEditorNode<M> {
         last_row: bool,
         typesetter: &mut Typesetter,
     ) -> usize {
-        let shaped = self.layout.ensure_line(
-            &state.buffer,
-            line_idx,
-            self.spec.highlighter.as_ref(),
-            &mut self.highlights,
-            state.preedit.as_ref(),
-            line_idx,
+        let mut shape = layout::ShapeContext {
+            buffer: &state.buffer,
+            highlighter: self.spec.highlighter.as_ref(),
+            highlights: &mut self.highlights,
+            preedit: state.preedit.as_ref(),
             typesetter,
-        );
+        };
+        let shaped = self.layout.ensure_line(&mut shape, line_idx, line_idx);
         let y = if last_row {
             (shaped.editable.height() - 1.0).max(0.0)
         } else {
@@ -567,15 +569,16 @@ impl<M> CodeEditorNode<M> {
     ) {
         let cursor = state.buffer.cursor();
         let raw_col = {
-            let shaped = self.layout.ensure_line(
-                &state.buffer,
-                cursor.line,
-                self.spec.highlighter.as_ref(),
-                &mut self.highlights,
-                state.preedit.as_ref(),
-                cursor.line,
+            let mut shape = layout::ShapeContext {
+                buffer: &state.buffer,
+                highlighter: self.spec.highlighter.as_ref(),
+                highlights: &mut self.highlights,
+                preedit: state.preedit.as_ref(),
                 typesetter,
-            );
+            };
+            let shaped = self
+                .layout
+                .ensure_line(&mut shape, cursor.line, cursor.line);
             let disp_col = shaped.raw_to_display(cursor.col);
             let (row_start, row_end) = shaped.editable.line_ends(disp_col);
             let target_disp = if to_end {
@@ -682,15 +685,16 @@ impl<M> CodeEditorNode<M> {
         let metrics = self.sync_viewport(width, height, true, typesetter);
         let state = self.spec.handle.borrow();
         let surrounding = input::surrounding_for_ime(&state.buffer);
-        let (caret_x, caret_y, caret_h) = self.layout.caret_geometry(
-            &state.buffer,
-            self.spec.word_wrap,
-            metrics.text_width,
-            self.spec.highlighter.as_ref(),
-            &mut self.highlights,
-            state.preedit.as_ref(),
+        let mut shape = layout::ShapeContext {
+            buffer: &state.buffer,
+            highlighter: self.spec.highlighter.as_ref(),
+            highlights: &mut self.highlights,
+            preedit: state.preedit.as_ref(),
             typesetter,
-        );
+        };
+        let (caret_x, caret_y, caret_h) =
+            self.layout
+                .caret_geometry(&mut shape, self.spec.word_wrap, metrics.text_width);
         let local_x = metrics.text_x + caret_x - state.scroll_x;
         let local_y = caret_y - state.scroll_y;
         ImeSnapshot {
@@ -708,16 +712,16 @@ impl<M> CodeEditorNode<M> {
     ) -> ((f32, f32, f32), f32) {
         let metrics = self.current_metrics(width, height, typesetter);
         let state = self.spec.handle.borrow();
-        let (x, y, h) = self.layout.pos_geometry(
-            &state.buffer,
-            pos,
-            self.spec.word_wrap,
-            metrics.text_width,
-            self.spec.highlighter.as_ref(),
-            &mut self.highlights,
-            None,
+        let mut shape = layout::ShapeContext {
+            buffer: &state.buffer,
+            highlighter: self.spec.highlighter.as_ref(),
+            highlights: &mut self.highlights,
+            preedit: None,
             typesetter,
-        );
+        };
+        let (x, y, h) =
+            self.layout
+                .pos_geometry(&mut shape, pos, self.spec.word_wrap, metrics.text_width);
         (
             (metrics.text_x + x - state.scroll_x, y - state.scroll_y, h),
             metrics.text_x,

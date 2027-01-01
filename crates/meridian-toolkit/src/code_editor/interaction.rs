@@ -26,17 +26,16 @@ impl<M> CodeEditorNode<M> {
         let (anchor, wake) = {
             let mut state = self.spec.handle.borrow_mut();
             let scroll = (state.scroll_x, state.scroll_y);
-            let pos = self.layout.point_to_pos(
-                &state.buffer,
-                local,
-                scroll,
-                metrics.text_x,
-                metrics.text_width,
-                self.spec.word_wrap,
-                self.spec.highlighter.as_ref(),
-                &mut self.highlights,
+            let mut shape = layout::ShapeContext {
+                buffer: &state.buffer,
+                highlighter: self.spec.highlighter.as_ref(),
+                highlights: &mut self.highlights,
+                preedit: None,
                 typesetter,
-            );
+            };
+            let pos =
+                self.layout
+                    .point_to_pos(&mut shape, local, scroll, metrics, self.spec.word_wrap);
             let span = match click_count {
                 2 if !extend => {
                     state.buffer.select_word_at(pos);
@@ -83,16 +82,19 @@ impl<M> CodeEditorNode<M> {
         let wake = {
             let mut state = self.spec.handle.borrow_mut();
             let scroll = (state.scroll_x, state.scroll_y);
+            let mut shape = layout::ShapeContext {
+                buffer: &state.buffer,
+                highlighter: self.spec.highlighter.as_ref(),
+                highlights: &mut self.highlights,
+                preedit: None,
+                typesetter,
+            };
             let pos = self.layout.point_to_pos(
-                &state.buffer,
+                &mut shape,
                 clamped_local,
                 scroll,
-                metrics.text_x,
-                metrics.text_width,
+                metrics,
                 self.spec.word_wrap,
-                self.spec.highlighter.as_ref(),
-                &mut self.highlights,
-                typesetter,
             );
             match granularity {
                 crate::focus::SelectionGranularity::Caret => {
