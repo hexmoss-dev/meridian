@@ -425,22 +425,25 @@ fn idle_off_thread_worker_exits_after_idle_timeout() {
 
 #[test]
 fn quit_during_loop_teardown_does_not_panic() {
-    struct QuitOnDrop;
+    struct QuitOnDrop(Rc<Cell<bool>>);
     impl Drop for QuitOnDrop {
         fn drop(&mut self) {
             quit();
+            self.0.set(true);
         }
     }
 
+    let dropped = Rc::new(Cell::new(false));
     {
         let running = Loop::new().expect("a loop");
-        let guard = QuitOnDrop;
+        let guard = QuitOnDrop(Rc::clone(&dropped));
         spawn(async move {
             let _guard = guard;
             std::future::pending::<()>().await;
         });
         drop(running);
     }
+    assert!(dropped.get(), "QuitOnDrop should run during loop teardown");
     quit();
 }
 

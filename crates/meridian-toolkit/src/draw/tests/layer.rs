@@ -243,6 +243,19 @@ fn views_past_the_nodes_a_canvas_takes_are_left_out() {
     for edit in canvas.draw(None) {
         tree.apply(edit, &mut Vec::new()).unwrap();
     }
+    assert!(tree.get(group_of(&canvas.root)).is_ok());
+    assert!(!tree.is_empty());
+    assert!(
+        tree.len() <= meridian_canvas::limits::NODES,
+        "tree holds {} nodes past canvas cap {}",
+        tree.len(),
+        meridian_canvas::limits::NODES
+    );
+    assert!(
+        tree.len() < 70_000,
+        "expected overflowing views to be left out, got {} nodes",
+        tree.len()
+    );
 }
 
 #[test]
@@ -290,11 +303,47 @@ fn a_clipped_view_keeps_what_it_holds_as_its_shadow_comes_and_goes() {
         for edit in canvas.draw(Some(card(shadowed))) {
             tree.apply(edit, &mut Vec::new()).unwrap();
         }
+        let root = group_of(&canvas.root);
+        let held = group_of(&canvas.root.children[0]);
+        assert!(
+            tree.get(held).is_ok(),
+            "held child missing from tree (shadowed={shadowed})"
+        );
+        let mut cursor = Some(held);
+        let mut reached_root = false;
+        while let Some(id) = cursor {
+            if id == root {
+                reached_root = true;
+                break;
+            }
+            cursor = tree.get(id).expect("ancestor present").parent();
+        }
+        assert!(
+            reached_root,
+            "held child detached from root group (shadowed={shadowed})"
+        );
     }
 }
 
 #[test]
 fn a_view_taking_another_shape_on_a_narrow_surface_stays_whole_on_the_canvas() {
+    fn drawn_labels<'a>(node: &'a Node<()>, tree: &Tree<()>, out: &mut Vec<&'a str>) {
+        let Some((id, _)) = node.sent.group.as_ref() else {
+            return;
+        };
+        if tree.get(*id).is_err() {
+            return;
+        }
+        if let Shown::Label(text) = &node.shown {
+            out.push(text.label.text.as_str());
+        }
+        for child in &node.children {
+            if node.shown.shows(child) {
+                drawn_labels(child, tree, out);
+            }
+        }
+    }
+
     let sheet = || -> View<()> {
         let answers = crate::view::responsive(300.0, label("Narrow"), label("Wide"));
         crate::overlay![crate::column![
@@ -309,15 +358,29 @@ fn a_view_taking_another_shape_on_a_narrow_surface_stays_whole_on_the_canvas() {
     };
     let mut canvas = Canvas::new(sheet());
     let mut tree = Tree::<()>::default();
-    let mut apply = |edits: Vec<Edit>| {
+    let apply = |tree: &mut Tree<()>, edits: Vec<Edit>| {
         for edit in edits {
             tree.apply(edit, &mut Vec::new()).unwrap();
         }
     };
     for width in [200.0, 400.0, 200.0, 400.0] {
         canvas.width = width;
-        apply(canvas.draw(Some(sheet())));
-        apply(canvas.draw(None));
+        apply(&mut tree, canvas.draw(Some(sheet())));
+        apply(&mut tree, canvas.draw(None));
+        let mut labels = Vec::new();
+        drawn_labels(&canvas.root, &tree, &mut labels);
+        assert!(labels.contains(&"Asked"), "width={width}: {labels:?}");
+        if width < 300.0 {
+            assert!(
+                labels.contains(&"Narrow") && !labels.contains(&"Wide"),
+                "width={width}: {labels:?}"
+            );
+        } else {
+            assert!(
+                labels.contains(&"Wide") && !labels.contains(&"Narrow"),
+                "width={width}: {labels:?}"
+            );
+        }
     }
 }
 

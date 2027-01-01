@@ -1336,6 +1336,10 @@ impl Bytes {
 fn any_bytes_are_read_and_applied_without_panicking() {
     let mut random = Bytes(0x9e37_79b9_7f4a_7c15);
     let valid = bytes(&every_kind());
+    let mut populated_trees = 0usize;
+    let mut applied_ok = 0usize;
+    let mut decode_errors = 0usize;
+    let mut apply_errors = 0usize;
     for round in 0..20_000 {
         let mut input = if round % 2 == 0 {
             valid.clone()
@@ -1352,10 +1356,31 @@ fn any_bytes_are_read_and_applied_without_panicking() {
         let mut tree: Tree = Tree::default();
         let mut effects = Vec::new();
         for edit in Decoder::new(&input) {
-            let Ok(edit) = edit else { break };
-            let _ = tree.apply(edit, &mut effects);
+            let Ok(edit) = edit else {
+                decode_errors += 1;
+                break;
+            };
+            match tree.apply(edit, &mut effects) {
+                Ok(()) => applied_ok += 1,
+                Err(_) => apply_errors += 1,
+            }
+        }
+        if !tree.is_empty() {
+            populated_trees += 1;
         }
     }
+    assert!(
+        populated_trees > 0 && applied_ok > 0,
+        "expected valid rounds to populate tree ({populated_trees} trees, {applied_ok} edits)"
+    );
+    assert!(
+        decode_errors > 0,
+        "expected corrupted inputs to produce decode errors"
+    );
+    assert!(
+        apply_errors > 0,
+        "expected mutated inputs to exercise invalid tree transitions"
+    );
 }
 
 #[test]

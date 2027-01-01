@@ -1354,8 +1354,8 @@ fn assert_bottom_touch_controls_in_window(
 #[test]
 fn video_module_reexports_live_decoder_trait_and_buffer_types() {
     use crate::video::{
-        ColorEncoding, DecodeBuffers, DecodeError, Decoder, Fed, LiveVideoDecoder, Planes,
-        ShmBuffer, VideoCodec, YuvMatrix,
+        ColorEncoding, DecodeBuffers, DecodeError, Decoder, Fed, LiveCodecError, LiveVideoDecoder,
+        Planes, ShmBuffer, VideoCodec, YuvMatrix,
     };
 
     fn inspect_decoder(dec: &dyn Decoder) -> usize {
@@ -1382,8 +1382,34 @@ fn video_module_reexports_live_decoder_trait_and_buffer_types() {
         dec.feed(pts, data)
     }
 
+    assert!(matches!(
+        LiveVideoDecoder::open_hardware_first(VideoCodec::H264, 1, 64),
+        Err(LiveCodecError::InvalidDimensions(1, 64))
+    ));
+
     if let Ok(mut dec) = LiveVideoDecoder::open_hardware_first(VideoCodec::H264, 64, 64) {
-        let _ = inspect_decoder(dec.as_ref());
-        let _ = feed_once(dec.as_mut(), 0, &[]);
+        let valid_buffers = inspect_decoder(dec.as_ref());
+        match dec.buffers() {
+            DecodeBuffers::Dmabuf(planes) => assert_eq!(
+                valid_buffers,
+                planes.len(),
+                "every exported dmabuf plane must have non-zero width"
+            ),
+            DecodeBuffers::Shm(buffers) => {
+                assert!(
+                    valid_buffers > 0 && valid_buffers == buffers.len(),
+                    "CPU decoder must expose preallocated shm buffers"
+                );
+            }
+        }
+        let fed = feed_once(dec.as_mut(), 0, &[]);
+        assert!(
+            !matches!(fed, Ok(Fed::Full)),
+            "fresh decoder must not report full on empty packet: {fed:?}"
+        );
+        assert!(
+            matches!(dec.take(), Ok(None)),
+            "empty packet must not produce a decoded frame"
+        );
     }
 }
