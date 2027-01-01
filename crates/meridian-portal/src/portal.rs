@@ -342,11 +342,14 @@ pub struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Some(bus) = self.bus.upgrade() {
-            bus.objects
-                .borrow_mut()
-                .retain(|object| object.id != self.id);
-        }
+        // Drop the removed handler outside the objects borrow because closing
+        // an interface can drop nested session registrations.
+        let removed = self.bus.upgrade().and_then(|bus| {
+            let mut objects = bus.objects.borrow_mut();
+            let index = objects.iter().position(|object| object.id == self.id)?;
+            Some(objects.remove(index))
+        });
+        drop(removed);
     }
 }
 
