@@ -80,6 +80,7 @@ fn run_minimal_compositor(mut stream: std::os::unix::net::UnixStream) {
             };
             send_global(1, "wl_compositor", 4);
             send_global(2, "wl_shm", 1);
+            send_global(3, "ext_background_effect_manager_v1", 1);
         } else if object == 1 && opcode == 0 && payload.len() >= 4 {
             let cb = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
             let mut reply = Vec::with_capacity(24);
@@ -821,4 +822,79 @@ fn multi_member_cluster_shifts_behind_index_past_lower_member_spliced_elements()
             "upper cluster member must not read the shifted skipped opaque element as below-cluster backing"
         );
     });
+}
+
+#[test]
+fn unfrosted_intra_window_glass_uses_solid_fallback_even_with_background_effect() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use meridian_renderer::{
+        geometry::Scale, glass::pane::Contrast as RendererContrast, scene::Id,
+    };
+    use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
+
+    let (client, server_sock) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let server = std::thread::spawn(move || run_minimal_compositor(server_sock));
+    let connection = Connection::from_socket(client).expect("wayland connection");
+    let (globals, queue) =
+        wayland_client::globals::registry_queue_init::<Heard>(&connection).expect("registry init");
+    let handle = queue.handle();
+    let compositor: WlCompositor = globals.bind(&handle, 4..=4, ()).expect("wl_compositor");
+    let shm: Option<WlShm> = globals.bind(&handle, 1..=1, ()).ok();
+    let blurs = Arc::new(AtomicBool::new(true));
+    let manager: ExtBackgroundEffectManagerV1 = globals
+        .bind(&handle, 1..=1, Arc::clone(&blurs))
+        .expect("ext_background_effect_manager_v1");
+    let surface = compositor.create_surface(&handle, crate::surface::Shared::default());
+    let bound = Bound {
+        compositor,
+        shm,
+        dmabuf: None,
+        fractional: None,
+        viewporter: None,
+        effects: Some((manager, blurs)),
+        syncobj: None,
+        presentation: None,
+    };
+    let drawing =
+        std::rc::Rc::new(OwnDrawing::open(None, bound, &[], handle).expect("own drawing"));
+    drawing.look.borrow_mut().glass = [0.16, 0.17, 0.20, 1.0];
+    let canvas = drawing.canvas(&surface, Told::default(), false);
+
+    let (intra_id, behind_id) = (Id::default(), Id::default());
+    let intra_rect = Rectangle::new(Point::from((16.0, 140.0)), Size::from((200.0, 44.0)));
+    let behind_rect = Rectangle::new(Point::from((0.0, 0.0)), Size::from((80.0, 200.0)));
+    let intra_pane = test_glass_pane(intra_id, intra_rect, 0);
+    let mut behind_pane = test_glass_pane(behind_id, behind_rect, 0);
+    behind_pane.behind_window = true;
+    behind_pane.contrast = RendererContrast::Dark;
+
+    let mut elements = vec![
+        test_solid_element(intra_id, (16, 140), (0, 0), [0.0; 4], false),
+        test_solid_element(behind_id, (0, 0), (0, 0), [0.0; 4], false),
+    ];
+    canvas.glass(
+        &mut elements,
+        &[intra_pane, behind_pane],
+        Scale::from(1.0),
+        false,
+    );
+
+    assert!(
+        !elements[0].opaque.is_empty() && elements[0].geometry.size == Size::from((200, 44)),
+        "unfrosted intra-window glass must receive opaque fallback backing even when ext_background_effect is bound"
+    );
+    assert_eq!(
+        *canvas.blurred.borrow(),
+        vec![(0, 0, 80, 200)],
+        "only behind_window panes may be submitted to ext_background_effect"
+    );
+    assert_eq!(elements[1].geometry.size, Size::from((80, 200)));
+
+    drop(canvas);
+    drop(drawing);
+    drop(surface);
+    drop(queue);
+    drop(connection);
+    server.join().expect("server thread");
 }
