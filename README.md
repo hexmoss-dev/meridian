@@ -142,6 +142,37 @@ without setup.
 | [Agora](https://github.com/hexmoss-dev/agora) | Software manager |
 | [Tally](https://github.com/hexmoss-dev/tally) | Calculator |
 
+## Packages
+
+Fedora 44, 45, and Rawhide, from the Copr project
+[sachesi/meridian](https://copr.fedorainfracloud.org/coprs/sachesi/meridian/):
+
+    sudo dnf copr enable sachesi/meridian
+    sudo dnf install meridian
+
+openSUSE Tumbleweed and Slowroll, from the OBS project
+[home:sachesi:meridian](https://build.opensuse.org/project/show/home:sachesi:meridian)
+(replace `openSUSE_Tumbleweed` with `openSUSE_Slowroll` for Slowroll, or
+`openSUSE_Factory_ARM` on aarch64):
+
+    sudo zypper addrepo https://download.opensuse.org/repositories/home:/sachesi:/meridian/openSUSE_Tumbleweed/home:sachesi:meridian.repo
+    sudo zypper refresh
+    sudo zypper install meridian
+
+Arch Linux, from the AUR package base
+[meridian-desktop](https://aur.archlinux.org/pkgbase/meridian-desktop)
+(`meridian-desktop`, `meridian-dm`, and `meridian-stream`):
+
+    git clone https://aur.archlinux.org/meridian-desktop.git
+    cd meridian-desktop
+    makepkg -si
+
+Companion apps are packaged on the AUR as `meridian-spiral`, `meridian-frame`,
+`meridian-caret`, `meridian-chord`, `meridian-blink`, `meridian-locus`,
+`meridian-reel`, `meridian-pulse`, `meridian-agora`, and `meridian-tally`.
+[Installing](docs/installing.md) covers optional packages such as `meridian-dm`
+and building from source.
+
 ## Building
 
 You need Rust 1.92 or newer, [`just`](https://github.com/casey/just), clang,
@@ -174,7 +205,8 @@ how to read its logs.
 ## Status
 
 Meridian is young and changes quickly. Tagged releases are published on GitHub,
-library crates on crates.io, and packages on Fedora Copr. Settings keys, once
+library crates on crates.io, and packages on Fedora Copr, the openSUSE Build
+Service, and the Arch Linux AUR. Settings keys, once
 added, are never renamed, so what you set survives updates.
 
 ## Documentation
