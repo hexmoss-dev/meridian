@@ -159,6 +159,8 @@ fn symbolic_links_resolve_and_cover_required_workspace_and_app_icons() {
         "view-sort-ascending",
         "view-sort-descending",
         "control-center",
+        "web-browser",
+        "internet-web-browser",
     ] {
         assert!(
             all_names.contains(required),
