@@ -72,6 +72,7 @@ By default, an extra window is parented to the main window so auxiliary tool pal
 - `Sender::toast_on(key, text)`, `Sender::toast_action_on(key, text, label, message)`, `Sender::toast_above_modal_on(key, text)`, `Sender::toast_action_above_modal_on(key, text, label, message)`, and `Sender::clear_toast_on(key)` show or dismiss toasts on the window matching `key` (or `"main"` for the main window).
 - `Sender::fullscreen_window(key, fullscreen)` toggles fullscreen on a specific window.
 - `Sender::close_window(key)` closes a secondary window (or the main window when `key` is `"main"`).
+- `Sender::export_window(on_export)` and `Sender::export_window_on(key, on_export)` export a window via `xdg-foreign` and deliver `Option<Exported>` to your `update` method (`None` when no matching window is open or the compositor does not support `xdg-foreign`). Keep the `Exported` value alive while an external dialog or XDG desktop portal call uses `format!("wayland:{}", exported.handle())`; dropping the last clone destroys the export.
 
 Attach `Body::on_close` to intercept close requests from the title bar button, Ctrl+W, Ctrl+Q, or the compositor. The window stays open until your `update` confirms the close with `sender.close()` or removes the extra window from `App::windows()`. Attach `Body::on_window_change` to receive `WindowGeometry` updates whenever a window's logical size, maximized/fullscreen state, or output changes.
 
