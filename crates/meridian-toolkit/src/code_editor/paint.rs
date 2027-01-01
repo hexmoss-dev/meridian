@@ -271,15 +271,16 @@ fn doc_caret_node<M>(
 ) -> NodeData {
     let (caret_x, caret_y, caret_h) = {
         let state = editor.spec.handle.borrow();
-        editor.layout.caret_geometry(
-            &state.buffer,
-            editor.spec.word_wrap,
-            metrics.text_width,
-            editor.spec.highlighter.as_ref(),
-            &mut editor.highlights,
-            state.preedit.as_ref(),
+        let mut shape = crate::code_editor::layout::ShapeContext {
+            buffer: &state.buffer,
+            highlighter: editor.spec.highlighter.as_ref(),
+            highlights: &mut editor.highlights,
+            preedit: state.preedit.as_ref(),
             typesetter,
-        )
+        };
+        editor
+            .layout
+            .caret_geometry(&mut shape, editor.spec.word_wrap, metrics.text_width)
     };
     solid_rect(
         Rect {

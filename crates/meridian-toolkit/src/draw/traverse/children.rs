@@ -1,4 +1,4 @@
-use meridian_canvas::{Edit, NodeId, Point};
+use meridian_canvas::{Curve, Edit, NodeId, Point};
 use meridian_motion::Spring;
 
 use super::super::{Drawing, Fade, FoldBounds, ParentFade, animate::AttachedSet, look::cuts};
@@ -10,6 +10,21 @@ use crate::{
     tree::{Node, Shown},
     view::FadePose,
 };
+
+pub(super) struct InsidePass<'a> {
+    pub(super) drawn: bool,
+    pub(super) parent_fade: Option<ParentFade>,
+    pub(super) children_out: Option<&'a mut Option<u32>>,
+    pub(super) fold_bounds: Option<FoldBounds>,
+    pub(super) sticky_top: f32,
+}
+
+struct ChildDraw<'a> {
+    attached: bool,
+    sticky_top: f32,
+    children_out: Option<&'a mut Option<u32>>,
+    takes_cookie: bool,
+}
 
 pub(super) struct ChildrenPass<'a> {
     pub(super) drawn: bool,
@@ -24,102 +39,84 @@ pub(super) struct ChildrenPass<'a> {
 }
 
 impl Drawing<'_> {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal traversal helper passing cut, fold, and sticky offset"
-    )]
     pub(super) fn inside<M>(
         &mut self,
         node: &mut Node<M>,
-        drawn: bool,
-        parent_fade: Option<ParentFade>,
-        children_out: Option<&mut Option<u32>>,
-        mut cut: Vec<NodeId>,
-        fold_bounds: Option<FoldBounds>,
-        sticky_top: f32,
+        pass: InsidePass<'_>,
+        cut: Vec<NodeId>,
         children: &mut Vec<NodeId>,
     ) {
-        let folds = Folds::of(node, drawn);
+        let folds = Folds::of(node, pass.drawn);
         let glided = self.scroll(node);
         sync_carousel_page_poses(node);
         if cuts(node) {
-            let own = cut.len();
-            self.children(
-                node,
-                drawn,
-                parent_fade,
-                children_out,
-                &folds,
-                sticky_top,
-                &mut cut,
-            );
-            let is_scroll = matches!(node.shown, Shown::Scroll(_));
-            let content_count = usize::from(node.children.first().is_some_and(|c| c.sent.listed));
-            let mut pinned_ids = if is_scroll && cut.len() > own + content_count {
-                cut.split_off(own + content_count)
-            } else {
-                Vec::new()
-            };
-            self.departing(
-                node,
-                own,
-                &folds,
-                &mut cut,
-                is_scroll.then_some(&mut pinned_ids),
-            );
-            if !is_scroll && cut.is_empty() {
-                if let Some((id, _)) = node.sent.cut.take() {
-                    node.sent.cut_children.clear();
-                    self.destroy(id);
-                }
-            } else {
-                // What its own group held goes into the cut one: a node is in
-                // one group at a time.
-                if node.sent.cut.is_none()
-                    && !node.sent.children.is_empty()
-                    && let Some((group, _)) = node.sent.group
-                {
-                    self.edits.push(Edit::Children {
-                        group,
-                        children: Vec::new(),
-                    });
-                    node.sent.children.clear();
-                }
-                children.push(self.cut(node, cut, fold_bounds));
-            }
-            children.extend(pinned_ids);
-            self.bar(node, glided, children);
+            self.inside_cut(node, pass, &folds, glided, cut, children);
+            return;
+        }
+        if let Some((id, _)) = node.sent.cut.take() {
+            node.sent.cut_children.clear();
+            self.destroy(id);
+        }
+        let own = children.len();
+        self.children(node, pass, &folds, children);
+        self.departing(node, own, &folds, children, None);
+    }
+
+    fn inside_cut<M>(
+        &mut self,
+        node: &mut Node<M>,
+        pass: InsidePass<'_>,
+        folds: &Folds,
+        glided: Option<(Curve, Option<f32>)>,
+        mut cut: Vec<NodeId>,
+        children: &mut Vec<NodeId>,
+    ) {
+        let fold_bounds = pass.fold_bounds;
+        let own = cut.len();
+        self.children(node, pass, folds, &mut cut);
+        let is_scroll = matches!(node.shown, Shown::Scroll(_));
+        let content_count = usize::from(node.children.first().is_some_and(|c| c.sent.listed));
+        let mut pinned_ids = if is_scroll && cut.len() > own + content_count {
+            cut.split_off(own + content_count)
         } else {
+            Vec::new()
+        };
+        self.departing(
+            node,
+            own,
+            folds,
+            &mut cut,
+            is_scroll.then_some(&mut pinned_ids),
+        );
+        if !is_scroll && cut.is_empty() {
             if let Some((id, _)) = node.sent.cut.take() {
                 node.sent.cut_children.clear();
                 self.destroy(id);
             }
-            let own = children.len();
-            self.children(
-                node,
-                drawn,
-                parent_fade,
-                children_out,
-                &folds,
-                sticky_top,
-                children,
-            );
-            self.departing(node, own, &folds, children, None);
+        } else {
+            // What its own group held goes into the cut one: a node is in
+            // one group at a time.
+            if node.sent.cut.is_none()
+                && !node.sent.children.is_empty()
+                && let Some((group, _)) = node.sent.group
+            {
+                self.edits.push(Edit::Children {
+                    group,
+                    children: Vec::new(),
+                });
+                node.sent.children.clear();
+            }
+            children.push(self.cut(node, cut, fold_bounds));
         }
+        children.extend(pinned_ids);
+        self.bar(node, glided, children);
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal traversal helper passing fold and sticky offset"
-    )]
     fn children<M>(
         &mut self,
         node: &mut Node<M>,
-        drawn: bool,
-        parent_fade: Option<ParentFade>,
-        mut children_out: Option<&mut Option<u32>>,
+        mut pass_in: InsidePass<'_>,
         folds: &Folds,
-        sticky_top: f32,
         ids: &mut Vec<NodeId>,
     ) {
         let transitions = stack_transitions(node, self.mode.pace);
@@ -131,14 +128,14 @@ impl Drawing<'_> {
             .or(self.transition)
             .filter(|_| matches!(node.shown, Shown::Scroll(_)));
         let pass = ChildrenPass {
-            drawn,
+            drawn: pass_in.drawn,
             root_drawn: self.mode.root_drawn,
             is_stack: matches!(node.shown, Shown::Stack { .. }),
             room: node.place.height,
             cut_spring,
             stack_in: transitions.enter,
             stack_out: transitions.leave,
-            parent_fade,
+            parent_fade: pass_in.parent_fade,
             folds,
         };
         let Node {
@@ -148,22 +145,8 @@ impl Drawing<'_> {
             sent,
             ..
         } = node;
-        let slowest_fade_child = if children_out
-            .as_ref()
-            .is_some_and(|pending| pending.is_some())
-        {
-            children
-                .iter()
-                .enumerate()
-                .filter(|(_, child)| shown.shows(child))
-                .filter_map(|(index, child)| max_fade_response(child).map(|resp| (index, resp)))
-                .max_by(|(a_idx, a_resp), (b_idx, b_resp)| {
-                    a_resp.total_cmp(b_resp).then_with(|| b_idx.cmp(a_idx))
-                })
-                .map(|(index, _)| index)
-        } else {
-            None
-        };
+        let slowest_fade_child =
+            slowest_fade_child_index(shown, children, pass_in.children_out.as_deref());
         let attached_ids = AttachedSet::of(&sent.children, &sent.cut_children);
         for (index, child) in children.iter_mut().enumerate() {
             child.cut_spring = if index == 0 { pass.cut_spring } else { None };
@@ -173,11 +156,11 @@ impl Drawing<'_> {
                 }
                 _ => None,
             };
-            let child_sticky = child_sticky_top(shown, index, sticky_top);
+            let child_sticky = child_sticky_top(shown, index, pass_in.sticky_top);
             // A sticky view goes down no further than the bottom of what
             // it is in.
             child.stuck = child.look.sticky.then_some(meridian_canvas::Sticky {
-                top: sticky_top,
+                top: pass_in.sticky_top,
                 until: pass.room - child.place.height,
             });
             let attached = child
@@ -190,11 +173,13 @@ impl Drawing<'_> {
                 let takes_cookie = slowest_fade_child.is_none_or(|slowest| slowest == index);
                 self.draw_shown_child(
                     child,
-                    attached,
                     &pass,
-                    child_sticky,
-                    children_out.as_deref_mut(),
-                    takes_cookie,
+                    ChildDraw {
+                        attached,
+                        sticky_top: child_sticky,
+                        children_out: pass_in.children_out.as_deref_mut(),
+                        takes_cookie,
+                    },
                     ids,
                 );
             } else {
@@ -203,18 +188,11 @@ impl Drawing<'_> {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal traversal helper carrying parent fade and settle-cookie ownership"
-    )]
     fn draw_shown_child<M>(
         &mut self,
         child: &mut Node<M>,
-        attached: bool,
         pass: &ChildrenPass<'_>,
-        sticky_top: f32,
-        children_out: Option<&mut Option<u32>>,
-        takes_cookie: bool,
+        draw: ChildDraw<'_>,
         ids: &mut Vec<NodeId>,
     ) {
         if child.sent.group.is_none() && !self.ids.fit() {
@@ -223,10 +201,10 @@ impl Drawing<'_> {
             return;
         }
         child.sent.budget_skipped = false;
-        if let Some(pending) = children_out
+        if let Some(pending) = draw.children_out
             && let Some(cf) = child.look.fade
         {
-            let cookie = if takes_cookie {
+            let cookie = if draw.takes_cookie {
                 pending.unwrap_or(0)
             } else {
                 0
@@ -237,8 +215,8 @@ impl Drawing<'_> {
                 Fade::Out(cf.spring, cookie, cf.pose())
             };
             child.leaving = None;
-            let (id, faded) = self.node_in(child, Some(fade), sticky_top);
-            if takes_cookie && faded {
+            let (id, faded) = self.node_in(child, Some(fade), draw.sticky_top);
+            if draw.takes_cookie && faded {
                 *pending = None;
             }
             ids.push(id);
@@ -251,10 +229,10 @@ impl Drawing<'_> {
         let fade = if self.mode.snap_layout && self.transition.is_none() {
             None
         } else {
-            entering_fade(child, attached, pass)
+            entering_fade(child, draw.attached, pass)
         };
         child.leaving = None;
-        ids.push(self.node_in(child, fade, sticky_top).0);
+        ids.push(self.node_in(child, fade, draw.sticky_top).0);
         child.sent.listed = true;
     }
 
@@ -365,6 +343,25 @@ impl Drawing<'_> {
             at += 1;
         }
     }
+}
+
+fn slowest_fade_child_index<M>(
+    shown: &Shown<M>,
+    children: &[Node<M>],
+    children_out: Option<&Option<u32>>,
+) -> Option<usize> {
+    if !children_out.is_some_and(Option::is_some) {
+        return None;
+    }
+    children
+        .iter()
+        .enumerate()
+        .filter(|(_, child)| shown.shows(child))
+        .filter_map(|(index, child)| max_fade_response(child).map(|resp| (index, resp)))
+        .max_by(|(a_idx, a_resp), (b_idx, b_resp)| {
+            a_resp.total_cmp(b_resp).then_with(|| b_idx.cmp(a_idx))
+        })
+        .map(|(index, _)| index)
 }
 
 fn sync_carousel_page_poses<M>(node: &mut Node<M>) {

@@ -23,6 +23,13 @@ use crate::{
     tree::Place,
 };
 
+struct PaintFrame<'a> {
+    line_tops: &'a [(usize, f32, f32)],
+    scroll: (f32, f32),
+    metrics: ViewportMetrics,
+    nodes: &'a mut Vec<NodeData>,
+}
+
 pub(crate) fn paint_code_editor<M>(
     drawing: &mut Drawing<'_>,
     editor: &mut CodeEditorNode<M>,
@@ -44,89 +51,68 @@ pub(crate) fn paint_code_editor<M>(
         .map_or(drawing.foreground, |paint| paint.over(drawing.foreground));
     let prepared = collect_visible_lines(editor, visible, metrics.text_width);
     let mut nodes = Vec::new();
+    let mut frame = PaintFrame {
+        line_tops: &prepared.tops,
+        scroll,
+        metrics,
+        nodes: &mut nodes,
+    };
     paint_row_backgrounds(
         &editor.spec,
-        &prepared.tops,
+        &mut frame,
         prepared.cursor.line,
-        scroll.1,
-        metrics,
         drawing.foreground,
-        &mut nodes,
     );
     paint_editor_overlays_and_text(
         drawing,
         editor,
         prepared.selection.filter(|_| typing),
-        &prepared.tops,
-        scroll,
-        metrics,
+        &mut frame,
         text_color,
-        &mut nodes,
     );
     paint_chrome(
         drawing,
         editor,
-        &prepared.tops,
+        &mut frame,
         prepared.cursor.line,
-        scroll,
-        metrics,
         text_color,
-        &mut nodes,
     );
     nodes
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "draws gutter and scrollbar overlays using shared viewport metrics"
-)]
 fn paint_chrome<M>(
     drawing: &mut Drawing<'_>,
     editor: &mut CodeEditorNode<M>,
-    tops: &[(usize, f32, f32)],
+    frame: &mut PaintFrame<'_>,
     cursor_line: usize,
-    scroll: (f32, f32),
-    metrics: ViewportMetrics,
     text_color: Color,
-    nodes: &mut Vec<NodeData>,
 ) {
-    if editor.spec.show_line_numbers && metrics.gutter_width > 0.0 {
+    if editor.spec.show_line_numbers && frame.metrics.gutter_width > 0.0 {
         paint_gutter(
             drawing,
             &mut editor.layout,
-            tops,
+            frame,
             cursor_line,
-            scroll.1,
-            metrics,
-            drawing.foreground,
-            text_color,
-            nodes,
+            (drawing.foreground, text_color),
         );
     }
     let (vbar, hbar) = scrollbar_nodes(
-        scroll,
-        metrics,
+        frame.scroll,
+        frame.metrics,
         editor.spec.word_wrap,
         editor.bars,
         drawing.foreground,
     );
-    nodes.extend(vbar);
-    nodes.extend(hbar);
+    frame.nodes.extend(vbar);
+    frame.nodes.extend(hbar);
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "draws match highlights, selection, and text while borrowing editor handle once"
-)]
 fn paint_editor_overlays_and_text<M>(
     drawing: &mut Drawing<'_>,
     editor: &CodeEditorNode<M>,
     selection: Option<(CodePos, CodePos)>,
-    line_tops: &[(usize, f32, f32)],
-    scroll: (f32, f32),
-    metrics: ViewportMetrics,
+    frame: &mut PaintFrame<'_>,
     text_color: Color,
-    nodes: &mut Vec<NodeData>,
 ) {
     let state = editor.spec.handle.borrow();
     paint_match_highlights(
@@ -141,45 +127,23 @@ fn paint_editor_overlays_and_text<M>(
                 color: alpha(editor.spec.accent_color, MATCH_ACTIVE_BORDER_ALPHA),
             },
         ),
-        line_tops,
         &editor.layout,
         &state.buffer,
-        scroll,
-        metrics,
-        nodes,
+        frame,
     );
     if let Some(sel) = selection {
-        paint_selection(
-            sel,
-            drawing.selection,
-            line_tops,
-            &editor.layout,
-            &state.buffer,
-            scroll,
-            metrics,
-            nodes,
-        );
+        paint_selection(sel, drawing.selection, &editor.layout, &state.buffer, frame);
     }
-    paint_visible_text(
-        drawing,
-        line_tops,
-        &editor.layout,
-        scroll,
-        metrics,
-        text_color,
-        nodes,
-    );
+    paint_visible_text(drawing, &editor.layout, frame, text_color);
 }
 
 fn paint_row_backgrounds<M>(
     spec: &CodeEditorSpec<M>,
-    line_tops: &[(usize, f32, f32)],
+    frame: &mut PaintFrame<'_>,
     cursor_line: usize,
-    scroll_y: f32,
-    metrics: ViewportMetrics,
     foreground: Color,
-    nodes: &mut Vec<NodeData>,
 ) {
+    let metrics = frame.metrics;
     let row_x = metrics.gutter_width;
     let row_w = (metrics.width - row_x).max(0.0);
     if row_w <= 0.0 {
@@ -187,13 +151,13 @@ fn paint_row_backgrounds<M>(
     }
     let alt_color = alpha(foreground, ALT_LINE_ALPHA);
     let cur_color = alpha(foreground, CURRENT_LINE_ALPHA);
-    for &(line_idx, top, height) in line_tops {
-        let y = top - scroll_y;
+    for &(line_idx, top, height) in frame.line_tops {
+        let y = top - frame.scroll.1;
         if y + height < 0.0 || y > metrics.height {
             continue;
         }
         if spec.shade_alternate_lines && line_idx % 2 == 1 {
-            nodes.push(solid_rect(
+            frame.nodes.push(solid_rect(
                 Rect {
                     x: row_x,
                     y,
@@ -205,7 +169,7 @@ fn paint_row_backgrounds<M>(
             ));
         }
         if spec.highlight_current_line && line_idx == cursor_line {
-            nodes.push(solid_rect(
+            frame.nodes.push(solid_rect(
                 Rect {
                     x: row_x,
                     y,
@@ -219,26 +183,21 @@ fn paint_row_backgrounds<M>(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "match highlight rendering needs match list, colors, visible geometry, and layout cache"
-)]
 fn paint_match_highlights(
     matches: &[CodeMatch],
     index: MatchIndex,
     active: Option<usize>,
     (passive_color, active_color, active_border): (Color, Color, Border),
-    line_tops: &[(usize, f32, f32)],
     layout: &LineLayoutCache,
     buffer: &CodeBuffer,
-    (scroll_x, scroll_y): (f32, f32),
-    metrics: ViewportMetrics,
-    nodes: &mut Vec<NodeData>,
+    frame: &mut PaintFrame<'_>,
 ) {
+    let (scroll_x, scroll_y) = frame.scroll;
+    let metrics = frame.metrics;
     let mut by_line = VisibleMatches::default();
-    by_line.collect(matches, index, active, line_tops, buffer);
+    by_line.collect(matches, index, active, frame.line_tops, buffer);
     let origin_x = metrics.text_x - scroll_x;
-    for &(line_idx, line_top, _) in line_tops {
+    for &(line_idx, line_top, _) in frame.line_tops {
         let segs = by_line.for_line(line_idx);
         if segs.is_empty() {
             continue;
@@ -260,28 +219,23 @@ fn paint_match_highlights(
                 (metrics.gutter_width, metrics.width),
                 color,
                 border,
-                nodes,
+                frame.nodes,
             );
         }
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "selection rendering needs range, color, visible geometry, and layout cache"
-)]
 fn paint_selection(
     selection: (CodePos, CodePos),
     color: Color,
-    line_tops: &[(usize, f32, f32)],
     layout: &LineLayoutCache,
     buffer: &CodeBuffer,
-    (scroll_x, scroll_y): (f32, f32),
-    metrics: ViewportMetrics,
-    nodes: &mut Vec<NodeData>,
+    frame: &mut PaintFrame<'_>,
 ) {
+    let (scroll_x, scroll_y) = frame.scroll;
+    let metrics = frame.metrics;
     let origin_x = metrics.text_x - scroll_x;
-    for &(line_idx, line_top, line_h) in line_tops {
+    for &(line_idx, line_top, line_h) in frame.line_tops {
         let Some((col_start, col_end, trailing_newline)) =
             line_selection_slice(Some(selection), line_idx, buffer)
         else {
@@ -299,7 +253,7 @@ fn paint_selection(
                 metrics.gutter_width,
                 metrics.width,
             ) {
-                nodes.push(solid_rect(rect, 2.0, color));
+                frame.nodes.push(solid_rect(rect, 2.0, color));
             }
         } else {
             emit_line_boxes(
@@ -310,7 +264,7 @@ fn paint_selection(
                 (metrics.gutter_width, metrics.width),
                 color,
                 None,
-                nodes,
+                frame.nodes,
             );
         }
     }
@@ -318,16 +272,15 @@ fn paint_selection(
 
 fn paint_visible_text(
     drawing: &mut Drawing<'_>,
-    line_tops: &[(usize, f32, f32)],
     layout: &LineLayoutCache,
-    (scroll_x, scroll_y): (f32, f32),
-    metrics: ViewportMetrics,
+    frame: &mut PaintFrame<'_>,
     text_color: Color,
-    nodes: &mut Vec<NodeData>,
 ) {
+    let (scroll_x, scroll_y) = frame.scroll;
+    let metrics = frame.metrics;
     let origin_x = metrics.text_x - scroll_x;
     let clip_right = metrics.width + 24.0;
-    for &(line_idx, line_top, line_h) in line_tops {
+    for &(line_idx, line_top, line_h) in frame.line_tops {
         let y = line_top - scroll_y;
         if y + line_h < 0.0 || y > metrics.height {
             continue;
@@ -344,14 +297,14 @@ fn paint_visible_text(
             origin,
             clip_x,
             text_color,
-            nodes,
+            frame.nodes,
         );
         emit_painted_underlines(
             &shaped.painted_underlines,
             origin,
             clip_x,
             text_color,
-            nodes,
+            frame.nodes,
         );
         if let Some(range) = shaped.preedit_display.clone() {
             for [x0, _, x1, y1] in shaped.editable.boxes(range) {
@@ -363,30 +316,24 @@ fn paint_visible_text(
                     metrics.gutter_width,
                     metrics.width,
                 ) {
-                    nodes.push(solid_rect(rect, 0.0, text_color));
+                    frame.nodes.push(solid_rect(rect, 0.0, text_color));
                 }
             }
         }
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "gutter rendering requires line geometry, active line, layout cache, and theme colors"
-)]
 fn paint_gutter(
     drawing: &mut Drawing<'_>,
     layout: &mut LineLayoutCache,
-    line_tops: &[(usize, f32, f32)],
+    frame: &mut PaintFrame<'_>,
     cursor_line: usize,
-    scroll_y: f32,
-    metrics: ViewportMetrics,
-    foreground: Color,
-    text_color: Color,
-    nodes: &mut Vec<NodeData>,
+    (foreground, text_color): (Color, Color),
 ) {
+    let scroll_y = frame.scroll.1;
+    let metrics = frame.metrics;
     let (gutter_top, gutter_height) = gutter_vertical_span(metrics, scroll_y);
-    nodes.push(solid_rect(
+    frame.nodes.push(solid_rect(
         Rect {
             x: 0.0,
             y: gutter_top,
@@ -397,7 +344,7 @@ fn paint_gutter(
         alpha(foreground, GUTTER_FILL_ALPHA),
     ));
     let rule_x = (metrics.gutter_width - 1.0).floor();
-    nodes.push(solid_rect(
+    frame.nodes.push(solid_rect(
         Rect {
             x: rule_x,
             y: gutter_top,
@@ -412,19 +359,15 @@ fn paint_gutter(
         paint_gutter_fast(
             drawing,
             digits,
-            line_tops,
+            frame,
             cursor_line,
-            scroll_y,
             rule_x,
-            metrics,
-            text_color,
-            dim_color,
-            nodes,
+            (text_color, dim_color),
         );
         return;
     }
     let num_font = layout.font().clone().tabular();
-    for &(line_idx, top, _) in line_tops {
+    for &(line_idx, top, _) in frame.line_tops {
         let y = top - scroll_y;
         if y + metrics.line_height < gutter_top || y > metrics.height {
             continue;
@@ -438,25 +381,19 @@ fn paint_gutter(
         } else {
             dim_color
         };
-        nodes.extend(drawing.glyphs(&num_set, Point { x: num_x, y: num_y }, color));
+        frame
+            .nodes
+            .extend(drawing.glyphs(&num_set, Point { x: num_x, y: num_y }, color));
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "batched gutter digit emission needs cached digits, visible line positions, and theme colors"
-)]
 fn paint_gutter_fast(
     drawing: &mut Drawing<'_>,
     digits: &GutterDigits,
-    line_tops: &[(usize, f32, f32)],
+    frame: &mut PaintFrame<'_>,
     cursor_line: usize,
-    scroll_y: f32,
     rule_x: f32,
-    metrics: ViewportMetrics,
-    text_color: Color,
-    dim_color: Color,
-    nodes: &mut Vec<NodeData>,
+    (text_color, dim_color): (Color, Color),
 ) {
     let Some(font) = drawing
         .fonts
@@ -464,12 +401,14 @@ fn paint_gutter_fast(
     else {
         return;
     };
-    let mut dim_glyphs = Vec::with_capacity(line_tops.len() * 5);
+    let scroll_y = frame.scroll.1;
+    let metrics = frame.metrics;
+    let mut dim_glyphs = Vec::with_capacity(frame.line_tops.len() * 5);
     let mut active_glyphs = Vec::with_capacity(8);
     let gutter_top = gutter_vertical_span(metrics, scroll_y).0;
     let y_pad = ((metrics.line_height - digits.height) * 0.5).floor();
     let mut buf = [0_u8; 20];
-    for &(line_idx, top, _) in line_tops {
+    for &(line_idx, top, _) in frame.line_tops {
         let y = top - scroll_y;
         if y + metrics.line_height < gutter_top || y > metrics.height {
             continue;
@@ -497,7 +436,7 @@ fn paint_gutter_fast(
     }
     for (color, glyphs) in [(dim_color, dim_glyphs), (text_color, active_glyphs)] {
         if !glyphs.is_empty() {
-            nodes.push(NodeData::Text(Text {
+            frame.nodes.push(NodeData::Text(Text {
                 origin: Point::default(),
                 font,
                 size: digits.size,

@@ -39,6 +39,16 @@ const OVERSCAN_LINES: usize = 8;
 /// Maximum shaped single-line layouts cached per editor instance.
 const MAX_SHAPED_LINES: usize = 256;
 
+/// Shared document, syntax highlight, IME preedit, and text-shaping inputs
+/// used when measuring or hit-testing lines in [`LineLayoutCache`].
+pub(crate) struct ShapeContext<'a> {
+    pub(crate) buffer: &'a CodeBuffer,
+    pub(crate) highlighter: Option<&'a Rc<dyn SyntaxHighlighter>>,
+    pub(crate) highlights: &'a mut HighlightCache,
+    pub(crate) preedit: Option<&'a Preedit>,
+    pub(crate) typesetter: &'a mut Typesetter,
+}
+
 pub(crate) struct LineLayoutCache {
     generation: u64,
     font: Font,
@@ -441,26 +451,18 @@ impl LineLayoutCache {
         self.unwrapped.max_width
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "shaping a single virtualized line requires buffer, highlighter, cache, preedit, and typesetter"
-    )]
     pub(crate) fn ensure_line_measured(
         &mut self,
-        buffer: &CodeBuffer,
+        ctx: &mut ShapeContext<'_>,
         line_idx: usize,
-        highlighter: Option<&Rc<dyn SyntaxHighlighter>>,
-        highlights: &mut HighlightCache,
-        preedit: Option<&Preedit>,
         visible_center: usize,
-        typesetter: &mut Typesetter,
     ) -> bool {
-        let line_version = buffer.line_version(line_idx).unwrap_or(0);
-        let tab_width = buffer.tab_width();
-        let scope = highlights.scope_generation();
-        let active_preedit = preedit.filter(|_| buffer.cursor().line == line_idx);
+        let line_version = ctx.buffer.line_version(line_idx).unwrap_or(0);
+        let tab_width = ctx.buffer.tab_width();
+        let scope = ctx.highlights.scope_generation();
+        let active_preedit = ctx.preedit.filter(|_| ctx.buffer.cursor().line == line_idx);
         let preedit_hash = active_preedit.map_or(0, |composition| {
-            hash_preedit(composition, buffer.cursor().col)
+            hash_preedit(composition, ctx.buffer.cursor().col)
         });
 
         let wrap_width = self.wrap_width;
@@ -478,17 +480,19 @@ impl LineLayoutCache {
         });
 
         if !can_rewrap {
-            let raw = buffer.line(line_idx).unwrap_or("");
-            let code_spans = highlights.spans_for(highlighter, buffer, line_idx, visible_center);
+            let raw = ctx.buffer.line(line_idx).unwrap_or("");
+            let code_spans =
+                ctx.highlights
+                    .spans_for(ctx.highlighter, ctx.buffer, line_idx, visible_center);
             let shaped = shape_single_line(
                 raw,
                 code_spans,
                 &self.font,
                 wrap_width,
                 tab_width,
-                active_preedit.map(|composition| (buffer.cursor().col, composition)),
+                active_preedit.map(|composition| (ctx.buffer.cursor().col, composition)),
                 (line_version, scope, preedit_hash),
-                typesetter,
+                ctx.typesetter,
             );
             self.evict_if_full(visible_center);
             self.lines.insert(line_idx, shaped);
@@ -501,29 +505,13 @@ impl LineLayoutCache {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "shaping a single virtualized line requires buffer, highlighter, cache, preedit, and typesetter"
-    )]
     pub(crate) fn ensure_line(
         &mut self,
-        buffer: &CodeBuffer,
+        ctx: &mut ShapeContext<'_>,
         line_idx: usize,
-        highlighter: Option<&Rc<dyn SyntaxHighlighter>>,
-        highlights: &mut HighlightCache,
-        preedit: Option<&Preedit>,
         visible_center: usize,
-        typesetter: &mut Typesetter,
     ) -> &ShapedLine {
-        let _ = self.ensure_line_measured(
-            buffer,
-            line_idx,
-            highlighter,
-            highlights,
-            preedit,
-            visible_center,
-            typesetter,
-        );
+        let _ = self.ensure_line_measured(ctx, line_idx, visible_center);
         self.lines.get(&line_idx).expect("line just shaped")
     }
 
@@ -590,32 +578,17 @@ impl LineLayoutCache {
         metrics
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "position geometry requires buffer, wrap setting, highlight cache, preedit, and typesetter"
-    )]
     pub(crate) fn pos_geometry(
         &mut self,
-        buffer: &CodeBuffer,
+        ctx: &mut ShapeContext<'_>,
         pos: CodePos,
         word_wrap: bool,
         text_width: f32,
-        highlighter: Option<&Rc<dyn SyntaxHighlighter>>,
-        highlights: &mut HighlightCache,
-        preedit: Option<&Preedit>,
-        typesetter: &mut Typesetter,
     ) -> (f32, f32, f32) {
-        let pos = buffer.clamp_pos(pos);
-        let line_top = self.line_top(buffer, pos.line, word_wrap, text_width);
-        let shaped = self.ensure_line(
-            buffer,
-            pos.line,
-            highlighter,
-            highlights,
-            preedit,
-            pos.line,
-            typesetter,
-        );
+        let pos = ctx.buffer.clamp_pos(pos);
+        let line_top = self.line_top(ctx.buffer, pos.line, word_wrap, text_width);
+        let preedit = ctx.preedit;
+        let shaped = self.ensure_line(ctx, pos.line, pos.line);
         let disp_col = match (&shaped.preedit_display, preedit) {
             (Some(range), Some(composition)) => {
                 let text = composition.text.as_str();
@@ -631,65 +604,33 @@ impl LineLayoutCache {
         (x, line_top + y, h.max(self.line_height))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "caret geometry requires buffer, wrap setting, highlight cache, preedit, and typesetter"
-    )]
     pub(crate) fn caret_geometry(
         &mut self,
-        buffer: &CodeBuffer,
+        ctx: &mut ShapeContext<'_>,
         word_wrap: bool,
         text_width: f32,
-        highlighter: Option<&Rc<dyn SyntaxHighlighter>>,
-        highlights: &mut HighlightCache,
-        preedit: Option<&Preedit>,
-        typesetter: &mut Typesetter,
     ) -> (f32, f32, f32) {
-        self.pos_geometry(
-            buffer,
-            buffer.cursor(),
-            word_wrap,
-            text_width,
-            highlighter,
-            highlights,
-            preedit,
-            typesetter,
-        )
+        let cursor = ctx.buffer.cursor();
+        self.pos_geometry(ctx, cursor, word_wrap, text_width)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "point hit-testing requires viewport offset, wrap setting, highlight cache, and typesetter"
-    )]
     pub(crate) fn point_to_pos(
         &mut self,
-        buffer: &CodeBuffer,
+        ctx: &mut ShapeContext<'_>,
         local: (f32, f32),
         scroll: (f32, f32),
-        text_x: f32,
-        text_width: f32,
+        metrics: ViewportMetrics,
         word_wrap: bool,
-        highlighter: Option<&Rc<dyn SyntaxHighlighter>>,
-        highlights: &mut HighlightCache,
-        typesetter: &mut Typesetter,
     ) -> CodePos {
         let doc_y = (local.1 + scroll.1).max(0.0);
-        let line_idx = self.line_at_y(buffer, doc_y, word_wrap, text_width);
-        let line_top = self.line_top(buffer, line_idx, word_wrap, text_width);
-        let local_x = (local.0 - text_x + scroll.0).max(0.0);
+        let line_idx = self.line_at_y(ctx.buffer, doc_y, word_wrap, metrics.text_width);
+        let line_top = self.line_top(ctx.buffer, line_idx, word_wrap, metrics.text_width);
+        let local_x = (local.0 - metrics.text_x + scroll.0).max(0.0);
         let local_y = (doc_y - line_top).max(0.0);
-        let shaped = self.ensure_line(
-            buffer,
-            line_idx,
-            highlighter,
-            highlights,
-            None,
-            line_idx,
-            typesetter,
-        );
+        let shaped = self.ensure_line(ctx, line_idx, line_idx);
         let disp_col = shaped.editable.index_at_point(local_x, local_y);
         let raw_col = shaped.display_to_raw(disp_col);
-        buffer.clamp_pos(CodePos::new(line_idx, raw_col))
+        ctx.buffer.clamp_pos(CodePos::new(line_idx, raw_col))
     }
 
     fn evict_if_full(&mut self, center: usize) {
