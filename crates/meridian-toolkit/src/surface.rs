@@ -585,8 +585,8 @@ pub(crate) struct WindowSurface {
     content: Cell<(u32, u32)>,
     geometry: Cell<Option<(i32, i32, i32, i32)>>,
     opaque_region: RefCell<Option<Vec<Bounds>>>,
-    cursor: Cell<Option<Cursor>>,
-    on_frame: Cell<Option<Cursor>>,
+    cursor: RefCell<Option<Cursor>>,
+    on_frame: RefCell<Option<Cursor>>,
 }
 
 pub(crate) struct LockSurface {

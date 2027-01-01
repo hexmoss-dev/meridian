@@ -541,3 +541,26 @@ fn touch_activity_respects_overlay_occlusion_and_child_touch_slop() {
     });
     assert_eq!(stage_hits.get(), 1);
 }
+
+#[test]
+fn static_and_dynamic_bitmap_cursors_resolve_on_hover() {
+    let static_bmp = Cursor::bitmap(4, 4, (1, 1), &[255_u8; 4 * 4 * 4]).expect("static bitmap");
+    let dynamic_bmp = Cursor::bitmap(8, 8, (2, 3), &[180_u8; 8 * 8 * 4]).expect("dynamic bitmap");
+    let handle = CursorHandle::new(dynamic_bmp.clone());
+
+    let view: View<Told> = crate::row![
+        empty().min_size(80.0, 80.0).cursor(static_bmp.clone()),
+        empty().min_size(80.0, 80.0).dynamic_cursor(handle.clone()),
+    ]
+    .into();
+    let mut surface = surface_of(view, 160.0, 80.0);
+
+    let _ = surface.take(&pointer_to(20.0, 20.0));
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(static_bmp));
+
+    let _ = surface.take(&pointer_to(120.0, 20.0));
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(dynamic_bmp));
+
+    handle.set(Cursor::Hidden);
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(Cursor::Hidden));
+}

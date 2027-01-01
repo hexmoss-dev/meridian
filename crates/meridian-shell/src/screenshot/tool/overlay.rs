@@ -174,7 +174,7 @@ impl Tool {
             shown.push(writing_at(writing));
         }
         overlay(shown)
-            .cursor(self.cursors[index])
+            .cursor(self.cursors[index].clone())
             .on_touch(move |touch| Some(Message::Touched(index, touch)))
             .on_pointer(move |at| Message::Pointed(index, at))
             .on_key(|keystroke| Some(Message::Key(keystroke.clone())))

@@ -2,6 +2,7 @@
 //! surface they are on, or the one that has the keyboard, and what an input
 //! method composes, on the one the seat's text input is on.
 
+mod cursor;
 mod keyboard;
 mod pointer;
 mod text_input;

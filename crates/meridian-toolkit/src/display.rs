@@ -174,6 +174,7 @@ pub(crate) struct Shared {
 
 pub(crate) struct Globals {
     pub(crate) compositor: WlCompositor,
+    pub(crate) shm: Option<WlShm>,
     pub(crate) layer_shell: Option<ZwlrLayerShellV1>,
     pub(crate) wm_base: XdgWmBase,
     pub(crate) canvases: Canvases,
@@ -370,6 +371,7 @@ impl Display {
         };
         let bound = Globals {
             compositor,
+            shm: shm.clone(),
             layer_shell,
             wm_base,
             canvases,
@@ -720,8 +722,11 @@ impl Display {
 
     pub(crate) fn show_cursors(&self) {
         let seats = self.0.heard.borrow().seats.clone();
+        let compositor = &self.0.globals.compositor;
+        let shm = self.0.globals.shm.as_ref();
+        let handle = &self.0.handle;
         for seat in &seats {
-            seat::show_cursor(seat);
+            seat::show_cursor(seat, compositor, shm, handle);
         }
         self.flush();
     }

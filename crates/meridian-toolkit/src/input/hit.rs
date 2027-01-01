@@ -383,7 +383,7 @@ pub(super) fn cursor<M>(root: &Node<M>, at: (f32, f32)) -> Cursor {
                 .dynamic_cursor
                 .as_ref()
                 .map(crate::view::CursorHandle::get)
-                .or(handlers.cursor)
+                .or_else(|| handlers.cursor.clone())
         })
         .unwrap_or(Cursor::Text)
 }

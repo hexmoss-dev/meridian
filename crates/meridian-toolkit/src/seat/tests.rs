@@ -657,3 +657,406 @@ fn seat_pointer_capability_tracks_hotplug_and_release() {
     assert!(harness.heard.pointers.is_empty());
     assert!(harness.heard.changed);
 }
+
+#[derive(Debug, Default)]
+struct CursorWireLog {
+    surfaces_created: Vec<u32>,
+    surfaces_destroyed: Vec<u32>,
+    buffers_created: Vec<(u32, i32, i32, u32)>,
+    buffers_destroyed: Vec<u32>,
+    buffer_scales: Vec<(u32, i32)>,
+    commits: Vec<u32>,
+    set_cursors: Vec<(u32, u32, i32, i32)>,
+    set_shapes: Vec<(u32, u32)>,
+    auto_release_buffers: bool,
+    held_buffers: Vec<u32>,
+}
+
+fn send_buffer_release(stream: &mut std::os::unix::net::UnixStream, buffer_id: u32) {
+    use std::io::Write;
+    let mut msg = Vec::with_capacity(8);
+    msg.extend_from_slice(&buffer_id.to_ne_bytes());
+    msg.extend_from_slice(&(8_u32 << 16).to_ne_bytes());
+    let _ = stream.write_all(&msg);
+}
+
+struct CursorWireState {
+    reg_id: Option<u32>,
+    comp_id: Option<u32>,
+    shm_id: Option<u32>,
+    seat_id: Option<u32>,
+    shape_mgr_id: Option<u32>,
+    pointer_id: Option<u32>,
+    shape_dev_id: Option<u32>,
+    pools: Vec<u32>,
+    surfaces: Vec<u32>,
+    buffers: Vec<u32>,
+}
+
+impl CursorWireState {
+    fn new() -> Self {
+        Self {
+            reg_id: None,
+            comp_id: None,
+            shm_id: None,
+            seat_id: None,
+            shape_mgr_id: None,
+            pointer_id: None,
+            shape_dev_id: None,
+            pools: Vec::new(),
+            surfaces: Vec::new(),
+            buffers: Vec::new(),
+        }
+    }
+
+    fn handle_msg(
+        &mut self,
+        server: &mut std::os::unix::net::UnixStream,
+        log_srv: &Mutex<CursorWireLog>,
+        object: u32,
+        opcode: u32,
+        payload: &[u8],
+    ) {
+        use std::io::Write;
+        let u32_at = |offset: usize| {
+            u32::from_ne_bytes(payload[offset..offset + 4].try_into().expect("u32"))
+        };
+        if object == 1 && opcode == 1 && payload.len() >= 4 {
+            let reg = u32_at(0);
+            self.reg_id = Some(reg);
+            let _ = write_wl_global(server, reg, 1, "wl_compositor", 4);
+            let _ = write_wl_global(server, reg, 2, "wl_shm", 1);
+            let _ = write_wl_global(server, reg, 3, "wl_seat", 5);
+            let _ = write_wl_global(server, reg, 4, "wp_cursor_shape_manager_v1", 1);
+        } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+            let cb = u32_at(0);
+            let mut reply = Vec::with_capacity(24);
+            reply.extend_from_slice(&cb.to_ne_bytes());
+            reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+            reply.extend_from_slice(&0_u32.to_ne_bytes());
+            reply.extend_from_slice(&1_u32.to_ne_bytes());
+            reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+            reply.extend_from_slice(&cb.to_ne_bytes());
+            let _ = server.write_all(&reply);
+        } else if Some(object) == self.reg_id && opcode == 0 && payload.len() >= 8 {
+            let new_id = u32_at(payload.len() - 4);
+            match u32_at(0) {
+                1 => self.comp_id = Some(new_id),
+                2 => self.shm_id = Some(new_id),
+                3 => self.seat_id = Some(new_id),
+                4 => self.shape_mgr_id = Some(new_id),
+                _ => {}
+            }
+        } else {
+            self.handle_cursor_object(server, log_srv, object, opcode, payload);
+        }
+    }
+
+    fn handle_cursor_object(
+        &mut self,
+        server: &mut std::os::unix::net::UnixStream,
+        log_srv: &Mutex<CursorWireLog>,
+        object: u32,
+        opcode: u32,
+        payload: &[u8],
+    ) {
+        let u32_at = |offset: usize| {
+            u32::from_ne_bytes(payload[offset..offset + 4].try_into().expect("u32"))
+        };
+        let i32_at = |offset: usize| {
+            i32::from_ne_bytes(payload[offset..offset + 4].try_into().expect("i32"))
+        };
+        if Some(object) == self.comp_id && opcode == 0 && payload.len() >= 4 {
+            let surf = u32_at(0);
+            self.surfaces.push(surf);
+            log_srv
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .surfaces_created
+                .push(surf);
+        } else if Some(object) == self.shm_id && opcode == 0 && payload.len() >= 4 {
+            self.pools.push(u32_at(0));
+        } else if self.pools.contains(&object) && opcode == 0 && payload.len() >= 24 {
+            let buf = u32_at(0);
+            self.buffers.push(buf);
+            let mut log = log_srv.lock().unwrap_or_else(PoisonError::into_inner);
+            log.buffers_created
+                .push((buf, i32_at(8), i32_at(12), u32_at(20)));
+            if log.auto_release_buffers {
+                drop(log);
+                send_buffer_release(server, buf);
+            } else {
+                log.held_buffers.push(buf);
+            }
+        } else if self.buffers.contains(&object) && opcode == 0 {
+            log_srv
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .buffers_destroyed
+                .push(object);
+        } else if self.surfaces.contains(&object) {
+            let mut log = log_srv.lock().unwrap_or_else(PoisonError::into_inner);
+            match opcode {
+                0 => log.surfaces_destroyed.push(object),
+                6 => log.commits.push(object),
+                8 if payload.len() >= 4 => log.buffer_scales.push((object, i32_at(0))),
+                _ => {}
+            }
+        } else if Some(object) == self.seat_id && opcode == 0 && payload.len() >= 4 {
+            self.pointer_id = Some(u32_at(0));
+        } else if Some(object) == self.shape_mgr_id && opcode == 1 && payload.len() >= 4 {
+            self.shape_dev_id = Some(u32_at(0));
+        } else if Some(object) == self.pointer_id && opcode == 0 && payload.len() >= 16 {
+            log_srv
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .set_cursors
+                .push((u32_at(0), u32_at(4), i32_at(8), i32_at(12)));
+        } else if Some(object) == self.shape_dev_id && opcode == 1 && payload.len() >= 8 {
+            log_srv
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .set_shapes
+                .push((u32_at(0), u32_at(4)));
+        }
+    }
+}
+
+fn spawn_cursor_wire_server(
+    auto_release: bool,
+) -> (
+    std::os::unix::net::UnixStream,
+    std::sync::Arc<Mutex<CursorWireLog>>,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::Read;
+
+    let (client, mut server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let log = std::sync::Arc::new(Mutex::new(CursorWireLog {
+        auto_release_buffers: auto_release,
+        ..CursorWireLog::default()
+    }));
+    let log_srv = std::sync::Arc::clone(&log);
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut header = [0_u8; 8];
+        let mut payload = Vec::new();
+        let mut wire = CursorWireState::new();
+        while server.read_exact(&mut header).is_ok() {
+            let object = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
+            let word = u32::from_ne_bytes([header[4], header[5], header[6], header[7]]);
+            let size = (word >> 16) as usize;
+            let opcode = word & 0xFFFF;
+            if size < 8 {
+                break;
+            }
+            payload.resize(size - 8, 0);
+            if server.read_exact(&mut payload).is_err() {
+                break;
+            }
+            if release_rx.try_recv().is_ok() {
+                let pending: Vec<u32> = std::mem::take(
+                    &mut log_srv
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .held_buffers,
+                );
+                for buf in pending {
+                    send_buffer_release(&mut server, buf);
+                }
+            }
+            wire.handle_msg(&mut server, &log_srv, object, opcode, &payload);
+        }
+    });
+    (client, log, release_tx, thread)
+}
+
+struct CursorTestHarness {
+    heard: Heard,
+    compositor: wayland_client::protocol::wl_compositor::WlCompositor,
+    shm: wayland_client::protocol::wl_shm::WlShm,
+    seat: WlSeat,
+    told: Shared,
+    _app_surface: WlSurface,
+    _globals: wayland_client::globals::GlobalList,
+    queue: wayland_client::EventQueue<Heard>,
+    _connection: Connection,
+    log: std::sync::Arc<Mutex<CursorWireLog>>,
+    release_tx: std::sync::mpsc::Sender<()>,
+    _server: JoinOnDrop,
+}
+
+impl CursorTestHarness {
+    fn new() -> Self {
+        use std::sync::Arc;
+        use wayland_client::{
+            globals::registry_queue_init,
+            protocol::{wl_compositor::WlCompositor, wl_shm::WlShm},
+        };
+        use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
+
+        let (client, log, release_tx, server) = spawn_cursor_wire_server(false);
+        let connection = Connection::from_socket(client).expect("connection");
+        let (globals, queue) = registry_queue_init::<Heard>(&connection).expect("registry");
+        let handle = queue.handle();
+        let compositor: WlCompositor = globals.bind(&handle, 4..=4, ()).expect("compositor");
+        let shm: WlShm = globals.bind(&handle, 1..=1, ()).expect("shm");
+        let mut heard = Heard::default();
+        heard.cursor_shapes = globals
+            .bind::<WpCursorShapeManagerV1, _, _>(&handle, 1..=1, ())
+            .ok();
+        let seat: WlSeat = globals
+            .bind(&handle, 5..=5, Mutex::new(Devices::for_global(3)))
+            .expect("seat");
+        heard.seats.push(seat.clone());
+        let told = Shared::default();
+        let app_surface = compositor.create_surface(&handle, Arc::clone(&told));
+        <Heard as Dispatch<WlSeat, Mutex<Devices>>>::event(
+            &mut heard,
+            &seat,
+            wl_seat::Event::Capabilities {
+                capabilities: WEnum::Value(Capability::Pointer),
+            },
+            seat.data::<Mutex<Devices>>().expect("devices"),
+            &connection,
+            &handle,
+        );
+        let pointer = seat
+            .data::<Mutex<Devices>>()
+            .expect("devices")
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pointer
+            .clone()
+            .expect("pointer");
+        let pointing = pointer.data::<Mutex<Pointing>>().expect("pointing");
+        <Heard as Dispatch<WlPointer, Mutex<Pointing>>>::event(
+            &mut heard,
+            &pointer,
+            wl_pointer::Event::Enter {
+                serial: 42,
+                surface: app_surface.clone(),
+                surface_x: 10.0,
+                surface_y: 10.0,
+            },
+            pointing,
+            &connection,
+            &handle,
+        );
+        Self {
+            heard,
+            compositor,
+            shm,
+            seat,
+            told,
+            _app_surface: app_surface,
+            _globals: globals,
+            queue,
+            _connection: connection,
+            log,
+            release_tx,
+            _server: JoinOnDrop(Some(server)),
+        }
+    }
+
+    fn set_and_show(&mut self, cursor: crate::view::Cursor, with_shm: bool) {
+        self.told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cursor = Some(cursor);
+        let handle = self.queue.handle();
+        let shm = with_shm.then_some(&self.shm);
+        show_cursor(&self.seat, &self.compositor, shm, &handle);
+    }
+
+    fn roundtrip(&mut self) {
+        self.queue.roundtrip(&mut self.heard).expect("roundtrip");
+    }
+}
+
+#[test]
+fn show_cursor_presents_bitmap_reuses_released_buffers_handles_scale_and_cleans_up() {
+    use crate::view::{Cursor, CursorBitmap};
+
+    let mut harness = CursorTestHarness::new();
+    let bmp1 = CursorBitmap::new(16, 16, (4, 6), &[255_u8; 16 * 16 * 4])
+        .expect("bmp1")
+        .with_scale(2)
+        .expect("2x");
+    harness.set_and_show(Cursor::Bitmap(bmp1.clone()), true);
+    harness.set_and_show(Cursor::Bitmap(bmp1.clone()), true);
+    harness.roundtrip();
+
+    let cursor_surface = {
+        let snap = harness.log.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(snap.surfaces_created.len(), 2, "app + 1 cursor surface");
+        let surf = snap.surfaces_created[1];
+        assert_eq!(snap.buffers_created.len(), 1);
+        assert_eq!(
+            (snap.buffers_created[0].1, snap.buffers_created[0].2),
+            (16, 16)
+        );
+        assert_eq!(snap.buffer_scales, vec![(surf, 2)]);
+        assert_eq!(snap.set_cursors, vec![(42, surf, 2, 3)]);
+        surf
+    };
+
+    // Busy slot 1 -> allocates double-buffered slot 2.
+    let bmp2 = CursorBitmap::new(16, 16, (2, 2), &[128_u8; 16 * 16 * 4]).expect("bmp2");
+    harness.set_and_show(Cursor::Bitmap(bmp2), true);
+    harness.roundtrip();
+    assert_eq!(
+        harness
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .buffers_created
+            .len(),
+        2
+    );
+
+    // Release buffers -> 3rd upload reuses slot 1 without allocating a 3rd buffer.
+    let _ = harness.release_tx.send(());
+    harness.roundtrip();
+    let bmp3 = CursorBitmap::new(16, 16, (8, 4), &[64_u8; 16 * 16 * 4]).expect("bmp3");
+    harness.set_and_show(Cursor::Bitmap(bmp3), true);
+    harness.roundtrip();
+    assert_eq!(
+        harness
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .buffers_created
+            .len(),
+        2,
+        "released cursor buffer must be reused without allocating a third"
+    );
+
+    // Switch Bitmap -> Pointer (shape) -> Hidden -> Bitmap (reuses surface) + no-shm skip.
+    harness.set_and_show(Cursor::Pointer, true);
+    harness.set_and_show(Cursor::Hidden, true);
+    harness.set_and_show(Cursor::Bitmap(bmp1), true);
+    harness.set_and_show(
+        Cursor::Bitmap(CursorBitmap::new(4, 4, (0, 0), &[0; 64]).expect("bmp4")),
+        false,
+    );
+    harness.roundtrip();
+    {
+        let snap = harness.log.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(snap.surfaces_created.len(), 2, "cursor surface is cached");
+        assert_eq!(snap.set_shapes.len(), 1);
+        assert!(snap.set_cursors.contains(&(42, 0, 0, 0)));
+        assert_eq!(
+            snap.set_cursors.last().copied(),
+            Some((42, cursor_surface, 2, 3))
+        );
+    }
+
+    // Releasing seat destroys cached wl_buffers and cursor wl_surface.
+    release_seat(&mut harness.heard, &harness.seat);
+    harness.roundtrip();
+    let snap = harness.log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(snap.surfaces_destroyed.contains(&cursor_surface));
+    assert_eq!(snap.buffers_destroyed.len(), 2);
+}
