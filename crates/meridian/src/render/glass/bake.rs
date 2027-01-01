@@ -43,6 +43,16 @@ pub(super) struct WindowClip {
     pub(super) normalize_alpha: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PaneStyle<'a> {
+    pub(super) glass: &'a Glass,
+    pub(super) optics: Optics,
+    pub(super) refraction: f32,
+    pub(super) rimmed: bool,
+    pub(super) window_clip: WindowClip,
+    pub(super) tint: [f32; 4],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BakeKey {
     area: Rectangle<i32, Physical>,
@@ -72,10 +82,6 @@ pub(super) struct BakeKey {
 }
 
 impl BakeKey {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "captures every parameter that determines a baked 1x glass pane texture"
-    )]
     pub(super) fn of(
         area: Rectangle<i32, Physical>,
         (backdrop_id, backdrop_area, blur_count, blur_spec): (
@@ -86,12 +92,9 @@ impl BakeKey {
         ),
         fourcc: DrmFourcc,
         shape: &Placed,
-        glass: &Glass,
-        (optics, refraction, rimmed): (Optics, f32, bool),
-        window_clip: WindowClip,
+        style: PaneStyle<'_>,
         target: &Target,
         simple_corners: bool,
-        tint: [f32; 4],
     ) -> Self {
         let bt2020 = target.description.named == Some(NamedPrimaries::Bt2020)
             || target.description.primaries == NamedPrimaries::Bt2020.primaries();
@@ -113,14 +116,14 @@ impl BakeKey {
             fade: shape.fade.to_bits(),
             scale: shape.scale.to_bits(),
             at_edge: shape.at_edge,
-            contrast: glass.contrast,
-            thickness: glass_thickness(glass.frost).to_bits(),
-            clarity: (optics.clarity as f32).to_bits(),
-            refraction: refraction.to_bits(),
+            contrast: style.glass.contrast,
+            thickness: glass_thickness(style.glass.frost).to_bits(),
+            clarity: (style.optics.clarity as f32).to_bits(),
+            refraction: style.refraction.to_bits(),
             white: target.white().to_bits(),
-            rimmed,
-            lens: glass.frost == 0,
-            clip: window_clip.clip.map(|(rect, radii)| {
+            rimmed: style.rimmed,
+            lens: style.glass.frost == 0,
+            clip: style.window_clip.clip.map(|(rect, radii)| {
                 (
                     [
                         rect.loc.x.to_bits(),
@@ -131,10 +134,10 @@ impl BakeKey {
                     radii.map(f64::to_bits),
                 )
             }),
-            normalize_alpha: window_clip.normalize_alpha,
+            normalize_alpha: style.window_clip.normalize_alpha,
             bt2020,
             simple_corners,
-            tint: tint.map(f32::to_bits),
+            tint: style.tint.map(f32::to_bits),
         }
     }
 }
@@ -327,17 +330,22 @@ fn emit_cluster_member(
     } else {
         [0.0; 4]
     };
+    let style = PaneStyle {
+        glass: &member.found.glass,
+        optics,
+        refraction: member.refraction,
+        rimmed,
+        window_clip,
+        tint,
+    };
     let built = build_glazed_elements(
         renderer,
         view,
         slots,
         &member.found.placed,
-        &member.found.glass,
-        (optics, member.refraction, rimmed),
-        window_clip,
+        style,
         (target, whole, magnified),
         can_cull_behind,
-        tint,
     );
     let pane_els: Vec<OutputElement> = built
         .into_iter()
@@ -356,49 +364,25 @@ fn emit_cluster_member(
     added
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "selects baked or live shader glass elements for one surface"
-)]
 fn build_glazed_elements(
     renderer: &mut Renderer,
     view: &BackdropView<'_>,
     slots: &mut PaneSlots,
     placed: &[Placed],
-    glass: &Glass,
-    (optics, refraction, rimmed): (Optics, f32, bool),
-    window_clip: WindowClip,
+    style: PaneStyle<'_>,
     (target, whole, magnified): (&Target, Rectangle<i32, Physical>, bool),
     can_cull_behind: bool,
-    tint: [f32; 4],
 ) -> Vec<OutputElement> {
     if magnified
-        && let Some(baked) = baked_pane_elements(
-            renderer,
-            view,
-            slots,
-            placed,
-            glass,
-            (optics, refraction, rimmed),
-            window_clip,
-            (target, whole),
-            tint,
-        )
+        && let Some(baked) =
+            baked_pane_elements(renderer, view, slots, placed, style, (target, whole))
     {
         return baked;
     }
     if !magnified {
         slots.baked.clear();
     }
-    pane_elements(
-        view,
-        slots,
-        placed,
-        glass,
-        (optics, refraction),
-        window_clip,
-        (target, can_cull_behind, tint),
-    )
+    pane_elements(view, slots, placed, style, target, can_cull_behind)
 }
 
 pub(super) fn backdrop_fourcc(target: &Target) -> DrmFourcc {
@@ -409,20 +393,13 @@ pub(super) fn backdrop_fourcc(target: &Target) -> DrmFourcc {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "constructs one Pane with backdrop, optics, and optional window clip"
-)]
 pub(super) fn build_pane(
     view: &BackdropView<'_>,
     (id, inside_id): (Id, Id),
     shape: Placed,
-    glass: &Glass,
-    (optics, refraction, rimmed): (Optics, f32, bool),
-    window_clip: WindowClip,
+    style: PaneStyle<'_>,
     white: f32,
     behind: Option<(Id, Texture, Rc<History>)>,
-    tint: [f32; 4],
 ) -> Pane {
     Pane {
         id,
@@ -431,17 +408,17 @@ pub(super) fn build_pane(
         history: view.blur_history.clone(),
         area: view.area,
         shape,
-        contrast: glass.contrast,
-        clarity: optics.clarity as f32,
-        refraction,
-        thickness: glass_thickness(glass.frost),
+        contrast: style.glass.contrast,
+        clarity: style.optics.clarity as f32,
+        refraction: style.refraction,
+        thickness: glass_thickness(style.glass.frost),
         white,
-        rimmed,
-        lens: glass.frost == 0,
-        clip: window_clip.clip,
-        normalize_alpha: window_clip.normalize_alpha,
+        rimmed: style.rimmed,
+        lens: style.glass.frost == 0,
+        clip: style.window_clip.clip,
+        normalize_alpha: style.window_clip.normalize_alpha,
         behind,
-        tint,
+        tint: style.tint,
     }
 }
 
@@ -449,12 +426,10 @@ fn pane_elements(
     view: &BackdropView<'_>,
     slots: &PaneSlots,
     placed: &[Placed],
-    glass: &Glass,
-    (optics, refraction): (Optics, f32),
-    window_clip: WindowClip,
-    (target, can_cull_behind, tint): (&Target, bool, [f32; 4]),
+    style: PaneStyle<'_>,
+    target: &Target,
+    can_cull_behind: bool,
 ) -> Vec<OutputElement> {
-    let rimmed = glass.bends && (glass.contrast != Contrast::None || glass.frost == 0);
     placed
         .iter()
         .zip(slots.ids.iter().zip(&slots.insides).zip(&slots.behinds))
@@ -466,12 +441,9 @@ fn pane_elements(
                 view,
                 (*id, *inside_id),
                 *shape,
-                glass,
-                (optics, refraction, rimmed),
-                window_clip,
+                style,
                 target.white(),
                 sharp_behind,
-                tint,
             );
             pane.elements_for(target)
         })
@@ -481,20 +453,13 @@ fn pane_elements(
 /// Bakes each glass shape at 1x resolution into a cached texture so magnified
 /// views sample a plain texture instead of running the refraction shader per
 /// magnified screen fragment.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "bakes magnified 1x glass textures for a pane using its shared backdrop and slots"
-)]
 fn baked_pane_elements(
     renderer: &mut Renderer,
     view: &BackdropView<'_>,
     slots: &mut PaneSlots,
     placed: &[Placed],
-    glass: &Glass,
-    (optics, refraction, rimmed): (Optics, f32, bool),
-    window_clip: WindowClip,
+    style: PaneStyle<'_>,
     (target, whole): (&Target, Rectangle<i32, Physical>),
-    tint: [f32; 4],
 ) -> Option<Vec<OutputElement>> {
     let fourcc = backdrop_fourcc(target);
     let blur_count = view.blur_count;
@@ -515,12 +480,9 @@ fn baked_pane_elements(
             (view.id, backdrop_area, blur_count, view.blur_spec),
             fourcc,
             shape,
-            glass,
-            (optics, refraction, rimmed),
-            window_clip,
+            style,
             target,
             simple_corners,
-            tint,
         );
         if slots.baked[slot_idx]
             .as_ref()
@@ -529,14 +491,9 @@ fn baked_pane_elements(
                 renderer,
                 view,
                 slots,
-                slot_idx,
-                &key,
-                shape,
-                glass,
-                (optics, refraction, rimmed),
-                window_clip,
+                (slot_idx, &key, shape),
+                style,
                 (target, fourcc),
-                tint,
             )
         {
             if !error.is_device_lost() {
@@ -552,34 +509,22 @@ fn baked_pane_elements(
     Some(elements)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "bakes one 1x glass pane into its cached texture slot"
-)]
 fn bake_pane_slot(
     renderer: &mut Renderer,
     view: &BackdropView<'_>,
     slots: &mut PaneSlots,
-    slot_idx: usize,
-    key: &BakeKey,
-    shape: &Placed,
-    glass: &Glass,
-    (optics, refraction, rimmed): (Optics, f32, bool),
-    window_clip: WindowClip,
+    (slot_idx, key, shape): (usize, &BakeKey, &Placed),
+    style: PaneStyle<'_>,
     (target, fourcc): (&Target, DrmFourcc),
-    tint: [f32; 4],
 ) -> Result<(), VulkanError> {
     let area = key.area;
     let raw = build_pane(
         view,
         (slots.ids[slot_idx], slots.insides[slot_idx]),
         *shape,
-        glass,
-        (optics, refraction, rimmed),
-        window_clip,
+        style,
         target.white(),
         None,
-        tint,
     )
     .elements_for(target);
     let opaque: Vec<Rectangle<i32, Physical>> = if shape.opacity >= 1.0 {

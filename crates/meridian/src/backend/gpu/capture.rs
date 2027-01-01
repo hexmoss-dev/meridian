@@ -288,6 +288,23 @@ pub struct Drawn {
     pub shown: Instant,
 }
 
+/// Region, pixel format, orientation, and viewport for [`Gpu::output_readback`].
+#[derive(Debug, Clone, Copy)]
+pub struct ReadbackRequest {
+    pub region: Rectangle<i32, Physical>,
+    pub fourcc: DrmFourcc,
+    pub upright: bool,
+    pub view: Option<scene::View>,
+}
+
+struct HandOutContext<'a> {
+    output: &'a Output,
+    target: &'a Target,
+    shell: &'a mut Shell,
+    now: Instant,
+    painted: &'a Painted,
+}
+
 impl Gpu {
     pub(super) fn capture_target(
         &mut self,
@@ -607,37 +624,32 @@ impl Gpu {
         Some(texture)
     }
 
-    /// Renders `region` of `output` into a cached target of `fourcc` and
-    /// submits an asynchronous [`Readback`] without waiting on the GPU.
-    /// `upright` interprets `region` in upright output pixels; otherwise
-    /// `region` is in the output's own buffer orientation.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "output, scene elements, clipped region, target format, orientation, and viewport"
-    )]
+    /// Renders `request.region` of `output` into a cached target of
+    /// `request.fourcc` and submits an asynchronous [`Readback`] without
+    /// waiting on the GPU. `request.upright` interprets `region` in upright
+    /// output pixels; otherwise `region` is in the output's own buffer
+    /// orientation.
     pub fn output_readback(
         &mut self,
         output: &Output,
         clear: [f32; 4],
         elements: Vec<OutputElement>,
-        region: Rectangle<i32, Physical>,
-        fourcc: DrmFourcc,
-        upright: bool,
-        view: Option<scene::View>,
+        request: ReadbackRequest,
     ) -> Option<Readback> {
         let mode_size = output.current_mode()?.size;
         let output_transform = output.current_transform();
         let shown = output_transform.transform_size(mode_size);
-        let (bounds, transform) = if upright {
+        let (bounds, transform) = if request.upright {
             (shown, Transform::Normal)
         } else {
             (mode_size, output_transform)
         };
-        let clipped = region
+        let clipped = request
+            .region
             .intersection(Rectangle::from_size(bounds))
             .filter(|rect| !rect.is_empty())?;
-        let target_fourcc = shm_target_fourcc(fourcc as u32)?;
-        let (elements, target_size, scene_size, read_origin) = if view.is_none() {
+        let target_fourcc = shm_target_fourcc(request.fourcc as u32)?;
+        let (elements, target_size, scene_size, read_origin) = if request.view.is_none() {
             let upright_region = transform.transform_rect_in(clipped, &bounds);
             let offset = Point::default() - upright_region.loc;
             let elements = if offset == Point::default() {
@@ -665,7 +677,7 @@ impl Gpu {
             scene_size,
             transform,
             clear,
-            view,
+            request.view,
         )
         .ok()?;
         self.renderer
@@ -730,7 +742,16 @@ impl Gpu {
         frame: Option<u64>,
     ) {
         self.hand_out_with_cursor_serial(
-            captures, output, target, shell, now, painted, frame, None,
+            captures,
+            &mut HandOutContext {
+                output,
+                target,
+                shell,
+                now,
+                painted,
+            },
+            frame,
+            None,
         );
     }
 
@@ -750,44 +771,41 @@ impl Gpu {
     ) {
         self.hand_out_with_cursor_serial(
             captures,
-            output,
-            target,
-            shell,
-            now,
-            painted,
+            &mut HandOutContext {
+                output,
+                target,
+                shell,
+                now,
+                painted,
+            },
             frames.newest(),
             Some(frames.cursor_serial()),
         );
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the output, what it shows and how, and the frame and cursor serials"
-    )]
     fn hand_out_with_cursor_serial(
         &mut self,
         captures: &mut Vec<Capture>,
-        output: &Output,
-        target: &Target,
-        shell: &mut Shell,
-        now: Instant,
-        painted: &Painted,
+        ctx: &mut HandOutContext<'_>,
         frame: Option<u64>,
         cursor_serial: Option<u64>,
     ) {
         if captures.is_empty() {
             return;
         }
-        let primary = shell.desktop.look.wallpaper.primary;
+        let primary = ctx.shell.desktop.look.wallpaper.primary;
         let clear = [primary[0], primary[1], primary[2], 1.0];
-        let kept_out = shell.blacks_out(output).then(|| shell.kept_out());
+        let kept_out = ctx
+            .shell
+            .blacks_out(ctx.output)
+            .then(|| ctx.shell.kept_out());
         // With the cursor and without; frosted afresh, so that no glass
         // shows a window blurred that the capture shows black.
         let mut blacked: [Option<Painted>; 2] = [None, None];
         let mut in_sdr: [Option<Painted>; 2] = [None, None];
         let sdr = &Target::SDR;
-        if target == sdr {
-            self.sdr_capture_panes.remove(&output.name());
+        if ctx.target == sdr {
+            self.sdr_capture_panes.remove(&ctx.output.name());
         }
         for capture in captures.drain(..) {
             let shown = if let Some(kept_out) = kept_out.as_ref().filter(|_| !capture.as_shown) {
@@ -795,67 +813,93 @@ impl Gpu {
                     let panes = &mut Panes::default();
                     let cursor = capture.cursor;
                     self.elements_of(
-                        output,
+                        ctx.output,
                         sdr,
-                        shell,
-                        now,
+                        ctx.shell,
+                        ctx.now,
                         (cursor, true),
                         Some(kept_out),
                         panes,
                     )
                 })
-            } else if target != sdr {
+            } else if ctx.target != sdr {
                 in_sdr[usize::from(capture.cursor)].get_or_insert_with(|| {
-                    self.with_sdr_capture_panes(output, now, |gpu, panes| {
-                        gpu.output_elements(output, sdr, shell, now, capture.cursor, panes)
+                    self.with_sdr_capture_panes(ctx.output, ctx.now, |gpu, panes| {
+                        gpu.output_elements(
+                            ctx.output,
+                            sdr,
+                            ctx.shell,
+                            ctx.now,
+                            capture.cursor,
+                            panes,
+                        )
                     })
                 })
             } else {
-                painted
+                ctx.painted
             };
             let elements = if capture.cursor {
                 shown.elements.clone()
             } else {
                 shown.without_cursor()
             };
-            let view = shell.loupe_view(output, now);
-            match capture.into {
-                CaptureInto::Memory {
-                    region,
-                    fourcc,
-                    done,
-                } => done(
-                    self.output_readback(
-                        output,
-                        clear,
-                        elements,
+            let view = ctx.shell.loupe_view(ctx.output, ctx.now);
+            self.deliver_capture(
+                capture,
+                ctx.output,
+                clear,
+                elements,
+                (ctx.now, view, frame, cursor_serial),
+            );
+        }
+    }
+
+    fn deliver_capture(
+        &mut self,
+        capture: Capture,
+        output: &Output,
+        clear: [f32; 4],
+        elements: Vec<OutputElement>,
+        (now, view, frame, cursor_serial): (Instant, Option<scene::View>, Option<u64>, Option<u64>),
+    ) {
+        match capture.into {
+            CaptureInto::Memory {
+                region,
+                fourcc,
+                done,
+            } => done(
+                self.output_readback(
+                    output,
+                    clear,
+                    elements,
+                    ReadbackRequest {
                         region,
                         fourcc,
-                        capture.as_shown,
+                        upright: capture.as_shown,
                         view,
-                    )
-                    .ok_or("the frame could not be read back"),
-                ),
-                CaptureInto::Texture(done) => done(
-                    self.output_picture(output, clear, elements, true, view)
-                        .ok_or("the output could not be pictured"),
-                ),
-                CaptureInto::Buffer(copy) => {
-                    copy.seen.frame.set(frame);
-                    if capture.cursor {
-                        copy.seen.cursor_serial.set(cursor_serial);
-                    }
-                    // Drawn as the output shows it at `now`.
-                    let drawn = self
-                        .copy_view(&copy.buffer, &copy.seen, elements, clear, view)
-                        .map(|drawn| {
-                            drawn.map(|drawn| Drawn {
-                                shown: now,
-                                ..drawn
-                            })
-                        });
-                    (copy.done)(drawn);
+                    },
+                )
+                .ok_or("the frame could not be read back"),
+            ),
+            CaptureInto::Texture(done) => done(
+                self.output_picture(output, clear, elements, true, view)
+                    .ok_or("the output could not be pictured"),
+            ),
+            CaptureInto::Buffer(copy) => {
+                copy.seen.frame.set(frame);
+                if capture.cursor {
+                    copy.seen.cursor_serial.set(cursor_serial);
                 }
+                // Drawn as the output shows it at `now`.
+                let drawn = self
+                    .copy_view(&copy.buffer, &copy.seen, elements, clear, view)
+                    .map(|drawn| {
+                        drawn.map(|drawn| Drawn {
+                            shown: now,
+                            ..drawn
+                        })
+                    });
+                (copy.done)(drawn);
             }
         }
     }

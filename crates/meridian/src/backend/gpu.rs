@@ -434,15 +434,19 @@ impl Gpu {
         }
         glass::frost(
             &mut self.renderer,
-            (output, target),
-            (&glazed, &canvases),
-            &pictured,
-            clear,
-            glass::GlassOptics {
-                shell: shell.desktop.shell_optics,
-                app: shell.desktop.app_optics,
+            glass::FrostScene {
+                output,
+                target,
+                glazed: &glazed,
+                canvases: &canvases,
+                pictured: &pictured,
+                clear,
+                optics: glass::GlassOptics {
+                    shell: shell.desktop.shell_optics,
+                    app: shell.desktop.app_optics,
+                },
+                loupe_view,
             },
-            loupe_view,
             panes,
             &mut painted.elements,
         );

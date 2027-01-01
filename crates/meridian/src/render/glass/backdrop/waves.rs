@@ -5,6 +5,7 @@ use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::{
     atlas::{AtlasRegion, MIN_ATLAS_REGIONS, PackedSlot, can_batch, pack_regions, slot_pad},
     backdrop::{elements_match, snapshot_below},
+    cluster::uniform_solid_below,
     grown,
 };
 use meridian_vulkan::Renderer;
@@ -13,7 +14,6 @@ use super::{
     ClusterArea, SCALED_VALID_SLACK, WallpaperBackdrop, WallpaperCtx, cluster_update_within,
     log_glass_err, map_rect, prepare_cluster_backdrop, prepare_intra_below,
     shift_intra_window_backdrop, tracked_within, try_wallpaper_backdrop, under_glass_stamp,
-    uniform_solid_below,
 };
 use crate::{
     geometry::{Physical, Point, Rectangle},
@@ -22,8 +22,8 @@ use crate::{
         glass::{
             DeferredCanvas,
             bake::{PaneSlots, backdrop_fourcc, emit_cluster_members, glaze_cluster},
-            clipped_extent,
             cluster::{Cluster, effective_whole, shift_clusters, shift_clusters_splice},
+            cull::clipped_extent,
             panes::{
                 AtlasGlazed, BackdropView, Panes, aligned_capture_area, blur_at_least,
                 wallpaper_view,
@@ -41,13 +41,14 @@ struct AtlasBucketKey {
     fourcc: u32,
 }
 
-struct WaveCtx<'a> {
-    target: &'a Target,
-    output_whole: Rectangle<i32, Physical>,
-    now: Instant,
-    wallpaper: Option<WallpaperCtx<'a>>,
-    clear: [f32; 4],
-    visible_source: Option<Rectangle<i32, Physical>>,
+#[derive(Clone, Copy)]
+pub(in crate::render::glass) struct WaveCtx<'a> {
+    pub(in crate::render::glass) target: &'a Target,
+    pub(in crate::render::glass) output_whole: Rectangle<i32, Physical>,
+    pub(in crate::render::glass) now: Instant,
+    pub(in crate::render::glass) wallpaper: Option<WallpaperCtx<'a>>,
+    pub(in crate::render::glass) clear: [f32; 4],
+    pub(in crate::render::glass) visible_source: Option<Rectangle<i32, Physical>>,
 }
 
 struct DirtyItem {
@@ -120,67 +121,67 @@ fn flush_ready_corners(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the renderer, wave target context, clear color, visible source, panes, scene elements, clusters, and deferred corner canvases"
-)]
+fn glaze_standalone_clusters(
+    renderer: &mut Renderer,
+    ctx: &WaveCtx<'_>,
+    panes: &mut Panes,
+    elements: &mut Vec<OutputElement>,
+    clusters: Vec<Cluster>,
+    deferred_canvases: &mut Vec<DeferredCanvas>,
+) {
+    let mut empty = VecDeque::new();
+    let mut queue = VecDeque::from(clusters);
+    flush_ready_corners(
+        renderer,
+        elements,
+        deferred_canvases,
+        &mut queue,
+        &mut empty,
+    );
+    while let Some(cluster) = queue.pop_front() {
+        let spliced = glaze_cluster(
+            renderer,
+            (ctx.target, ctx.output_whole, ctx.now, ctx.wallpaper),
+            ctx.clear,
+            ctx.visible_source,
+            panes,
+            elements,
+            &cluster,
+        );
+        if !spliced.is_empty() {
+            shift_clusters(&mut queue, &spliced);
+        }
+        flush_ready_corners(
+            renderer,
+            elements,
+            deferred_canvases,
+            &mut queue,
+            &mut empty,
+        );
+    }
+    panes.refresh_atlas_usage(ctx.now);
+}
+
 pub(in crate::render::glass) fn glaze_waves(
     renderer: &mut Renderer,
-    (target, output_whole, now, wallpaper): (
-        &Target,
-        Rectangle<i32, Physical>,
-        Instant,
-        Option<WallpaperCtx<'_>>,
-    ),
-    clear: [f32; 4],
-    visible_source: Option<Rectangle<i32, Physical>>,
+    ctx: WaveCtx<'_>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
     clusters: Vec<Cluster>,
     mut deferred_canvases: Vec<DeferredCanvas>,
 ) {
-    let mut empty = VecDeque::new();
     if clusters.len() < MIN_ATLAS_REGIONS && panes.atlas_surfaces.is_empty() {
-        let mut queue = VecDeque::from(clusters);
-        flush_ready_corners(
+        glaze_standalone_clusters(
             renderer,
+            &ctx,
+            panes,
             elements,
+            clusters,
             &mut deferred_canvases,
-            &mut queue,
-            &mut empty,
         );
-        while let Some(cluster) = queue.pop_front() {
-            let spliced = glaze_cluster(
-                renderer,
-                (target, output_whole, now, wallpaper),
-                clear,
-                visible_source,
-                panes,
-                elements,
-                &cluster,
-            );
-            if !spliced.is_empty() {
-                shift_clusters(&mut queue, &spliced);
-            }
-            flush_ready_corners(
-                renderer,
-                elements,
-                &mut deferred_canvases,
-                &mut queue,
-                &mut empty,
-            );
-        }
-        panes.refresh_atlas_usage(now);
         return;
     }
-    let ctx = WaveCtx {
-        target,
-        output_whole,
-        now,
-        wallpaper,
-        clear,
-        visible_source,
-    };
+    let mut empty = VecDeque::new();
     let mut remaining = VecDeque::from(clusters);
     flush_ready_corners(
         renderer,
@@ -221,7 +222,7 @@ pub(in crate::render::glass) fn glaze_waves(
             &mut empty,
         );
     }
-    panes.refresh_atlas_usage(now);
+    panes.refresh_atlas_usage(ctx.now);
 }
 
 fn cluster_behind_index(cluster: &Cluster) -> Option<usize> {
