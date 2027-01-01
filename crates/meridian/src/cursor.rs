@@ -2,20 +2,19 @@
 //! cursor theme, or the theme's own arrow.
 
 use std::{
-    collections::HashMap,
-    fs::File,
-    io::Read as _,
-    os::unix::fs::OpenOptionsExt as _,
-    path::Path,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
+mod loader;
 mod startup;
 
+use self::loader::{CursorLoader, LoadRequest, LoadedCursor, RawFrame};
 pub(crate) use self::startup::{LaunchEvent, LaunchId, StartupLaunches};
 #[cfg(test)]
 pub(crate) use self::startup::{STARTUP_GRACE, STARTUP_TIMEOUT};
 
+use calloop::{LoopHandle, channel};
 pub use cursor_icon::CursorIcon;
 use meridian_kms::drm::buffer::DrmFourcc;
 use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
@@ -25,6 +24,8 @@ use wayland_server::protocol::wl_surface::WlSurface;
 use crate::{
     geometry::{Logical, Point, Size},
     scene::Pixels,
+    state::State,
+    xwayland::wm::Asked,
 };
 
 /// How large the cursor is when nothing says otherwise.
@@ -34,9 +35,6 @@ const SIZE: u32 = 24;
 const MAX_CURSOR_SIZE: u32 = 256;
 // Caps integer output scale multiplier for cursor lookup arithmetic.
 const MAX_CURSOR_SCALE: i32 = 64;
-// Covers multi-size animated Xcursor files while keeping main-thread reads
-// bounded against oversized or non-regular files.
-const MAX_CURSOR_FILE_BYTES: u64 = 8 << 20;
 
 /// What a client has the pointer show over its surfaces.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,11 +50,16 @@ pub struct Cursor {
     held: Option<CursorIcon>,
     startup: bool,
     reduced_motion: bool,
-    theme: xcursor::CursorTheme,
     theme_name: String,
     size: u32,
     scale: i32,
+    generation: u64,
+    x11_generation: u64,
+    x11_requested: Option<(String, u32, u64)>,
     shapes: HashMap<CursorIcon, Option<Shape>>,
+    pending: HashSet<CursorIcon>,
+    fallback_default: Option<Shape>,
+    loader: Option<CursorLoader>,
     started: Instant,
     away: bool,
     resting: bool,
@@ -102,16 +105,24 @@ fn theme_size(size: u32) -> u32 {
 impl Default for Cursor {
     fn default() -> Self {
         let name = theme_name("");
+        let size = theme_size(0);
         let mut cursor = Self {
             status: CursorImage::Named(CursorIcon::Default),
             held: None,
             startup: false,
             reduced_motion: false,
-            theme: xcursor::CursorTheme::load(&name),
             theme_name: name,
-            size: theme_size(0),
+            size,
             scale: 1,
+            generation: 0,
+            x11_generation: 0,
+            x11_requested: None,
             shapes: HashMap::new(),
+            pending: HashSet::new(),
+            fallback_default: Some(Shape {
+                frames: vec![arrow(size, size, 1)],
+            }),
+            loader: None,
             started: Instant::now(),
             away: false,
             resting: false,
@@ -123,6 +134,35 @@ impl Default for Cursor {
 }
 
 impl Cursor {
+    pub(crate) fn attach(&mut self, handle: &LoopHandle<'static, State>) -> anyhow::Result<()> {
+        let (loader, replies) = CursorLoader::start()
+            .map_err(|error| anyhow::anyhow!("starting cursor loader: {error}"))?;
+        handle
+            .insert_source(replies, |event, (), state: &mut State| {
+                if let channel::Event::Msg(reply) = event {
+                    state.handle_loaded_cursor(reply);
+                }
+            })
+            .map_err(|error| anyhow::anyhow!("listening for cursors: {}", error.error))?;
+        self.attach_loader(loader);
+        Ok(())
+    }
+
+    fn attach_loader(&mut self, loader: CursorLoader) {
+        self.loader = Some(loader);
+        if !self.shapes.contains_key(&CursorIcon::Default) {
+            self.pending.insert(CursorIcon::Default);
+        }
+        if self.pending.contains(&CursorIcon::Default) {
+            self.send_shape_request(CursorIcon::Default);
+        }
+        for &icon in &self.pending {
+            if icon != CursorIcon::Default {
+                self.send_shape_request(icon);
+            }
+        }
+    }
+
     /// Shows what a client asked for, loading a shape it names.
     pub fn set(&mut self, status: CursorImage) {
         self.ensure_loaded(&status);
@@ -209,14 +249,7 @@ impl Cursor {
         let CursorImage::Named(icon) = self.shown() else {
             return false;
         };
-        self.shapes
-            .get(&icon)
-            .and_then(Option::as_ref)
-            .or_else(|| {
-                self.shapes
-                    .get(&CursorIcon::Default)
-                    .and_then(Option::as_ref)
-            })
+        self.shape_for(icon)
             .is_some_and(|shape| shape.frames.len() > 1)
     }
 
@@ -243,9 +276,9 @@ impl Cursor {
     pub fn set_theme(&mut self, name: &str, size: u32) {
         let (name, size) = (theme_name(name), theme_size(size));
         if name != self.theme_name || size != self.size {
-            self.theme = xcursor::CursorTheme::load(&name);
             self.theme_name = name;
             self.size = size;
+            self.x11_generation = self.x11_generation.wrapping_add(1);
             self.reload();
         }
     }
@@ -253,34 +286,85 @@ impl Cursor {
     /// Drops cached GPU textures for every loaded cursor shape so they upload
     /// again on a recreated device.
     pub fn drop_gpu_caches(&self) {
-        for shape in self.shapes.values().flatten() {
+        for shape in self
+            .shapes
+            .values()
+            .flatten()
+            .chain(self.fallback_default.iter())
+        {
             for frame in &shape.frames {
                 frame.buffer.drop_texture();
             }
         }
     }
 
+    pub(crate) fn request_x11_default(&mut self, scale: f64) {
+        self.x11_generation = self.x11_generation.wrapping_add(1);
+        self.x11_requested = Some((self.theme_name.clone(), self.size, scale.to_bits()));
+        let Some(loader) = &self.loader else {
+            return;
+        };
+        loader.request(LoadRequest::X11Default {
+            generation: self.x11_generation,
+            theme: self.theme_name.clone(),
+            size: self.size,
+            scale,
+        });
+    }
+
+    pub(crate) fn request_x11_default_if_changed(&mut self, scale: f64) {
+        let requested = (self.theme_name.as_str(), self.size, scale.to_bits());
+        let unchanged = self
+            .x11_requested
+            .as_ref()
+            .is_some_and(|(theme, size, bits)| (theme.as_str(), *size, *bits) == requested);
+        if !unchanged {
+            self.request_x11_default(scale);
+        }
+    }
+
+    pub(crate) fn invalidate_x11(&mut self) {
+        self.x11_generation = self.x11_generation.wrapping_add(1);
+        self.x11_requested = None;
+    }
+
+    fn take_x11_default(&self, generation: u64, cursor: Option<Asked>) -> Option<Asked> {
+        (generation == self.x11_generation)
+            .then_some(cursor)
+            .flatten()
+    }
+
     fn reload(&mut self) {
-        let icons: Vec<CursorIcon> = self.shapes.keys().copied().collect();
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(Some(default_shape)) = self.shapes.remove(&CursorIcon::Default) {
+            self.fallback_default = Some(default_shape);
+        }
+        let mut icons: Vec<CursorIcon> = self.shapes.keys().copied().collect();
+        icons.extend(self.pending.drain());
         self.shapes.clear();
+        self.load(CursorIcon::Default);
         for icon in icons {
             self.load(icon);
         }
     }
 
-    /// The frame of a named shape to show at `now`, or of the default one
-    /// when the theme has no such shape.
-    pub fn frame(&self, icon: CursorIcon, now: Instant) -> Option<&Frame> {
-        let elapsed = now.saturating_duration_since(self.started);
-        let shape = self
-            .shapes
+    fn shape_for(&self, icon: CursorIcon) -> Option<&Shape> {
+        self.shapes
             .get(&icon)
             .and_then(Option::as_ref)
             .or_else(|| {
                 self.shapes
                     .get(&CursorIcon::Default)
                     .and_then(Option::as_ref)
-            })?;
+            })
+            .or(self.fallback_default.as_ref())
+    }
+
+    /// The frame of a named shape to show at `now`, or of the default one
+    /// when the theme has no such shape.
+    pub fn frame(&self, icon: CursorIcon, now: Instant) -> Option<&Frame> {
+        let elapsed = now.saturating_duration_since(self.started);
+        let shape = self.shape_for(icon)?;
         let length: Duration = shape.frames.iter().map(|frame| frame.delay).sum();
         if self.reduced_motion || length.is_zero() {
             return shape.frames.first();
@@ -298,84 +382,91 @@ impl Cursor {
     }
 
     fn load(&mut self, icon: CursorIcon) {
-        if self.shapes.contains_key(&icon) {
+        if self.shapes.contains_key(&icon) || !self.pending.insert(icon) {
             return;
         }
-        let pixels = self.size.saturating_mul(self.scale.unsigned_abs());
-        let images = std::iter::once(icon.name())
-            .chain(icon.alt_names().iter().copied())
-            .find_map(|name| self.theme.load_icon(name))
-            .and_then(|path| read_cursor_file(&path))
-            .and_then(|content| xcursor::parser::parse_xcursor(&content))
-            .filter(|images| !images.is_empty());
-        let shape = match images {
-            Some(images) => Some(Shape {
-                frames: frames(&images, self.size, pixels, self.scale),
+        self.send_shape_request(icon);
+    }
+
+    fn send_shape_request(&self, icon: CursorIcon) {
+        let Some(loader) = &self.loader else {
+            return;
+        };
+        loader.request(LoadRequest::Shape {
+            generation: self.generation,
+            theme: self.theme_name.clone(),
+            size: self.size,
+            scale: self.scale,
+            icon,
+        });
+    }
+
+    fn apply_shape(
+        &mut self,
+        generation: u64,
+        icon: CursorIcon,
+        raw_frames: Option<Vec<RawFrame>>,
+    ) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.pending.remove(&icon);
+        let shape = match raw_frames {
+            Some(raw) if !raw.is_empty() => Some(Shape {
+                frames: frames_from_raw(raw, self.scale),
             }),
-            None if icon == CursorIcon::Default => {
+            _ if icon == CursorIcon::Default => {
                 warn!("the cursor theme has no arrow; drawing one");
+                let pixels = self.size.saturating_mul(self.scale.unsigned_abs());
                 Some(Shape {
                     frames: vec![arrow(self.size, pixels, self.scale)],
                 })
             }
-            None => None,
+            _ => None,
         };
+        if icon == CursorIcon::Default && shape.is_some() {
+            self.fallback_default = None;
+        }
         self.shapes.insert(icon, shape);
+        true
     }
 }
 
-fn read_cursor_file(path: &Path) -> Option<Vec<u8>> {
-    // O_NONBLOCK prevents opening a FIFO under ~/.icons from blocking the
-    // compositor main loop.
-    let file = File::options()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-        .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_CURSOR_FILE_BYTES {
-        return None;
+impl State {
+    fn handle_loaded_cursor(&mut self, loaded: LoadedCursor) {
+        match loaded {
+            LoadedCursor::Shape {
+                generation,
+                icon,
+                frames,
+            } => {
+                if self.shell.cursor.apply_shape(generation, icon, frames) {
+                    self.queue_frame();
+                }
+            }
+            LoadedCursor::X11Default { generation, cursor } => {
+                if let Some(asked) = self.shell.cursor.take_x11_default(generation, cursor) {
+                    self.apply_x11_cursor(asked);
+                }
+            }
+        }
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_CURSOR_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= MAX_CURSOR_FILE_BYTES).then_some(bytes)
 }
 
-fn frames(
-    images: &[xcursor::parser::Image],
-    target_size: u32,
-    pixels: u32,
-    scale: i32,
-) -> Vec<Frame> {
-    let nearest = images
-        .iter()
-        .map(|image| image.size)
-        .min_by_key(|&size| size.abs_diff(pixels))
-        .unwrap_or(pixels);
-    let effective_scale = f64::from(nearest.max(1)) / f64::from(target_size.max(1));
-    images
-        .iter()
-        .filter(|image| image.size == nearest)
-        .map(|image| Frame {
+fn frames_from_raw(raw: Vec<RawFrame>, scale: i32) -> Vec<Frame> {
+    raw.into_iter()
+        .map(|frame| Frame {
             // In the order of the file whatever the field's name: words
             // of alpha, red, green and blue, the low byte first.
             buffer: Pixels::new(
-                image.pixels_rgba.clone(),
+                frame.pixels_rgba,
                 DrmFourcc::Argb8888 as u32,
-                (image.width.cast_signed(), image.height.cast_signed()),
+                (frame.width, frame.height),
                 scale,
             ),
-            size: Size::from((
-                f64::from(image.width) / effective_scale,
-                f64::from(image.height) / effective_scale,
-            )),
-            hotspot: Point::from((
-                f64::from(image.xhot) / effective_scale,
-                f64::from(image.yhot) / effective_scale,
-            )),
-            delay: Duration::from_millis(u64::from(image.delay)),
+            size: Size::from(frame.logical_size),
+            hotspot: Point::from(frame.hotspot),
+            delay: frame.delay,
         })
         .collect()
 }

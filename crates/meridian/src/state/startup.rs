@@ -161,11 +161,12 @@ impl State {
         crate::buffers::create_globals(&dh, backend.gpu(), backend.syncobj_device());
         let (decoded, icons) = ping::make_ping()?;
         let icon_wake: meridian_renderer::icon::Wake = Arc::new(move || decoded.ping());
-        let shell = Shell {
+        let mut shell = Shell {
             screen_time: ScreenTime::load(config.screen_time.clone()),
             window_sizes: WindowSizes::load(config.window_sizes.clone()),
             ..Shell::new(config.desktop.clone())
         };
+        shell.cursor.attach(&handle)?;
         let fonts = crate::fonts::Fonts::new(
             &handle,
             &crate::fonts::session_directories(&config.environment),

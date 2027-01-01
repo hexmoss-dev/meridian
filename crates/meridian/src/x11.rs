@@ -12,7 +12,6 @@ mod events;
 
 use std::{
     collections::HashMap,
-    fs,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     path::Path,
     rc::Rc,
@@ -29,7 +28,6 @@ use x11rb::protocol::xproto::Window as XWindow;
 
 use crate::{
     control::Image,
-    cursor::CursorIcon,
     geometry::{Logical, Point},
     outputs::Output,
     render::SurfaceHit,
@@ -93,6 +91,31 @@ pub struct Xwayland {
     /// The icon each X11 window set itself, as Wine gives a program's
     /// windows the one in its executable.
     pub icons: HashMap<XWindow, Arc<Image>>,
+}
+
+impl Xwayland {
+    fn new(
+        server: Server,
+        client: Client,
+        shared: Rc<Shared>,
+        spawning: Option<RegistrationToken>,
+        starting: Option<RegistrationToken>,
+    ) -> Self {
+        Self {
+            server,
+            client,
+            shared,
+            spawning,
+            starting,
+            hearing: None,
+            windows: HashMap::new(),
+            surfaces_by_serial: HashMap::new(),
+            windows_by_serial: HashMap::new(),
+            last_serial: 0,
+            started: Instant::now(),
+            icons: HashMap::new(),
+        }
+    }
 }
 
 impl State {
@@ -185,21 +208,14 @@ impl State {
             return;
         };
         let spawn_tx = watch.spawn_tx;
-        self.x11 = Some(Xwayland {
+        self.x11 = Some(Xwayland::new(
             server,
-            client: watch.client,
-            shared: Rc::new(Shared::new()),
-            spawning: Some(watch.spawning),
-            starting: watch.starting,
-            hearing: None,
-            windows: HashMap::new(),
-            surfaces_by_serial: HashMap::new(),
-            windows_by_serial: HashMap::new(),
-            last_serial: 0,
-            started: Instant::now(),
-            icons: HashMap::new(),
-        });
-        self.scale_x11();
+            watch.client,
+            Rc::new(Shared::new()),
+            Some(watch.spawning),
+            watch.starting,
+        ));
+        self.sync_x11_scale(false);
         crate::spawner::dispatch(self.spawner.as_ref(), program, move |result| {
             let _ = spawn_tx.send(result);
         });
@@ -350,9 +366,7 @@ impl State {
         };
         x11.hearing = Some(hearing);
         let scale = x11.shared.scale();
-        let (theme, size) = self.shell.cursor.theme();
-        let mut first: Vec<Asked> = cursor(theme, size, scale).into_iter().collect();
-        first.push(xsettings(scale, &self.shell.desktop));
+        let mut first = vec![xsettings(scale, &self.shell.desktop)];
         // What was copied before it ran.
         for selection in [Selection::Clipboard, Selection::Primary] {
             if let Some(mime_types) = self.selections.client_mime_types(selection) {
@@ -373,18 +387,19 @@ impl State {
         if let Some(held) = &self.x11_display {
             info!("X11 apps on {}", held.name());
         }
+        self.request_x11_cursor();
         let focused = self.keyboard_focus();
         self.focus_x11(focused.as_ref());
     }
 
     pub(crate) fn tell_x11(&mut self) {
-        self.scale_x11();
+        self.sync_x11_scale(true);
         for window in &self.shell.windows {
             window.tell_place();
         }
     }
 
-    fn scale_x11(&mut self) {
+    fn sync_x11_scale(&mut self, request_cursor: bool) {
         let scale = self
             .shell
             .outputs
@@ -416,9 +431,8 @@ impl State {
         for output in &self.shell.outputs {
             output.change_current_state(None, None, None, None);
         }
-        let (theme, size) = self.shell.cursor.theme();
-        if let Some(cursor) = cursor(theme, size, scale) {
-            x11.shared.ask(cursor);
+        if request_cursor && x11.hearing.is_some() {
+            self.shell.cursor.request_x11_default(scale);
         }
         x11.shared.ask(xsettings(scale, &self.shell.desktop));
         for window in &self.shell.windows {
@@ -428,11 +442,51 @@ impl State {
         }
     }
 
-    pub(crate) fn tell_x11_look(&self) {
+    pub(crate) fn tell_x11_look(&mut self) {
         if let Some(x11) = &self.x11 {
-            x11.shared
-                .ask(xsettings(x11.shared.scale(), &self.shell.desktop));
+            let scale = x11.shared.scale();
+            x11.shared.ask(xsettings(scale, &self.shell.desktop));
+            if x11.hearing.is_some() {
+                self.shell.cursor.request_x11_default_if_changed(scale);
+            }
         }
+    }
+
+    pub(crate) fn request_x11_cursor(&mut self) {
+        if let Some(x11) = &self.x11 {
+            self.shell.cursor.request_x11_default(x11.shared.scale());
+        }
+    }
+
+    pub(crate) fn apply_x11_cursor(&self, asked: Asked) {
+        if let Some(x11) = &self.x11 {
+            x11.shared.ask(asked);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_x11(
+        &mut self,
+    ) -> (
+        std::sync::mpsc::Receiver<Asked>,
+        std::os::unix::net::UnixStream,
+    ) {
+        let (server_end, client_end) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let client = self
+            .display
+            .insert_client(
+                server_end,
+                Arc::new(ClientState {
+                    xwayland: true,
+                    ..ClientState::default()
+                }),
+            )
+            .expect("xwayland client");
+        let (link, asked_rx) = wm::Link::test_pair();
+        let shared = Rc::new(Shared::new());
+        shared.connect(link);
+        self.x11 = Some(Xwayland::new(Server::empty(), client, shared, None, None));
+        (asked_rx, client_end)
     }
 
     pub(crate) fn focus_x11(&mut self, focused: Option<&WlSurface>) {
@@ -493,6 +547,7 @@ impl State {
             self.loop_handle.remove(token);
         }
         self.shell.x11_menus.clear();
+        self.shell.cursor.invalidate_x11();
         drop(x11);
         // What its apps copied and dragged went with them.
         for selection in [Selection::Clipboard, Selection::Primary] {
@@ -579,32 +634,6 @@ impl Shell {
                 Some((surface, origin.to_f64()))
             })
     }
-}
-
-fn cursor(theme: &str, size: u32, scale: f64) -> Option<Asked> {
-    let pixels = (f64::from(size) * scale).round() as u32;
-    let theme = xcursor::CursorTheme::load(theme);
-    let image = std::iter::once(CursorIcon::Default.name())
-        .chain(CursorIcon::Default.alt_names().iter().copied())
-        .find_map(|name| theme.load_icon(name))
-        .and_then(|path| fs::read(path).ok())
-        .and_then(|content| xcursor::parser::parse_xcursor(&content))
-        .and_then(|images| {
-            images
-                .into_iter()
-                .min_by_key(|image| image.size.abs_diff(pixels))
-        })?;
-    Some(Asked::Cursor {
-        width: u16::try_from(image.width).ok()?,
-        height: u16::try_from(image.height).ok()?,
-        hotspot: (
-            u16::try_from(image.xhot).ok()?,
-            u16::try_from(image.yhot).ok()?,
-        ),
-        // Premultiplied ARGB in this machine's order, as the server takes
-        // a cursor's pixels.
-        pixels: image.pixels_argb,
-    })
 }
 
 fn xsettings(scale: f64, desktop: &Desktop) -> Asked {
