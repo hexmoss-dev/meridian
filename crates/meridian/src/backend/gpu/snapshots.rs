@@ -95,6 +95,7 @@ impl Gpu {
             None
         };
         let window = shell.windows.iter_mut().find(|window| window.id == id)?;
+        let surface = window.wl_surface().clone();
         Resized::take(
             &mut self.renderer,
             &self.assets,
@@ -111,6 +112,12 @@ impl Gpu {
                         scale,
                         (&glazed, &canvases, optics),
                         backdrop,
+                        elements,
+                    );
+                } else {
+                    crate::render::glass::fallback_canvas_panes(
+                        std::slice::from_ref(&surface),
+                        &shell.desktop.look,
                         elements,
                     );
                 }
@@ -620,6 +627,12 @@ impl Gpu {
                 scale,
                 (&glazed, &canvases),
                 shell.desktop.app_optics,
+                &mut elements,
+            );
+        } else {
+            crate::render::glass::fallback_canvas_panes(
+                std::slice::from_ref(window.wl_surface()),
+                &shell.desktop.look,
                 &mut elements,
             );
         }

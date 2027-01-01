@@ -2,6 +2,7 @@ mod atlas;
 mod backdrop;
 mod baking;
 mod clustering;
+mod fallback;
 mod panels;
 mod panels_adaptive;
 mod resize;

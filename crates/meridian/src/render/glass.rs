@@ -6,6 +6,7 @@
 mod backdrop;
 mod bake;
 mod cluster;
+mod fallback;
 mod panels;
 mod panes;
 
@@ -25,6 +26,7 @@ pub use meridian_renderer::glass::pane::{Contrast, Placed, Shape};
 
 pub use self::{
     backdrop::{gauge, tint},
+    fallback::fallback_canvas_panes,
     panels::panels,
     panes::Panes,
 };
@@ -744,7 +746,7 @@ fn needed_area_clipped(
     merged?.intersection(whole)
 }
 
-fn fill_element_index_map(elements: &[OutputElement], map: &mut HashMap<Id, usize>) {
+pub(super) fn fill_element_index_map(elements: &[OutputElement], map: &mut HashMap<Id, usize>) {
     map.clear();
     map.reserve(elements.len());
     for (index, element) in elements.iter().enumerate() {

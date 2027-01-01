@@ -356,6 +356,11 @@ impl Gpu {
         }
         if !shell.desktop.glass {
             panes.clear_backdrops();
+            glass::fallback_canvas_panes(
+                &shell.canvases,
+                &shell.desktop.look,
+                &mut painted.elements,
+            );
             let delta = glass::finish_canvas_corners(
                 &mut self.renderer,
                 &shell.canvases,
@@ -402,6 +407,7 @@ impl Gpu {
                 .filter(|surface| !canvases.contains(surface))
                 .cloned()
                 .collect();
+            glass::fallback_canvas_panes(&suppressed, &shell.desktop.look, &mut painted.elements);
             glass::finish_canvas_corners(&mut self.renderer, &suppressed, &mut painted.elements);
         }
         glass::frost(

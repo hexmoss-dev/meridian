@@ -69,7 +69,22 @@ impl Snapshot {
         blocked: bool,
         scale: f64,
     ) -> Result<Self, VulkanError> {
-        Self::glazed(renderer, assets, look, window, blocked, scale, |_, _, _| {})
+        let surface = window.wl_surface().clone();
+        Self::glazed(
+            renderer,
+            assets,
+            look,
+            window,
+            blocked,
+            scale,
+            |_, _, elements| {
+                super::glass::fallback_canvas_panes(
+                    std::slice::from_ref(&surface),
+                    look.0,
+                    elements,
+                );
+            },
+        )
     }
 
     /// As [`Snapshot::take`], its glass showing what the window draws under
