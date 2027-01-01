@@ -106,19 +106,29 @@ pub struct Question {
     answered: oneshot::Receiver<Answer>,
 }
 
-/// The name an app goes by, from its desktop entry.
-pub fn app_name(app_id: &str) -> String {
+/// The name an app goes by, from its desktop entry, resolved off the main loop.
+pub async fn app_name(app_id: &str) -> String {
     if app_id.is_empty() {
         return tr!("an-application");
     }
-    meridian_desktop::apps::find(app_id).map_or_else(|| app_id.to_owned(), |app| app.name())
+    app_names(vec![app_id.to_owned()])
+        .await
+        .remove(app_id)
+        .unwrap_or_else(|| app_id.to_owned())
 }
 
 /// Resolves display names for `app_ids` off the main loop in one pass.
 pub async fn app_names(app_ids: Vec<String>) -> HashMap<String, String> {
+    app_names_in(None, app_ids).await
+}
+
+async fn app_names_in(
+    folders: Option<Vec<PathBuf>>,
+    app_ids: Vec<String>,
+) -> HashMap<String, String> {
     let fallback = tr!("an-application");
     meridian_loop::off_thread(move || {
-        let folders = meridian_desktop::apps::application_folders();
+        let folders = folders.unwrap_or_else(meridian_desktop::apps::application_folders);
         let mut names = HashMap::new();
         for id in app_ids {
             if names.contains_key(&id) {
@@ -585,3 +595,6 @@ fn shortcut_views(shortcuts: &[Shortcut]) -> Vec<View<Message>> {
     );
     shown
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,9 @@
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use meridian_loop::bus::error;
 
@@ -152,4 +156,67 @@ fn validate_cursor_position_rejects_non_finite_coordinates() {
             .expect_err("non-finite cursor_position must be rejected");
         assert_eq!(kind, error::INVALID_ARGS);
     }
+}
+
+struct TempRoot(PathBuf);
+
+impl TempRoot {
+    fn new() -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        Self(std::env::temp_dir().join(format!(
+            "meridian-portal-input-capture-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        )))
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn restore_shortcut_label_reads_store_off_thread() {
+    let root = TempRoot::new();
+    let store = meridian_config::Store::at(&root.0);
+    let mut event_loop = meridian_loop::Loop::new().expect("event loop starts");
+
+    let run = |event_loop: &mut meridian_loop::Loop, store: meridian_config::Store| {
+        let label = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&label);
+        meridian_loop::spawn(async move {
+            slot.replace(Some(super::restore_shortcut_label(store).await));
+        });
+        event_loop.turn_until(|| label.borrow().is_some());
+        label.borrow_mut().take().flatten()
+    };
+
+    assert_eq!(
+        run(&mut event_loop, store.clone()),
+        Some("Super+Escape".to_owned())
+    );
+
+    store
+        .update::<meridian_config::groups::Shortcuts>(|shortcuts| {
+            shortcuts.actions.insert(
+                "restore-shortcuts".to_owned(),
+                vec!["<Control><Alt>Escape".to_owned()],
+            );
+        })
+        .expect("shortcuts updated");
+    assert_eq!(
+        run(&mut event_loop, store.clone()),
+        Some("Ctrl+Alt+Escape".to_owned())
+    );
+
+    store
+        .update::<meridian_config::groups::Shortcuts>(|shortcuts| {
+            shortcuts
+                .actions
+                .insert("restore-shortcuts".to_owned(), Vec::new());
+        })
+        .expect("shortcuts cleared");
+    assert_eq!(run(&mut event_loop, store), None);
 }

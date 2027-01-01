@@ -95,13 +95,13 @@ async fn set(
         if !compositor.ensure_question().await {
             return Err(portal::failed("there is no display to ask on"));
         }
+        let Some(who) = request.unless_closed(question::app_name(&app_id)).await else {
+            return answer(Response::Other);
+        };
         let text = Text {
             title: tr!("wallpaper"),
             subtitle: tr!("set-the-wallpaper"),
-            body: tr!(
-                "app-wants-to-show-this-picture",
-                app = &question::app_name(&app_id)
-            ),
+            body: tr!("app-wants-to-show-this-picture", app = &who),
             deny_label: tr!("cancel"),
             grant_label: tr!("set-wallpaper"),
             icon: String::new(),
