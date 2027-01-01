@@ -3,6 +3,8 @@
 //! beside the pointer. And the one over text a finger selects: the text
 //! there larger in a pill with a card's rim and shadow.
 
+use std::{cell::RefCell, rc::Rc};
+
 use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::pane::{Contrast, Optics, Placed, pane_params_in};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
@@ -22,10 +24,30 @@ use crate::{
         self,
         programs::{glass, loupe, loupe_converted},
     },
-    scene::{self, Draw, Element, Id, Input},
+    scene::{self, Content, Draw, Element, History, Id, Input, Sampled},
     settings::Look,
     text_loupe::View,
 };
+
+#[derive(Debug)]
+struct CachedTarget {
+    texture: Texture,
+    history: Rc<History>,
+}
+
+/// Reusable offscreen capture textures for the color and text loupes.
+#[derive(Debug, Default)]
+pub struct Cache {
+    color: RefCell<Option<CachedTarget>>,
+    text: RefCell<Option<CachedTarget>>,
+}
+
+fn sampled_loupe(texture: &Texture, history: &Rc<History>) -> Sampled<Texture> {
+    Sampled {
+        content: Some(Content::of(history)),
+        ..whole(texture)
+    }
+}
 
 const TEXELS: i32 = 11;
 const ZOOM: i32 = 12;
@@ -35,13 +57,14 @@ const OPTICAL_RIM: f64 = 1.5;
 
 fn loupe_draw(
     texture: &Texture,
+    history: &Rc<History>,
     shown: Size<f64, Physical>,
     radius: f32,
     target: &Target,
 ) -> Draw<Texture> {
     let texels = [TEXELS as f32, TEXELS as f32];
     let extent = [shown.w as f32, shown.h as f32];
-    let input = Input::Texture(whole(texture));
+    let input = Input::Texture(sampled_loupe(texture, history));
     match target.sdr {
         Some(conversion) => Draw::effect(
             &loupe_converted::SHADER,
@@ -93,13 +116,19 @@ pub fn elements(
         picked - Point::from((TEXELS / 2, TEXELS / 2)),
         Size::from((TEXELS, TEXELS)),
     );
-    let texture = pixels_around(renderer, elements, around, DrmFourcc::Abgr8888)
-        .inspect_err(|error| {
-            if !error.is_device_lost() {
-                tracing::warn!("no loupe: {error}");
-            }
-        })
-        .ok()?;
+    let (texture, history) = pixels_around(
+        renderer,
+        &assets.loupe.color,
+        elements,
+        around,
+        DrmFourcc::Abgr8888,
+    )
+    .inspect_err(|error| {
+        if !error.is_device_lost() {
+            tracing::warn!("no loupe: {error}");
+        }
+    })
+    .ok()?;
     let side = f64::from(TEXELS * ZOOM) * scale.x;
     let gap = GAP * scale.x;
     let output = output_size.to_f64();
@@ -118,6 +147,7 @@ pub fn elements(
     .to_i32_round();
     let draw = loupe_draw(
         &texture,
+        &history,
         geometry.size.to_f64(),
         (RADIUS * scale.x) as f32,
         target,
@@ -178,7 +208,7 @@ pub fn text_elements(
     } else {
         DrmFourcc::Abgr16161616f
     };
-    let texture = pixels_around(renderer, elements, around, fourcc)
+    let (texture, history) = pixels_around(renderer, &assets.loupe.text, elements, around, fourcc)
         .inspect_err(|error| {
             if !error.is_device_lost() {
                 tracing::warn!("no loupe over the text: {error}");
@@ -192,7 +222,7 @@ pub fn text_elements(
     if let Some(optics) = optics {
         shown.push(optical_pill(
             ids.fill,
-            &texture,
+            (&texture, &history),
             (pill, dst, radius),
             (scale, view.alpha),
             (target, optics),
@@ -208,7 +238,7 @@ pub fn text_elements(
             ids.fill,
             dst,
             shaped(
-                whole(&texture),
+                sampled_loupe(&texture, &history),
                 dst,
                 Some((pill.to_physical(scale), radii.scaled(scale.x))),
                 None,
@@ -233,7 +263,7 @@ pub fn text_elements(
 
 fn optical_pill(
     id: Id,
-    texture: &Texture,
+    (texture, history): (&Texture, &Rc<History>),
     (pill, dst, radius): (Rectangle<f64, Logical>, Rectangle<i32, Physical>, f64),
     (scale, alpha): (Scale<f64>, f32),
     (target, optics): (&Target, Optics),
@@ -276,7 +306,11 @@ fn optical_pill(
     let mut element = Element::new(
         id,
         dst,
-        Draw::effect(&glass::SHADER, &params, Input::Texture(whole(texture))),
+        Draw::effect(
+            &glass::SHADER,
+            &params,
+            Input::Texture(sampled_loupe(texture, history)),
+        ),
     );
     element.alpha = alpha;
     element
@@ -284,17 +318,39 @@ fn optical_pill(
 
 fn pixels_around(
     renderer: &mut Renderer,
+    slot: &RefCell<Option<CachedTarget>>,
     elements: &[OutputElement],
     around: Rectangle<i32, Physical>,
     fourcc: DrmFourcc,
-) -> Result<Texture, VulkanError> {
+) -> Result<(Texture, Rc<History>), VulkanError> {
+    if around.size.w <= 0 || around.size.h <= 0 {
+        return Err(VulkanError::Misuse("empty loupe area"));
+    }
     let offset = Point::from((-around.loc.x, -around.loc.y));
     let shown: Vec<OutputElement> = elements
         .iter()
         .map(|element| element.clone().moved(offset))
         .collect();
-    let texture = renderer::texture_of(renderer, "loupe", fourcc, (around.size.w, around.size.h))?;
-    scene::draw_into(
+    let wanted = (around.size.w.cast_unsigned(), around.size.h.cast_unsigned());
+    let (texture, history) = {
+        let mut cached = slot.borrow_mut();
+        let reuse = cached.as_ref().is_some_and(|entry| {
+            entry.texture.on(renderer.device())
+                && entry.texture.size() == wanted
+                && entry.texture.format().fourcc == fourcc as u32
+        });
+        if !reuse {
+            let texture =
+                renderer::texture_of(renderer, "loupe", fourcc, (around.size.w, around.size.h))?;
+            *cached = Some(CachedTarget {
+                texture,
+                history: Rc::new(History::default()),
+            });
+        }
+        let entry = cached.as_ref().expect("loupe target initialized above");
+        (entry.texture.clone(), Rc::clone(&entry.history))
+    };
+    scene::record_into(
         renderer,
         &texture,
         shown,
@@ -302,7 +358,10 @@ fn pixels_around(
         Transform::Normal,
         [0.0, 0.0, 0.0, 1.0],
     )?;
-    Ok(texture)
+    history.changed(vec![Rectangle::from_size(
+        (around.size.w, around.size.h).into(),
+    )]);
+    Ok((texture, history))
 }
 
 #[cfg(test)]
