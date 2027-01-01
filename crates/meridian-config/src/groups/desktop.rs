@@ -385,7 +385,7 @@ impl Default for Panel {
             height: 32,
             layouts: Self::laid_out(&[
                 ("start", "search"),
-                ("start", "workspace-bars"),
+                ("start", "workspace-squares"),
                 ("start", "global-menu"),
                 ("end", "privacy"),
                 ("end", "tray"),

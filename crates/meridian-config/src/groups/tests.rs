@@ -10,7 +10,7 @@ fn panel_defaults_use_transparent_style_global_menu_and_split_status_layout() {
         panel.layouts,
         Panel::laid_out(&[
             ("start", "search"),
-            ("start", "workspace-bars"),
+            ("start", "workspace-squares"),
             ("start", "global-menu"),
             ("end", "privacy"),
             ("end", "tray"),

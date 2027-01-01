@@ -219,14 +219,14 @@ fn a_display_with_applets_of_its_own() {
     });
     remove(&settings, "Search");
     wait_until("Search to go from the second display only", || {
-        first_on("HEADLESS-2") == Some(placed("start", "workspace-bars"))
+        first_on("HEADLESS-2") == Some(placed("start", "workspace-squares"))
             && first_on("") == Some(placed("start", "search"))
     });
 }
 
 #[test]
 fn a_program_offered_twice_is_enabled_from_the_source_picked() {
-    let settings = Settings::prepared(Session::builder().size(1600, 1500), |session| {
+    let settings = Settings::prepared(Session::builder().size(1600, 1600), |session| {
         let directory = session.directory();
         for (folder, name) in [
             (directory.join("data/meridian/applets/weather"), "Weather"),
@@ -249,7 +249,7 @@ fn a_program_offered_twice_is_enabled_from_the_source_picked() {
             })
             .expect("the panel's settings written");
     })
-    .tall(1500)
+    .tall(1600)
     .at_path("panel/applets");
     add_to_center(&settings);
     let (x, y) = settings.place_within(&[ADDING], Role::Button, "Weather Fork");
@@ -1287,7 +1287,7 @@ fn an_applet_put_in_while_the_page_is_open() {
 }
 
 fn row_step(settings: &Settings) -> i32 {
-    settings.view(&[], Role::Panel, "Workspace Bars").y
+    settings.view(&[], Role::Panel, "Workspace Squares").y
         - settings.view(&[], Role::Panel, "Search").y
 }
 
@@ -1311,7 +1311,7 @@ fn the_rows_make_way_for_one_dragged() {
         (search.0 + row_step(&settings), search.1),
     );
     compositor.hold_dragged(handle(&settings, "Search"), above_tray(&settings));
-    wait_until("Workspace Bars where Search was", || {
+    wait_until("Workspace Squares where Search was", || {
         band(&compositor.screenshot(), search) == workspaces
     });
     compositor.release();

@@ -59,7 +59,8 @@ settings stay.
 | Applet | What it shows | Settings |
 | --- | --- | --- |
 | Search | The magnifier that opens Search | |
-| Workspace Bars | A bar for each workspace; click or scroll to switch, middle-click for the overview (default) | |
+| Workspace Squares | Rounded squares for each workspace, expanding the active one into a bar; click or scroll to switch, middle-click for the overview (default) | |
+| Workspace Bars | A bar for each workspace; click or scroll to switch, middle-click for the overview | |
 | Workspace Dots | A dot for each workspace | |
 | Workspaces | The shown workspace's apps, with dots for the others | |
 | Global Menu | The focused app's name and top-level menus, with overflow and fallback window actions; hides while Overview is active (default) | |

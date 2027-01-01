@@ -60,7 +60,7 @@ panel becomes unreachable.
 ## Global menu
 
 By default, the start lane carries the Global Menu applet beside Search and
-Workspace Bars. For an app that exports a menu bar, the applet shows the
+Workspace Squares. For an app that exports a menu bar, the applet shows the
 app's name in bold followed by its top-level menus in regular weight.
 Moving the pointer across sibling menus while one is open switches directly
 between them, and Left and Right arrow keys step across visible menus. The

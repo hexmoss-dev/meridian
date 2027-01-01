@@ -1,6 +1,6 @@
 //! The bar across the top of each display, its applets in three lanes as
 //! the layout in the panel's settings places them: out of the box Search,
-//! Workspace Bars and Global Menu on the left; Privacy Indicators, the
+//! Workspace Squares and Global Menu on the left; Privacy Indicators, the
 //! tray, the keyboard layout, Network, Bluetooth, Volume, Battery, Control
 //! Center and Notification Center on the right.
 
@@ -17,6 +17,7 @@ mod privacy;
 mod switcher;
 mod tray;
 mod workspace_bars;
+mod workspace_squares;
 
 pub(crate) fn thickness() -> i32 {
     look::current_thickness()
@@ -223,8 +224,8 @@ enum Message {
     WheelHover(String, bool),
     Rested(String, String),
     Switcher(switcher::Event),
-    WorkspaceBars(workspace_bars::Event),
-    WorkspaceBarsTick,
+    WorkspaceIndicator(workspace_bars::WorkspaceIndicator, workspace_bars::Event),
+    WorkspaceIndicatorTick(workspace_bars::WorkspaceIndicator),
     MenuClosed,
     Chose(Choice),
     GlobalMenu(GlobalMenuEvent),
@@ -306,6 +307,8 @@ struct Bars {
     switcher: switcher::Switcher,
     workspace_bars: workspace_bars::WorkspaceBars,
     workspace_bars_tick: Option<Timer>,
+    workspace_squares: workspace_squares::WorkspaceSquares,
+    workspace_squares_tick: Option<Timer>,
     wheels: dots::Wheels,
     connectivity_edge_hovered: Option<String>,
 }
@@ -443,6 +446,8 @@ impl Bars {
             switcher: switcher::Switcher::default(),
             workspace_bars: workspace_bars::WorkspaceBars::default(),
             workspace_bars_tick: None,
+            workspace_squares: workspace_squares::WorkspaceSquares::default(),
+            workspace_squares_tick: None,
             wheels: dots::Wheels::default(),
             connectivity_edge_hovered: None,
         }
@@ -659,9 +664,9 @@ impl Bars {
         match message {
             Message::Windows | Message::AppMenu => {
                 self.sync_global_menu_state();
-                self.sync_workspace_bars();
+                self.sync_workspace_indicators();
             }
-            Message::Workspaces => self.sync_workspace_bars(),
+            Message::Workspaces => self.sync_workspace_indicators(),
             Message::Room
             | Message::Quiet
             | Message::Recorded
@@ -675,8 +680,8 @@ impl Bars {
             | Message::WheelEnd(_)
             | Message::WheelHover(_, _)
             | Message::Switcher(_)
-            | Message::WorkspaceBars(_)
-            | Message::WorkspaceBarsTick
+            | Message::WorkspaceIndicator(_, _)
+            | Message::WorkspaceIndicatorTick(_)
             | Message::Center(_) => {}
             Message::Settings => {
                 let panel = Self::panel();
@@ -766,9 +771,11 @@ impl Component for Bars {
     fn update_changed(&mut self, message: Message) -> bool {
         match message {
             Message::Switcher(event) => self.switcher_heard(event),
-            Message::WorkspaceBars(event) => self.workspace_bars_heard(event),
-            Message::WorkspaceBarsTick => self.workspace_bars_tick(),
-            Message::Motion => self.workspace_bars_motion_changed(),
+            Message::WorkspaceIndicator(which, event) => {
+                self.workspace_indicator_heard(which, event)
+            }
+            Message::WorkspaceIndicatorTick(which) => self.workspace_indicator_tick(which),
+            Message::Motion => self.workspace_motion_changed(),
             Message::Center(event) => self.center_heard(event),
             Message::Connectivity(event) => self.connectivity_bar_heard(event),
             Message::Behind(output, light) => self.behind(output, light),

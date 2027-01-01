@@ -2,6 +2,7 @@
 
 search = Search
 workspaces = Workspaces
+workspace-squares = Workspace Squares
 workspace-bars = Workspace Bars
 workspace-dots = Workspace Dots
 global-menu = Global Menu
@@ -30,6 +31,7 @@ drives = Drives
 trash = Trash
 a-magnifier-that-opens-search = A magnifier that opens Search
 the-shown-workspaces-apps-dots-for = The shown workspace's apps, dots for the others
+rounded-squares-for-each-workspace = Rounded squares for each workspace, expanding the active one into a bar
 a-bar-for-each-workspace-which = A bar for each workspace; click or scroll to switch, middle-click for the overview
 a-dot-for-each-workspace-which = A dot for each workspace; opens the overview and scrolls to switch
 the-focused-apps-menu-bar = The focused app's menu bar, and its app actions

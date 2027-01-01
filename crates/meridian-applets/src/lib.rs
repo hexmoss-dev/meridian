@@ -329,6 +329,12 @@ pub const BUILT_INS: &[BuiltIn] = &[
         once: false,
     },
     BuiltIn {
+        id: "workspace-squares",
+        icon: "view-grid-symbolic",
+        places: &[Place::Panel],
+        once: false,
+    },
+    BuiltIn {
         id: "workspace-bars",
         icon: "view-grid-symbolic",
         places: &[Place::Panel],
@@ -513,6 +519,7 @@ impl BuiltIn {
         match self.id {
             "search" => tr!("search"),
             "workspaces" => tr!("workspaces"),
+            "workspace-squares" => tr!("workspace-squares"),
             "workspace-bars" => tr!("workspace-bars"),
             "workspace-dots" => tr!("workspace-dots"),
             "global-menu" => tr!("global-menu"),
@@ -550,6 +557,7 @@ impl BuiltIn {
         match self.id {
             "search" => tr!("a-magnifier-that-opens-search"),
             "workspaces" => tr!("the-shown-workspaces-apps-dots-for"),
+            "workspace-squares" => tr!("rounded-squares-for-each-workspace"),
             "workspace-bars" => tr!("a-bar-for-each-workspace-which"),
             "workspace-dots" => tr!("a-dot-for-each-workspace-which"),
             "global-menu" => tr!("the-focused-apps-menu-bar"),

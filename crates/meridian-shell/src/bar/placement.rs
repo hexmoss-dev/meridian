@@ -52,7 +52,7 @@ impl Bars {
         self.follow_programs(&instances);
         let menu_outputs = super::applets::global_menu::outputs_with_global_menu(&self.placed);
         self.shell.wayland.sync_app_menu_outputs(&menu_outputs);
-        self.sync_workspace_bars();
+        self.sync_workspace_indicators();
         self.tell_visible();
         if open_lane_changed || self.open.as_ref().is_some_and(|open| !self.places(open)) {
             self.menu_closed();
