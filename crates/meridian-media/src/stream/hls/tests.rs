@@ -412,3 +412,288 @@ seg0.ts\n";
     server.join().expect("server");
     assert!(matches!(err, HlsError::Live), "got {err:?}");
 }
+
+fn multi_segment_playlist(prefix: &str, count: usize) -> String {
+    let mut text = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n");
+    for index in 0..count {
+        writeln!(text, "#EXTINF:4,\n{prefix}seg{index}.ts").expect("writes to a String");
+    }
+    text + "#EXT-X-ENDLIST\n"
+}
+
+fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    condition()
+}
+
+#[test]
+fn prefetches_upcoming_segments_ahead_of_consumption() {
+    let server = Loopback::serve(|seen| {
+        let text = |text: String| Reply::Bytes {
+            body: text.into_bytes().into(),
+            ranges: false,
+        };
+        match seen.path.as_str() {
+            "/index.m3u8" => text(multi_segment_playlist("", 6)),
+            path => {
+                let index: u64 = path
+                    .trim_end_matches(".ts")
+                    .rsplit("seg")
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0);
+                Reply::Bytes {
+                    body: ts_segment(index * 4 * PTS_HZ).into(),
+                    ranges: false,
+                }
+            }
+        }
+    });
+    let mut stream = HlsStream::open(StreamSource::new(server.url("/index.m3u8"))).expect("opens");
+    assert!(!stream.is_next_ready());
+    let first = stream.next_segment().expect("seg0 ok").expect("seg0");
+    assert_eq!(first.sequence, 0);
+
+    // Worker fills the full prefetch window (seg1..=seg3) without fetching seg4 yet.
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            stream.buffered_until() == Some(Duration::from_secs(16))
+        }),
+        "background prefetcher must fill PREFETCH_SEGMENTS ahead of consumption, saw {:?}",
+        server
+            .seen()
+            .into_iter()
+            .map(|seen| seen.path)
+            .collect::<Vec<_>>()
+    );
+    assert!(stream.is_next_ready());
+    let seen_before_consume: Vec<String> = server.seen().into_iter().map(|s| s.path).collect();
+    assert_eq!(
+        seen_before_consume
+            .iter()
+            .filter(|p| p.as_str() == "/seg1.ts")
+            .count(),
+        1
+    );
+    assert!(
+        !seen_before_consume.iter().any(|p| p == "/seg4.ts"),
+        "prefetch must stay bounded by PREFETCH_SEGMENTS: {seen_before_consume:?}"
+    );
+
+    // Consuming seg1 pops from memory without re-fetching /seg1.ts and opens the window for seg4.
+    let second = stream.next_segment().expect("seg1 ok").expect("seg1");
+    assert_eq!((second.sequence, second.start), (1, Duration::from_secs(4)));
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            stream.buffered_until() == Some(Duration::from_secs(20))
+        }),
+        "consuming seg1 must advance prefetch window to seg4"
+    );
+    assert_eq!(
+        server
+            .seen()
+            .iter()
+            .filter(|seen| seen.path == "/seg1.ts")
+            .count(),
+        1,
+        "prefetched seg1 must not be fetched twice"
+    );
+}
+
+#[test]
+fn prefetch_respects_memory_cap_while_allowing_oversized_next_segment() {
+    use super::prefetch::{MAX_PREFETCH_BYTES, PrefetchState};
+
+    let segments: Arc<[Segment]> = (0..4u64)
+        .map(|index| Segment {
+            uri: format!("https://media.example/seg{index}.ts"),
+            range: None,
+            sequence: index,
+            start: Duration::from_secs(index * 4),
+            duration: Duration::from_secs(4),
+            discontinuity: false,
+            init: None,
+        })
+        .collect();
+    let mut state = PrefetchState::new_for_test(segments, true);
+
+    // Empty queue always schedules the immediate next segment even if large.
+    let first_job = state.next_job().expect("schedules seg0 when empty");
+    assert_eq!(first_job.index, 0);
+
+    // Once queued bytes reach MAX_PREFETCH_BYTES, no further segments are prefetched.
+    state.push_ready_for_test(
+        0,
+        HlsSegment {
+            sequence: 0,
+            start: Duration::ZERO,
+            duration: Duration::from_secs(4),
+            discontinuity: false,
+            bytes: vec![0u8; MAX_PREFETCH_BYTES],
+            init: None,
+        },
+    );
+    assert!(
+        state.next_job().is_none(),
+        "prefetch must pause once queued bytes reach MAX_PREFETCH_BYTES"
+    );
+}
+
+#[test]
+fn seek_and_variant_switch_invalidate_stale_prefetched_segments() {
+    let server = Loopback::serve(|seen| {
+        let text = |text: String| Reply::Bytes {
+            body: text.into_bytes().into(),
+            ranges: false,
+        };
+        match seen.path.as_str() {
+            "/master.m3u8" => text(
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow/index.m3u8\n\
+                 #EXT-X-STREAM-INF:BANDWIDTH=3000000\nhigh/index.m3u8\n"
+                    .to_owned(),
+            ),
+            "/low/index.m3u8" => text(multi_segment_playlist("", 6)),
+            "/high/index.m3u8" => text(multi_segment_playlist("/high/", 6)),
+            path => Reply::Bytes {
+                body: path.as_bytes().to_vec().into(),
+                ranges: false,
+            },
+        }
+    });
+    let mut stream = HlsStream::open(StreamSource::new(server.url("/master.m3u8"))).expect("opens");
+    let seg0 = stream.next_segment().expect("seg0 ok").expect("seg0");
+    assert_eq!(seg0.bytes, b"/low/seg0.ts");
+
+    assert!(wait_until(Duration::from_secs(2), || {
+        stream.buffered_until() == Some(Duration::from_secs(16))
+    }));
+
+    // Seek past the prefetched low/seg1..=seg3 window to seg4 (16s).
+    assert_eq!(
+        stream.seek(Duration::from_secs(16)),
+        Duration::from_secs(16)
+    );
+    assert!(!stream.is_next_ready());
+    let seg4 = stream.next_segment().expect("seg4 ok").expect("seg4");
+    assert_eq!(seg4.sequence, 4);
+    assert_eq!(seg4.bytes, b"/low/seg4.ts");
+
+    // Wait for low/seg5 to prefetch, then switch variant to high.
+    assert!(wait_until(Duration::from_secs(2), || stream.is_next_ready()));
+    assert_eq!(
+        stream.select_variant(1).expect("variant switch"),
+        Duration::from_secs(20)
+    );
+    let high5 = stream.next_segment().expect("high seg5 ok").expect("seg5");
+    assert_eq!(high5.sequence, 5);
+    assert_eq!(
+        high5.bytes, b"/high/seg5.ts",
+        "variant switch must discard stale low-variant prefetched segment"
+    );
+    assert!(stream.next_segment().expect("eof").is_none());
+}
+
+#[test]
+fn dropping_stream_stops_prefetch_thread_promptly() {
+    let server = Loopback::serve(|seen| match seen.path.as_str() {
+        "/index.m3u8" => Reply::Bytes {
+            body: multi_segment_playlist("", 4).into_bytes().into(),
+            ranges: false,
+        },
+        "/seg0.ts" => Reply::Bytes {
+            body: ts_segment(0).into(),
+            ranges: false,
+        },
+        // Transient 503 forces retry backoff so Drop must cancel it promptly.
+        _ => Reply::Status(503),
+    });
+    let mut stream = HlsStream::open(StreamSource::new(server.url("/index.m3u8"))).expect("opens");
+    let first = stream.next_segment().expect("seg0 ok").expect("seg0");
+    assert_eq!(first.sequence, 0);
+    assert!(wait_until(Duration::from_secs(2), || {
+        server.seen().iter().any(|seen| seen.path == "/seg1.ts")
+    }));
+
+    let shared = Arc::downgrade(&stream.prefetch);
+    let started = std::time::Instant::now();
+    drop(stream);
+    assert!(
+        wait_until(Duration::from_secs(2), || shared.upgrade().is_none()),
+        "prefetch worker thread did not exit after Drop"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "Drop took {:?} to cancel retry backoff and stop worker",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn prefetch_error_preserves_ready_segments_and_recovers_after_seek() {
+    let server = Loopback::serve(|seen| match seen.path.as_str() {
+        "/index.m3u8" => Reply::Bytes {
+            body: multi_segment_playlist("", 4).into_bytes().into(),
+            ranges: false,
+        },
+        "/seg2.ts" => Reply::Status(404),
+        path => Reply::Bytes {
+            body: path.as_bytes().to_vec().into(),
+            ranges: false,
+        },
+    });
+    let mut stream = HlsStream::open(StreamSource::new(server.url("/index.m3u8"))).expect("opens");
+    let seg0 = stream.next_segment().expect("seg0 ok").expect("seg0");
+    assert_eq!(seg0.bytes, b"/seg0.ts");
+
+    assert!(wait_until(Duration::from_secs(2), || {
+        server.seen().iter().any(|seen| seen.path == "/seg2.ts") && stream.is_next_ready()
+    }));
+
+    // Already-prefetched seg1 must still be delivered cleanly before seg2's 404.
+    let seg1 = stream.next_segment().expect("seg1 ok").expect("seg1");
+    assert_eq!(seg1.bytes, b"/seg1.ts");
+    let err = stream
+        .next_segment()
+        .expect_err("seg2 404 must be returned at seg2");
+    assert!(
+        matches!(err, HlsError::Http(HttpError::Status { status: 404, .. })),
+        "unexpected error: {err:?}"
+    );
+
+    // Seeking back to seg0 clears the latched failure and resumes cleanly.
+    assert_eq!(stream.seek(Duration::ZERO), Duration::ZERO);
+    let replayed = stream.next_segment().expect("replay seg0").expect("seg0");
+    assert_eq!(replayed.bytes, b"/seg0.ts");
+}
+
+#[test]
+fn cancel_prefetch_clears_queue_and_pauses_worker() {
+    let server = Loopback::serve(|seen| match seen.path.as_str() {
+        "/index.m3u8" => Reply::Bytes {
+            body: multi_segment_playlist("", 4).into_bytes().into(),
+            ranges: false,
+        },
+        path => Reply::Bytes {
+            body: path.as_bytes().to_vec().into(),
+            ranges: false,
+        },
+    });
+    let mut stream = HlsStream::open(StreamSource::new(server.url("/index.m3u8"))).expect("opens");
+    let seg0 = stream.next_segment().expect("seg0 ok").expect("seg0");
+    assert_eq!(seg0.bytes, b"/seg0.ts");
+    assert!(wait_until(Duration::from_secs(2), || stream.is_next_ready()));
+
+    stream.cancel_prefetch();
+    assert!(!stream.is_next_ready());
+    assert_eq!(stream.buffered_until(), None);
+
+    // Subsequent next_segment resumes cleanly from seg1.
+    let seg1 = stream.next_segment().expect("seg1 ok").expect("seg1");
+    assert_eq!(seg1.bytes, b"/seg1.ts");
+}

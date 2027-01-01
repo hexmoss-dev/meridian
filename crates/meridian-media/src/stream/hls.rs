@@ -16,6 +16,9 @@ use crate::{
     mp4::{AudioTrack, Fragment, Mp4Error},
 };
 
+mod prefetch;
+use prefetch::{PrefetchShared, Prefetcher};
+
 /// Largest playlist fetched: a long VOD's media playlist with margin.
 const MAX_PLAYLIST_BYTES: u64 = 4 << 20;
 /// Largest media segment fetched: several seconds of high-bitrate 4K.
@@ -676,9 +679,10 @@ fn ticks_to_duration(ticks: u64) -> Duration {
     )
 }
 
-/// A VOD HLS stream: its variants, the media playlist being played, and
-/// the next segment to fetch. Every call fetches over the network and
-/// blocks, so it is run off the main loop.
+/// A VOD HLS stream: its variants, the media playlist being played, and a
+/// bounded background prefetcher that fetches upcoming segments ahead of
+/// [`Self::next_segment`]. Playlist fetches and cache misses block on the
+/// network, so it is run off the main loop.
 pub struct HlsStream {
     source: StreamSource,
     agent: Agent,
@@ -686,7 +690,8 @@ pub struct HlsStream {
     variant: usize,
     playlist: MediaPlaylist,
     next: usize,
-    init: Option<(InitSection, Arc<[u8]>)>,
+    prefetch: Arc<PrefetchShared>,
+    worker_started: bool,
 }
 
 impl HlsStream {
@@ -725,6 +730,7 @@ impl HlsStream {
         if playlist.segments.is_empty() {
             return Err(HlsError::Empty);
         }
+        let prefetch = Arc::new(PrefetchShared::new(Arc::from(playlist.segments.as_slice())));
         Ok(Self {
             source,
             agent,
@@ -732,7 +738,8 @@ impl HlsStream {
             variant: 0,
             playlist,
             next: 0,
-            init: None,
+            prefetch,
+            worker_started: false,
         })
     }
 
@@ -772,14 +779,16 @@ impl HlsStream {
     }
 
     /// Makes the segment holding `position` the next one fetched, returning
-    /// where that segment starts.
+    /// where that segment starts. Drops any prefetched segments queued ahead.
     pub fn seek(&mut self, position: Duration) -> Duration {
         self.next = self.playlist.segment_at(position).unwrap_or(0);
+        self.prefetch.invalidate(self.next, None);
         self.playlist.segments[self.next].start
     }
 
     /// Switches to variant `index`, going on from the position the next
     /// segment would have started at; returns where the variant resumes.
+    /// Drops any prefetched segments queued from the previous variant.
     ///
     /// # Errors
     /// When there is no such variant or its playlist cannot be fetched.
@@ -804,7 +813,7 @@ impl HlsStream {
             .map_or(self.playlist.duration(), |segment| segment.start);
         self.playlist = playlist;
         self.variant = index;
-        Ok(match self.playlist.segment_at(position) {
+        let resumed = match self.playlist.segment_at(position) {
             Some(next) if position < self.playlist.duration() => {
                 self.next = next;
                 self.playlist.segments[next].start
@@ -813,50 +822,59 @@ impl HlsStream {
                 self.next = self.playlist.segments.len();
                 self.playlist.duration()
             }
-        })
+        };
+        let segments: Arc<[Segment]> = Arc::from(self.playlist.segments.as_slice());
+        self.prefetch.invalidate(self.next, Some(segments));
+        Ok(resumed)
     }
 
-    /// Fetches the next segment, with its initialization segment when it
-    /// has one; `None` past the last.
+    /// Whether [`Self::next_segment`] can return immediately without waiting on
+    /// a network fetch.
+    #[must_use]
+    pub fn is_next_ready(&self) -> bool {
+        self.next >= self.playlist.segments.len() || self.prefetch.is_ready(self.next)
+    }
+
+    /// End timestamp of the furthest contiguously prefetched segment from the
+    /// current position, if any segment is ready ahead.
+    #[must_use]
+    pub fn buffered_until(&self) -> Option<Duration> {
+        self.prefetch.buffered_until()
+    }
+
+    /// Stops background prefetching and drops queued segments until the next
+    /// [`Self::next_segment`] call.
+    pub fn cancel_prefetch(&mut self) {
+        self.prefetch.cancel(self.next);
+    }
+
+    fn ensure_worker(&mut self) -> Result<(), HlsError> {
+        if !self.worker_started {
+            Prefetcher::spawn(Arc::clone(&self.prefetch), self.source.clone())?;
+            self.worker_started = true;
+        }
+        Ok(())
+    }
+
+    /// Returns the next segment, with its initialization segment when it has
+    /// one; `None` past the last. Served immediately when already prefetched.
     ///
     /// # Errors
-    /// When fetching fails.
+    /// When fetching or starting the prefetch worker fails.
     pub fn next_segment(&mut self) -> Result<Option<HlsSegment>, HlsError> {
-        let Some(segment) = self.playlist.segments.get(self.next).cloned() else {
+        if self.next >= self.playlist.segments.len() {
             return Ok(None);
-        };
-        let init = match &segment.init {
-            Some(section) => Some(self.init_bytes(section)?),
-            None => None,
-        };
-        let range = segment.range.map(|range| (range.offset, range.length));
-        let (bytes, _) = self
-            .source
-            .fetch(&self.agent, &segment.uri, range, MAX_SEGMENT_BYTES)?;
-        self.next += 1;
-        Ok(Some(HlsSegment {
-            sequence: segment.sequence,
-            start: segment.start,
-            duration: segment.duration,
-            discontinuity: segment.discontinuity,
-            bytes,
-            init,
-        }))
-    }
-
-    fn init_bytes(&mut self, section: &InitSection) -> Result<Arc<[u8]>, HlsError> {
-        if let Some((cached, bytes)) = &self.init
-            && cached == section
-        {
-            return Ok(Arc::clone(bytes));
         }
-        let range = section.range.map(|range| (range.offset, range.length));
-        let (bytes, _) = self
-            .source
-            .fetch(&self.agent, &section.uri, range, MAX_INIT_BYTES)?;
-        let bytes: Arc<[u8]> = bytes.into();
-        self.init = Some((section.clone(), Arc::clone(&bytes)));
-        Ok(bytes)
+        self.ensure_worker()?;
+        let segment = self.prefetch.take_next(self.next)?;
+        self.next += 1;
+        Ok(Some(segment))
+    }
+}
+
+impl Drop for HlsStream {
+    fn drop(&mut self) {
+        self.prefetch.close();
     }
 }
 
