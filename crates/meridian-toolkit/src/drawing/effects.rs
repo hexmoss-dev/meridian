@@ -89,84 +89,91 @@ impl OwnCanvas {
             .effects
             .as_ref()
             .filter(|(_, blurs)| blurs.load(Ordering::Relaxed));
-        let frosted = self.frosted.borrow();
-        let behind: Vec<BehindPane<'_>> = panes
-            .iter()
-            .filter(|pane| {
-                pane.behind_window || (pane.frost > 0 && !frosted.contains_pane(pane.id))
-            })
-            .filter_map(|pane| {
-                let (clip, alpha) = elements
-                    .iter()
-                    .find(|element| element.id == pane.id)
-                    .map_or((None, 1.0), |element| (element.clip, element.alpha));
-                if pane.shape.opacity * alpha <= 0.0 {
-                    return None;
-                }
-                if let Some(cut) = clip
-                    && pane.placed.extent().to_i32_up().intersection(cut).is_none()
-                {
-                    return None;
-                }
-                Some(BehindPane { pane, clip, alpha })
-            })
-            .collect();
+        let (window_behind, unfrosted_intra) =
+            collect_unfrosted_panes(elements, panes, &self.frosted.borrow());
         let mut bases = self.bases.borrow_mut();
-        bases.retain(|pane, _| behind.iter().any(|shown| shown.pane.id == *pane));
-        if let Some((manager, _)) = blurs {
-            let region: Vec<Bounds> = behind
+        bases.retain(|pane, _| {
+            window_behind
                 .iter()
-                .flat_map(|entry| clipped_strips(&entry.pane.shape, entry.clip, scale))
-                .collect();
-            if *self.blurred.borrow() != region {
-                let mut effect = self.effect.borrow_mut();
-                let effect = effect.get_or_insert_with(|| {
-                    manager.get_background_effect(&self.surface, &drawing.handle, ())
-                });
-                if region.is_empty() {
-                    effect.set_blur_region(None);
-                } else {
-                    let made = drawing.bound.compositor.create_region(&drawing.handle, ());
-                    for &(x, y, width, height) in &region {
-                        made.add(x, y, width, height);
-                    }
-                    effect.set_blur_region(Some(&made));
-                    made.destroy();
-                }
-                self.blurred.replace(region);
-            }
-            for entry in &behind {
-                let Some(veil) = entry.pane.contrast.veil() else {
-                    continue;
-                };
-                let id = *bases.entry(entry.pane.id).or_default();
-                let replacement = glass_base_element(
-                    id,
-                    entry.pane,
-                    entry.alpha,
-                    entry.clip,
-                    scale,
-                    defer_corners,
-                    veil,
-                );
-                replace_or_push(elements, entry.pane.id, replacement);
-            }
+                .chain(unfrosted_intra.iter())
+                .any(|shown| shown.pane.id == *pane)
+        });
+        let fallback = drawing.look.borrow().glass;
+        // Intra-window glass cannot be blurred by `ext_background_effect`
+        // (which samples behind the window), so unfrosted intra-window panes
+        // always take the opaque fallback backing.
+        apply_fallback_panes(
+            elements,
+            &mut bases,
+            &unfrosted_intra,
+            scale,
+            defer_corners,
+            fallback,
+        );
+        if let Some((manager, _)) = blurs {
+            self.apply_behind_blur_effect(
+                manager,
+                elements,
+                &mut bases,
+                &window_behind,
+                scale,
+                defer_corners,
+            );
             return;
         }
+        self.clear_behind_effect();
+        apply_fallback_panes(
+            elements,
+            &mut bases,
+            &window_behind,
+            scale,
+            defer_corners,
+            fallback,
+        );
+    }
+
+    fn clear_behind_effect(&self) {
         if let Some(effect) = self.effect.borrow_mut().take() {
             effect.destroy();
             self.blurred.borrow_mut().clear();
         }
-        let fallback = drawing.look.borrow().glass;
-        for entry in &behind {
-            let index = elements
-                .iter()
-                .position(|element| element.id == entry.pane.id);
-            let placed = meridian_renderer::glass::Placed {
-                opacity: entry.pane.placed.opacity * entry.alpha,
-                ..entry.pane.placed
+    }
+
+    fn apply_behind_blur_effect(
+        &self,
+        manager: &wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+        elements: &mut Vec<OutputElement>,
+        bases: &mut std::collections::HashMap<Id, Id>,
+        window_behind: &[BehindPane<'_>],
+        scale: Scale<f64>,
+        defer_corners: bool,
+    ) {
+        let drawing = &*self.drawing;
+        let region: Vec<Bounds> = window_behind
+            .iter()
+            .flat_map(|entry| clipped_strips(&entry.pane.shape, entry.clip, scale))
+            .collect();
+        if *self.blurred.borrow() != region {
+            let mut effect = self.effect.borrow_mut();
+            let effect = effect.get_or_insert_with(|| {
+                manager.get_background_effect(&self.surface, &drawing.handle, ())
+            });
+            if region.is_empty() {
+                effect.set_blur_region(None);
+            } else {
+                let made = drawing.bound.compositor.create_region(&drawing.handle, ());
+                for &(x, y, width, height) in &region {
+                    made.add(x, y, width, height);
+                }
+                effect.set_blur_region(Some(&made));
+                made.destroy();
+            }
+            self.blurred.replace(region);
+        }
+        for entry in window_behind {
+            let Some(veil) = entry.pane.contrast.veil() else {
+                continue;
             };
-            let color = fuse_glass_fallback(elements, index, &placed, entry.clip, fallback);
             let id = *bases.entry(entry.pane.id).or_default();
             let replacement = glass_base_element(
                 id,
@@ -175,7 +182,7 @@ impl OwnCanvas {
                 entry.clip,
                 scale,
                 defer_corners,
-                color,
+                veil,
             );
             replace_or_push(elements, entry.pane.id, replacement);
         }
@@ -515,6 +522,72 @@ fn glass_base_element(
         element.clip_to(cut);
     }
     element
+}
+
+fn collect_unfrosted_panes<'a>(
+    elements: &[OutputElement],
+    panes: &'a [canvas::GlassPane],
+    frosted: &FrostState,
+) -> (Vec<BehindPane<'a>>, Vec<BehindPane<'a>>) {
+    let mut window_behind = Vec::new();
+    let mut unfrosted_intra = Vec::new();
+    for pane in panes {
+        let is_unfrosted_intra =
+            !pane.behind_window && pane.frost > 0 && !frosted.contains_pane(pane.id);
+        if !pane.behind_window && !is_unfrosted_intra {
+            continue;
+        }
+        let (clip, alpha) = elements
+            .iter()
+            .find(|element| element.id == pane.id)
+            .map_or((None, 1.0), |element| (element.clip, element.alpha));
+        if pane.shape.opacity * alpha <= 0.0 {
+            continue;
+        }
+        if let Some(cut) = clip
+            && pane.placed.extent().to_i32_up().intersection(cut).is_none()
+        {
+            continue;
+        }
+        let entry = BehindPane { pane, clip, alpha };
+        if pane.behind_window {
+            window_behind.push(entry);
+        } else {
+            unfrosted_intra.push(entry);
+        }
+    }
+    (window_behind, unfrosted_intra)
+}
+
+fn apply_fallback_panes(
+    elements: &mut Vec<meridian_renderer::OutputElement>,
+    bases: &mut std::collections::HashMap<Id, Id>,
+    entries: &[BehindPane<'_>],
+    scale: Scale<f64>,
+    defer_corners: bool,
+    fallback: [f32; 4],
+) {
+    for entry in entries {
+        let index = elements
+            .iter()
+            .position(|element| element.id == entry.pane.id);
+        let placed = meridian_renderer::glass::Placed {
+            opacity: entry.pane.placed.opacity * entry.alpha,
+            ..entry.pane.placed
+        };
+        let color = fuse_glass_fallback(elements, index, &placed, entry.clip, fallback);
+        let id = *bases.entry(entry.pane.id).or_default();
+        let replacement = glass_base_element(
+            id,
+            entry.pane,
+            entry.alpha,
+            entry.clip,
+            scale,
+            defer_corners,
+            color,
+        );
+        replace_or_push(elements, entry.pane.id, replacement);
+    }
 }
 
 fn replace_or_push(
