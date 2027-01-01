@@ -6,7 +6,7 @@ use std::{
 };
 
 use meridian_paired::{
-    DeviceKind, PairedStore, clean_name, device_id_for_key, make_private_directory, write_private,
+    DeviceKind, PairedStore, clean_name, device_id_for_key, make_private_directory,
 };
 use snow::{
     Builder,
@@ -69,8 +69,12 @@ impl Identity {
             Ok(bytes) => bytes,
             Err(IdentityError::Io(_, ref error)) if error.kind() == io::ErrorKind::NotFound => {
                 let generated = generate_private_key()?;
-                write_private(&path, &generated)
-                    .map_err(|error| IdentityError::Io(path.clone(), error))?;
+                meridian_files::write_whole(
+                    &path,
+                    &generated,
+                    meridian_files::WriteOptions::PRIVATE_SYNCED,
+                )
+                .map_err(|error| IdentityError::Io(path.clone(), error))?;
                 generated
             }
             Err(error) => return Err(error),

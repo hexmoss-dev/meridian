@@ -7,11 +7,9 @@ use std::{io, os::fd::OwnedFd, sync::mpsc::Sender, thread};
 use meridian_loop::Loop;
 use zbus::{
     Connection,
-    fdo::{self, DBusProxy, RequestNameFlags, RequestNameReply},
+    fdo::{self, RequestNameFlags, RequestNameReply},
     message::Header,
-    names::{BusName, UniqueName},
     object_server::SignalEmitter,
-    proxy::CacheProperties,
 };
 
 const NAME: &str = "org.hexmoss.meridian.StreamDisplay";
@@ -127,38 +125,6 @@ impl StreamDisplay {
     }
 }
 
-async fn require_unsandboxed(
-    connection: &Connection,
-    header: &Header<'_>,
-    is_sandboxed: fn(u32) -> bool,
-) -> fdo::Result<()> {
-    let sender = header
-        .sender()
-        .map(UniqueName::as_str)
-        .filter(|sender| !sender.is_empty())
-        .ok_or_else(|| fdo::Error::AccessDenied("missing bus sender".to_owned()))?;
-    let name = BusName::try_from(sender)
-        .map_err(|error| fdo::Error::AccessDenied(format!("invalid bus sender: {error}")))?;
-    let dbus = DBusProxy::builder(connection)
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await
-        .map_err(|error| fdo::Error::AccessDenied(format!("cannot verify caller: {error}")))?;
-    let pid = dbus
-        .get_connection_unix_process_id(name)
-        .await
-        .map_err(|error| fdo::Error::AccessDenied(format!("cannot identify caller: {error}")))?;
-    let sandboxed = meridian_loop::off_thread(move || is_sandboxed(pid))
-        .await
-        .unwrap_or(true);
-    if sandboxed {
-        return Err(fdo::Error::AccessDenied(
-            "sandboxed callers are not permitted".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 #[zbus::interface(name = "org.hexmoss.meridian.StreamDisplay")]
 impl StreamDisplay {
     async fn set_brightness(
@@ -168,7 +134,7 @@ impl StreamDisplay {
         brightness: f64,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> fdo::Result<()> {
-        require_unsandboxed(connection, &header, self.is_sandboxed).await?;
+        meridian_loop::bus::require_unsandboxed(connection, &header, self.is_sandboxed).await?;
         self.apply_brightness(brightness)?;
         if let Err(error) = self.brightness_changed(&emitter).await {
             tracing::warn!("the PC is not told the client's brightness: {error}");

@@ -57,15 +57,6 @@ pub(crate) fn connectivity_icon_opacity(enabled: bool) -> f32 {
     if enabled { 1.0 } else { DISABLED_ICON_OPACITY }
 }
 
-pub(crate) fn device_kind_icon(kind: &str) -> &'static str {
-    match meridian_paired::DeviceKind::parse(kind).unwrap_or_default() {
-        meridian_paired::DeviceKind::Desktop => "video-display-symbolic",
-        meridian_paired::DeviceKind::Laptop => "computer-symbolic",
-        meridian_paired::DeviceKind::Tablet => "tablet-symbolic",
-        meridian_paired::DeviceKind::Phone => "phone-symbolic",
-    }
-}
-
 pub(crate) fn connectivity_tile_subtitle(
     snapshot: &ConnectSnapshot,
     dismissed: &HashSet<String>,
@@ -233,9 +224,12 @@ fn append_device_rows(
                 format!("{} · {}", device.name, tr!("connectivity-shelf-offline"))
             }
         };
+        let icon = meridian_paired::DeviceKind::parse(&device.kind)
+            .unwrap_or_default()
+            .icon_name();
         list.push(choice(
             style,
-            Some(device_kind_icon(&device.kind)),
+            Some(icon),
             &subtitle,
             device.online,
             heard(ConnectivityEvent::OpenShelf),

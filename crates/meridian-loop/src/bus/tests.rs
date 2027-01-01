@@ -275,3 +275,158 @@ fn error_helpers_read_both_fdo_and_method_errors() {
     assert_eq!(error_name(&zbus::Error::InvalidReply), None);
     assert_eq!(error_message(&zbus::Error::InvalidReply), None);
 }
+
+#[test]
+fn is_polkit_dismissed_recognizes_error_names_and_messages() {
+    let call = Message::method_call("/org/example/Test", "PowerOff")
+        .build(&())
+        .unwrap();
+    let method_error = |name: &str, detail: &str| {
+        zbus::Error::from(
+            Message::error(&call.header(), name)
+                .build(&(detail,))
+                .unwrap(),
+        )
+    };
+
+    assert!(is_polkit_dismissed(&method_error(
+        "org.freedesktop.PolicyKit1.Error.NotAuthorizedDismissed",
+        "authentication refused",
+    )));
+    assert!(is_polkit_dismissed(&method_error(
+        "org.freedesktop.DBus.Error.AccessDenied",
+        "Authentication dismissed by user",
+    )));
+    assert!(is_polkit_dismissed(&method_error(
+        "org.freedesktop.DBus.Error.Failed",
+        "Action Canceled",
+    )));
+    assert!(is_polkit_dismissed(&method_error(
+        "org.freedesktop.DBus.Error.Failed",
+        "Request cancelled",
+    )));
+    assert!(is_polkit_dismissed(&zbus::Error::FDO(Box::new(
+        zbus::fdo::Error::Failed("prompt dismissed".to_owned()),
+    ))));
+
+    assert!(!is_polkit_dismissed(&method_error(
+        "org.freedesktop.DBus.Error.AccessDenied",
+        "not authorized",
+    )));
+    assert!(!is_polkit_dismissed(&zbus::Error::InvalidReply));
+}
+
+struct TestBus {
+    _dir: tempfile::TempDir,
+    address: String,
+    daemon: std::process::Child,
+}
+
+impl TestBus {
+    fn start() -> Self {
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Command, Stdio},
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let services = dir.path().join("services");
+        std::fs::create_dir_all(&services).expect("services dir");
+        let config = dir.path().join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<busconfig>\n<type>session</type>\n<listen>unix:dir={}</listen>\n\
+                 <servicedir>{}</servicedir>\n<auth>EXTERNAL</auth>\n\
+                 <policy context=\"default\">\
+                 <allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy>\n</busconfig>\n",
+                dir.path().display(),
+                services.display(),
+            ),
+        )
+        .expect("bus config");
+        let mut daemon = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--nopidfile", "--print-address"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("dbus-daemon spawns");
+        let mut address = String::new();
+        BufReader::new(daemon.stdout.take().expect("stdout"))
+            .read_line(&mut address)
+            .expect("bus address");
+        Self {
+            _dir: dir,
+            address: address.trim().to_owned(),
+            daemon,
+        }
+    }
+}
+
+impl Drop for TestBus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+fn ping_call(sender: Option<&str>) -> Message {
+    let builder = Message::method_call("/org/example/Test", "Ping");
+    let builder = match sender {
+        Some(name) => builder.sender(name),
+        None => builder,
+    };
+    builder.build(&()).unwrap()
+}
+
+#[test]
+fn require_unsandboxed_checks_sender_pid_and_fails_closed() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let bus = TestBus::start();
+    let address = bus.address.clone();
+    let mut looping = crate::Loop::new().expect("loop");
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = Arc::clone(&done);
+
+    crate::spawn(async move {
+        let client = zbus::connection::Builder::address(address.as_str())
+            .build()
+            .await
+            .expect("bus connection");
+        let self_name = client
+            .unique_name()
+            .expect("unique name")
+            .as_str()
+            .to_owned();
+
+        let no_sender = ping_call(None);
+        let unknown = ping_call(Some(":1.999999"));
+        let own = ping_call(Some(&self_name));
+        let denied = |res| matches!(res, Err(fdo::Error::AccessDenied(_)));
+
+        assert!(denied(
+            require_unsandboxed(&client, &no_sender.header(), |_| false).await
+        ));
+        assert!(denied(
+            require_unsandboxed(&client, &unknown.header(), |_| false).await
+        ));
+        assert!(denied(
+            require_unsandboxed(&client, &own.header(), |pid| pid == std::process::id()).await
+        ));
+        assert!(
+            require_unsandboxed(&client, &own.header(), |pid| pid != std::process::id())
+                .await
+                .is_ok()
+        );
+
+        finished.store(true, Ordering::SeqCst);
+    });
+
+    looping.turn_until(|| done.load(Ordering::SeqCst));
+}

@@ -12,7 +12,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     fs,
-    io::{self, Cursor, Read as _, Write as _},
+    io::{Cursor, Read as _},
     net::{SocketAddr, UdpSocket},
     os::fd::OwnedFd,
     path::{Path, PathBuf},
@@ -97,34 +97,6 @@ fn format() -> Vec<u8> {
 
 fn kept_default() -> Option<PathBuf> {
     Some(meridian_dirs::runtime_dir()?.join("meridian-stream-default-sink"))
-}
-
-fn write_default_sink(path: &Path, value: &str) -> io::Result<()> {
-    use rustix::fs::{Mode, OFlags};
-
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent directory"))?;
-    let mut nonce = [0u8; 8];
-    getrandom::fill(&mut nonce).map_err(|err| io::Error::other(err.to_string()))?;
-    let temp = parent.join(format!(
-        ".meridian-stream-default-sink.{:016x}.tmp",
-        u64::from_ne_bytes(nonce)
-    ));
-    let fd = rustix::fs::open(
-        &temp,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?;
-    let mut file = fs::File::from(fd);
-    let result = file
-        .write_all(value.as_bytes())
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
 }
 
 fn read_default_sink(path: &Path) -> Option<String> {
@@ -467,7 +439,11 @@ impl Defaults {
     fn take(&mut self) {
         if !self.ours {
             if let (Some(path), Some(was)) = (kept_default(), &self.was)
-                && let Err(error) = write_default_sink(&path, was)
+                && let Err(error) = meridian_files::write_whole(
+                    &path,
+                    was.as_bytes(),
+                    meridian_files::WriteOptions::PRIVATE_SYNCED,
+                )
             {
                 tracing::warn!(
                     "cannot keep the default sink in {}: {error}",

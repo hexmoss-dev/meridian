@@ -289,3 +289,11 @@ fn policy_and_kind_parsers_cover_all_variants_and_reject_unknown() {
     assert!(!ClipboardPolicy::Off.can_receive());
     assert!(ClipboardPolicy::parse("mirror").is_err());
 }
+
+#[test]
+fn device_kind_icon_name_covers_all_variants() {
+    assert_eq!(DeviceKind::Desktop.icon_name(), "video-display-symbolic");
+    assert_eq!(DeviceKind::Laptop.icon_name(), "computer-symbolic");
+    assert_eq!(DeviceKind::Tablet.icon_name(), "tablet-symbolic");
+    assert_eq!(DeviceKind::Phone.icon_name(), "phone-symbolic");
+}

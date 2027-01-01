@@ -117,7 +117,7 @@ pub fn scope_app_id_in(cgroup: &str) -> Option<String> {
     let raw_id = without_suffix
         .split_once('-')
         .map_or(without_suffix, |(_, id)| id);
-    let decoded = unescape_systemd_unit(raw_id);
+    let decoded = meridian_desktop::access::unescape_systemd_unit(raw_id);
     (!decoded.is_empty()).then_some(decoded)
 }
 
@@ -147,27 +147,6 @@ pub fn snap_app_id_in(cgroup: &str) -> Option<String> {
             Some(format!("{snap}_{app}"))
         })
     })
-}
-
-fn unescape_systemd_unit(escaped: &str) -> String {
-    let bytes = escaped.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\'
-            && i + 3 < bytes.len()
-            && bytes[i + 1] == b'x'
-            && let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 4])
-            && let Ok(value) = u8::from_str_radix(hex, 16)
-        {
-            out.push(value);
-            i += 4;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| escaped.to_owned())
 }
 
 /// Extracts the player identifier from an MPRIS bus name, removing the

@@ -33,7 +33,6 @@ use super::{
         pair_with_address, refresh_discovery, request_pairing, set_device_policy, set_unit_enabled,
         update_policy_on_bus_or_store, watch_connect_bus_with,
     },
-    views::device_kind_icon,
 };
 use crate::{
     streaming::Panel,
@@ -658,13 +657,10 @@ fn incoming_pairing_request_shows_method_reply_code_and_cancels_on_escape() {
 
 #[test]
 fn failed_code_clears_session_so_user_can_request_fresh_code_and_icons_match_kind() {
-    assert_eq!(
-        device_kind_icon(DeviceKind::Desktop),
-        "video-display-symbolic"
-    );
-    assert_eq!(device_kind_icon(DeviceKind::Laptop), "computer-symbolic");
-    assert_eq!(device_kind_icon(DeviceKind::Tablet), "tablet-symbolic");
-    assert_eq!(device_kind_icon(DeviceKind::Phone), "phone-symbolic");
+    assert_eq!(DeviceKind::Desktop.icon_name(), "video-display-symbolic");
+    assert_eq!(DeviceKind::Laptop.icon_name(), "computer-symbolic");
+    assert_eq!(DeviceKind::Tablet.icon_name(), "tablet-symbolic");
+    assert_eq!(DeviceKind::Phone.icon_name(), "phone-symbolic");
 
     let cfg = groups::Connectivity {
         enabled: true,

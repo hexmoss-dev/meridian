@@ -10,7 +10,7 @@ use subtle::ConstantTimeEq as _;
 
 use crate::{
     List, MAX_PAIRED_BYTES, Machine, ParseError, Quality, Size, clean_address, clean_name,
-    directory, make_private_directory, write_private,
+    directory, make_private_directory,
 };
 
 /// Caps the number of LAN or Tailscale addresses stored per paired device.
@@ -54,6 +54,17 @@ impl DeviceKind {
             "tablet" => Ok(Self::Tablet),
             "phone" => Ok(Self::Phone),
             _ => Err(ParseError::DeviceKind(value.to_owned())),
+        }
+    }
+
+    /// Symbolic icon name representing this device class.
+    #[must_use]
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            Self::Desktop => "video-display-symbolic",
+            Self::Laptop => "computer-symbolic",
+            Self::Tablet => "tablet-symbolic",
+            Self::Phone => "phone-symbolic",
         }
     }
 }
@@ -448,7 +459,11 @@ impl PairedStore {
         make_private_directory(&self.peers_dir())?;
         let stored = StoredDevice::from(&clean);
         let encoded = toml::to_string_pretty(&stored).map_err(io::Error::other)?;
-        write_private(&path, encoded.as_bytes())
+        meridian_files::write_whole(
+            &path,
+            encoded.as_bytes(),
+            meridian_files::WriteOptions::PRIVATE_SYNCED,
+        )
     }
 
     /// Inserts a newly paired peer with conservative defaults or updates an

@@ -201,7 +201,12 @@ fn push_stereo_held_keeps_lr_parity_across_odd_chunks_and_overflow() {
 fn default_sink_io_is_atomic_bounded_and_rejects_non_regular_files() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sink_file = dir.path().join("default-sink");
-    write_default_sink(&sink_file, "{\"name\":\"alsa\"}").expect("atomic write");
+    meridian_files::write_whole(
+        &sink_file,
+        b"{\"name\":\"alsa\"}",
+        meridian_files::WriteOptions::PRIVATE_SYNCED,
+    )
+    .expect("atomic write");
     assert_eq!(
         read_default_sink(&sink_file).as_deref(),
         Some("{\"name\":\"alsa\"}")

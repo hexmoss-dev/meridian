@@ -12,8 +12,8 @@ use std::collections::HashMap;
 
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
-    DynamicType, Type,
-    message::{self, Message},
+    Connection, DynamicType, Type, fdo,
+    message::{self, Header, Message},
 };
 #[cfg(test)]
 use zbus::{OwnedVariant, Variant};
@@ -213,6 +213,44 @@ pub fn error_message(error: &zbus::Error) -> Option<&str> {
         zbus::Error::FDO(fdo) => zbus::DBusError::description(fdo.as_ref()),
         _ => None,
     }
+}
+
+/// Checks that the D-Bus caller identified by `header` is not sandboxed,
+/// running `is_sandboxed` off the main loop and failing closed on error.
+///
+/// # Errors
+/// `AccessDenied` when the caller's process ID cannot be resolved or
+/// `is_sandboxed` reports true.
+pub async fn require_unsandboxed(
+    connection: &Connection,
+    header: &Header<'_>,
+    is_sandboxed: fn(u32) -> bool,
+) -> fdo::Result<()> {
+    let pid = caller_pid(connection, header).await?;
+    let sandboxed = crate::off_thread(move || is_sandboxed(pid))
+        .await
+        .unwrap_or(true);
+    if sandboxed {
+        return Err(fdo::Error::AccessDenied(
+            "sandboxed callers are not permitted".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `error` indicates the user dismissed a polkit authentication prompt.
+#[must_use]
+pub fn is_polkit_dismissed(error: &zbus::Error) -> bool {
+    let Some(name) = error_name(error) else {
+        return false;
+    };
+    if name.as_str().ends_with("NotAuthorizedDismissed") {
+        return true;
+    }
+    error_message(error).is_some_and(|text| {
+        let lower = text.to_ascii_lowercase();
+        lower.contains("dismissed") || lower.contains("canceled") || lower.contains("cancelled")
+    })
 }
 
 /// The machine's D-Bus id, as the Peer interface every object answers

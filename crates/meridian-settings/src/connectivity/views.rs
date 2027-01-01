@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use meridian_config::groups;
 use meridian_locale::tr;
-use meridian_paired::{DeviceKind, Size};
+use meridian_paired::Size;
 use meridian_toolkit::{
     Align, Steps, View, Widget, WidgetInput, WidgetLayout, WidgetLook, button, card_list,
     combo_row, icon, list_row, section, sections, spin_row, style::DIM, switch_row,
@@ -518,20 +518,11 @@ fn device_status_subtitle(device: &PairedDevice) -> String {
     }
 }
 
-pub(super) fn device_kind_icon(kind: DeviceKind) -> &'static str {
-    match kind {
-        DeviceKind::Desktop => "video-display-symbolic",
-        DeviceKind::Laptop => "computer-symbolic",
-        DeviceKind::Tablet => "tablet-symbolic",
-        DeviceKind::Phone => "phone-symbolic",
-    }
-}
-
 fn paired_device_row(device: &PairedDevice) -> View<Shown> {
     let subpage = format!("{DEVICE_SUBPAGE_PREFIX}{}", device.id);
     list_row(device.name.clone())
         .subtitle(device_status_subtitle(device))
-        .prefix(icon(device_kind_icon(device.kind), 24.0))
+        .prefix(icon(device.kind.icon_name(), 24.0))
         .suffix(
             icon("go-next-symbolic", 16.0)
                 .opacity(DIM)
@@ -555,7 +546,7 @@ fn discovered_device_row(peer: &DiscoveredDevice) -> View<Shown> {
     };
     list_row(name.clone())
         .subtitle(subtitle)
-        .prefix(icon(device_kind_icon(peer.kind), 24.0))
+        .prefix(icon(peer.kind.icon_name(), 24.0))
         .suffix(
             button(tr!("connectivity-pair"))
                 .on_press(Shown::Connectivity(Message::RequestPairPeer {

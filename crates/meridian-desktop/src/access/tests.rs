@@ -265,6 +265,41 @@ fn scope_unit_in_extracts_meridian_and_flatpak_scopes() {
 }
 
 #[test]
+fn unescape_systemd_unit_decodes_hex_and_preserves_invalid_sequences() {
+    use super::unescape_systemd_unit;
+
+    assert_eq!(unescape_systemd_unit("org.example.App"), "org.example.App");
+    assert_eq!(
+        unescape_systemd_unit("org.example.My\\x2dApp"),
+        "org.example.My-App"
+    );
+    assert_eq!(unescape_systemd_unit("caf\\xc3\\xa9"), "café");
+    assert_eq!(unescape_systemd_unit("bad\\xff"), "bad\\xff");
+    assert_eq!(unescape_systemd_unit("short\\x2"), "short\\x2");
+    assert_eq!(unescape_systemd_unit("nonhex\\xZZ"), "nonhex\\xZZ");
+    assert_eq!(unescape_systemd_unit("literal\\y2d"), "literal\\y2d");
+}
+
+#[test]
+fn parent_pid_reads_current_parent_and_parses_parenthesized_comm() {
+    use super::{parent_pid, parent_pid_in};
+
+    let pid = rustix::process::getpid().as_raw_nonzero().get();
+    let expected = rustix::process::getppid().map_or(0, |ppid| ppid.as_raw_nonzero().get());
+    assert_eq!(parent_pid(pid), Some(expected));
+    assert_eq!(parent_pid(0), None);
+    assert_eq!(parent_pid(-1), None);
+
+    assert_eq!(
+        parent_pid_in("1234 (my ) app (1)) S 567 1234 1234 0"),
+        Some(567)
+    );
+    assert_eq!(parent_pid_in("1234 malformed"), None);
+    assert_eq!(parent_pid_in("1234 (app) S"), None);
+    assert_eq!(parent_pid_in("1234 (app) S notanumber 1"), None);
+}
+
+#[test]
 fn app_id_rejects_unmounted_writable_symlink_mismatched_and_traversal_flatpak_info() {
     let process = host_proc_dir();
     std::fs::write(

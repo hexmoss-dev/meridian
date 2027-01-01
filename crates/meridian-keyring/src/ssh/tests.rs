@@ -17,10 +17,10 @@ fn refusing_others_leaves_room_for_the_user() {
 #[test]
 fn a_process_has_its_parent() {
     assert_eq!(
-        parent_of(rustix::process::getpid().as_raw_nonzero().get()),
+        meridian_desktop::access::parent_pid(rustix::process::getpid().as_raw_nonzero().get()),
         Some(rustix::process::getppid().map_or(0, |pid| pid.as_raw_nonzero().get()))
     );
-    assert_eq!(parent_of(-1), None);
+    assert_eq!(meridian_desktop::access::parent_pid(-1), None);
 }
 
 #[test]

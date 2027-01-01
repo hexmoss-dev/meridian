@@ -443,21 +443,8 @@ fn time_and_date() -> (String, String) {
     (time, date)
 }
 
-fn is_polkit_dismissed(error: &zbus::Error) -> bool {
-    let Some(name) = meridian_loop::bus::error_name(error) else {
-        return false;
-    };
-    if name.as_str().ends_with("NotAuthorizedDismissed") {
-        return true;
-    }
-    meridian_loop::bus::error_message(error).is_some_and(|text| {
-        let lower = text.to_ascii_lowercase();
-        lower.contains("dismissed") || lower.contains("canceled") || lower.contains("cancelled")
-    })
-}
-
 fn logind_refusal(power: Power, error: &zbus::Error) -> Option<String> {
-    if power == Power::All && is_polkit_dismissed(error) {
+    if power == Power::All && meridian_loop::bus::is_polkit_dismissed(error) {
         return None;
     }
     Some(if power == Power::Suspend {

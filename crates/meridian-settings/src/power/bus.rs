@@ -512,7 +512,7 @@ async fn apply_mode(
         )
         .await;
     if let Err(error) = set {
-        let dismissed = bus::is_dismissed(&error);
+        let dismissed = meridian_loop::bus::is_polkit_dismissed(&error);
         tracing::warn!("the power mode was not set to {mode}: {error}");
         let properties = bus::properties(&connection, PROFILES, PROFILES_PATH, PROFILES).await;
         return (
@@ -554,7 +554,7 @@ async fn apply_limit(
         }
     };
     if let Err(error) = ask_limit(&connection, device, on).await {
-        let dismissed = bus::is_dismissed(&error);
+        let dismissed = meridian_loop::bus::is_polkit_dismissed(&error);
         tracing::warn!("the battery's charge limit was not turned {on}: {error}");
         let properties = bus::properties(&connection, UPOWER, device, DEVICE).await;
         return (

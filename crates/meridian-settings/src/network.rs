@@ -169,7 +169,7 @@ impl Nm {
                 .await
             {
                 tracing::warn!("{interface} {method} failed: {error}");
-                if !bus::is_dismissed(&error) {
+                if !meridian_loop::bus::is_polkit_dismissed(&error) {
                     sender.send(Shown::Toast(failure));
                 }
             }
