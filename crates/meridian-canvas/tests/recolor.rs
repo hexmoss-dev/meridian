@@ -80,9 +80,20 @@ fn recolor_channels_roundtrip_on_wire_and_validate_bounds() {
     );
 }
 
+fn animate_color(node: u32, channel: Channel, target: [f32; 4], cookie: u32) -> Edit {
+    Edit::Animate(Animation {
+        node: id(node),
+        channel,
+        target,
+        velocity: None,
+        curve: Curve::Spring { response: 0.3 },
+        cookie,
+    })
+}
+
 #[test]
 fn rectangle_border_and_bottom_channels_animate_and_detect_option_transitions() {
-    let mut tree = Tree::default();
+    let mut tree: Tree = Tree::default();
     let mut effects = Vec::new();
     let plain_rect = Rectangle {
         rect: RECT,
@@ -101,14 +112,7 @@ fn rectangle_border_and_bottom_channels_animate_and_detect_option_transitions() 
     .expect("insert plain rect");
     assert_eq!(
         tree.apply(
-            Edit::Animate(Animation {
-                node: id(1),
-                channel: Channel::BorderColor,
-                target: [1.0; 4],
-                velocity: None,
-                curve: Curve::Spring { response: 0.3 },
-                cookie: 0,
-            }),
+            animate_color(1, Channel::BorderColor, [1.0; 4], 0),
             &mut effects,
         ),
         Err(Invalid::Channel(1))
@@ -142,26 +146,12 @@ fn rectangle_border_and_bottom_channels_animate_and_detect_option_transitions() 
 
     effects.clear();
     tree.apply(
-        Edit::Animate(Animation {
-            node: id(1),
-            channel: Channel::BorderColor,
-            target: [0.9, 0.8, 0.7, 0.5],
-            velocity: None,
-            curve: Curve::Spring { response: 0.3 },
-            cookie: 1,
-        }),
+        animate_color(1, Channel::BorderColor, [0.9, 0.8, 0.7, 0.5], 1),
         &mut effects,
     )
     .expect("animate border color");
     tree.apply(
-        Edit::Animate(Animation {
-            node: id(1),
-            channel: Channel::BottomColor,
-            target: [0.8, 0.7, 0.6, 0.9],
-            velocity: None,
-            curve: Curve::Spring { response: 0.3 },
-            cookie: 2,
-        }),
+        animate_color(1, Channel::BottomColor, [0.8, 0.7, 0.6, 0.9], 2),
         &mut effects,
     )
     .expect("animate bottom color");
@@ -195,7 +185,7 @@ fn rectangle_border_and_bottom_channels_animate_and_detect_option_transitions() 
 
 #[test]
 fn icon_palette_and_path_color_channels_animate() {
-    let mut tree = Tree::default();
+    let mut tree: Tree = Tree::default();
     let mut effects = Vec::new();
     let icon = NodeData::Icon(Icon {
         rect: RECT,
@@ -286,7 +276,10 @@ fn tinted_image_roundtrips_opcode_28_and_animates_color_channel() {
     };
     let untinted_wire = encode(std::slice::from_ref(&untinted));
     assert_eq!(untinted_wire[0], 22, "untinted images keep opcode 22");
-    assert_eq!(decode(&untinted_wire).expect("decode untinted"), [untinted.clone()]);
+    assert_eq!(
+        decode(&untinted_wire).expect("decode untinted"),
+        std::slice::from_ref(&untinted)
+    );
 
     let tinted = Edit::Node {
         id: id(2),
@@ -302,7 +295,10 @@ fn tinted_image_roundtrips_opcode_28_and_animates_color_channel() {
     };
     let tinted_wire = encode(std::slice::from_ref(&tinted));
     assert_eq!(tinted_wire[0], 28, "tinted images use opcode 28");
-    assert_eq!(decode(&tinted_wire).expect("decode tinted"), [tinted.clone()]);
+    assert_eq!(
+        decode(&tinted_wire).expect("decode tinted"),
+        std::slice::from_ref(&tinted)
+    );
 
     let bad_tint = Edit::Node {
         id: id(2),
@@ -323,7 +319,7 @@ fn tinted_image_roundtrips_opcode_28_and_animates_color_channel() {
         "a share is not from 0 to 1"
     );
 
-    let mut tree = Tree::default();
+    let mut tree: Tree = Tree::default();
     let mut effects = Vec::new();
     tree.apply(untinted, &mut effects).expect("insert untinted");
     tree.apply(tinted, &mut effects).expect("insert tinted");
