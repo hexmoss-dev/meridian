@@ -28,14 +28,18 @@ use std::{
 pub use futures_util::Stream;
 use futures_util::StreamExt;
 
-use crate::sender::{Sender, Task};
+use crate::{
+    app::Context,
+    sender::{Sender, Task},
+};
 
 /// Work telling a component messages for as long as the component lists
 /// it.
 #[must_use]
 pub struct Subscription<M> {
     identity: Identity,
-    start: Box<dyn FnOnce(Sender<M>) -> Box<dyn Any>>,
+    paused: bool,
+    start: Box<dyn FnOnce(Sender<M>, bool) -> Box<dyn Any>>,
 }
 
 struct Identity {
@@ -116,7 +120,8 @@ impl<M: 'static> Subscription<M> {
                 made: vec![made],
                 data: Rc::clone(&data) as Rc<dyn Data>,
             },
-            start: Box::new(move |sender| Box::new(start(D::clone(&data), sender))),
+            paused: false,
+            start: Box::new(move |sender, _| Box::new(start(D::clone(&data), sender))),
         }
     }
 
@@ -130,12 +135,14 @@ impl<M: 'static> Subscription<M> {
         plain::<F>();
         let Self {
             mut identity,
+            paused,
             start,
         } = self;
         identity.made.push(TypeId::of::<F>());
         Subscription {
             identity,
-            start: Box::new(move |sender: Sender<N>| start(sender.map(told))),
+            paused,
+            start: Box::new(move |sender: Sender<N>, resumed| start(sender.map(told), resumed)),
         }
     }
 
@@ -151,24 +158,63 @@ impl<M: 'static> Subscription<M> {
         plain::<F>();
         let Self {
             mut identity,
+            paused,
             start,
         } = self;
         identity.made.push(TypeId::of::<F>());
         identity.data = Rc::new(MappedData(identity.data, data.clone()));
         Subscription {
             identity,
-            start: Box::new(move |sender: Sender<N>| {
-                start(sender.map(move |message| told(&data, message)))
+            paused,
+            start: Box::new(move |sender: Sender<N>, resumed| {
+                start(sender.map(move |message| told(&data, message)), resumed)
             }),
         }
     }
 }
 
+impl Subscription<Instant> {
+    /// Tells the time every `period` while `cx` is visible, pausing the timer
+    /// while [`Context::suspended`] is `true` and resuming once the window is
+    /// visible again.
+    pub fn every_while_visible(cx: &Context, period: Duration) -> Self {
+        every_paced(period, cx.suspended(), false)
+    }
+
+    /// Tells the time every `period` while `cx` is visible, pausing the timer
+    /// while [`Context::suspended`] is `true` and delivering one immediate
+    /// catch-up tick whenever the window transitions back to visible.
+    pub fn every_while_visible_with_catch_up(cx: &Context, period: Duration) -> Self {
+        every_paced(period, cx.suspended(), true)
+    }
+}
+
+fn start_every_timer(period: Duration, sender: Sender<Instant>) -> meridian_loop::Source {
+    meridian_loop::every(period, move || sender.send(Instant::now()))
+}
+
+struct EveryWhileVisible;
+
+fn every_paced(period: Duration, suspended: bool, catch_up: bool) -> Subscription<Instant> {
+    let data = Rc::new((period, catch_up));
+    Subscription {
+        identity: Identity {
+            made: vec![TypeId::of::<EveryWhileVisible>()],
+            data: Rc::clone(&data) as Rc<dyn Data>,
+        },
+        paused: suspended,
+        start: Box::new(move |sender, resumed| {
+            if resumed && catch_up {
+                sender.send(Instant::now());
+            }
+            Box::new(start_every_timer(period, sender))
+        }),
+    }
+}
+
 /// Tells the time every `period`.
 pub fn every(period: Duration) -> Subscription<Instant> {
-    Subscription::new(period, |period, sender| {
-        meridian_loop::every(period, move || sender.send(Instant::now()))
-    })
+    Subscription::new(period, start_every_timer)
 }
 
 /// Tells each time the wall clock turns a whole minute, and whenever the
@@ -237,8 +283,13 @@ pub fn files(paths: impl IntoIterator<Item = impl Into<PathBuf>>) -> Subscriptio
     })
 }
 
+enum Entry {
+    Active(Box<dyn Any>),
+    Paused,
+}
+
 pub(crate) struct Subscribed {
-    running: Vec<(Identity, Box<dyn Any>)>,
+    running: Vec<(Identity, Entry)>,
     #[cfg(debug_assertions)]
     warned_duplicate: bool,
 }
@@ -269,14 +320,22 @@ impl Subscribed {
                 }
                 continue;
             }
-            let kept = match running
+            let previous = running
                 .iter()
                 .position(|(kept, _)| *kept == subscription.identity)
-            {
-                Some(at) => running.swap_remove(at),
-                None => (subscription.identity, (subscription.start)(sender.clone())),
+                .map(|at| running.swap_remove(at).1);
+            let next = match (previous, subscription.paused) {
+                (_, true) => Entry::Paused,
+                (Some(Entry::Active(active)), false) => Entry::Active(active),
+                (Some(Entry::Paused), false) => {
+                    Entry::Active((subscription.start)(sender.clone(), true))
+                }
+                (None, false) => Entry::Active((subscription.start)(sender.clone(), false)),
             };
-            self.running.push(kept);
+            self.running.push((subscription.identity, next));
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

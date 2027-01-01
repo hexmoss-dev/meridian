@@ -51,6 +51,25 @@ Returning an empty `Vec` stops the timer on pause or reset:
 {{#include ../../../crates/meridian-toolkit-book/src/bin/timer.rs:subscriptions}}
 ```
 
+`subscription::every` keeps firing while the window is hidden, which fits a
+countdown that must reach zero in the background. For periodic UI refreshes or
+polling that should stop while the window is hidden, minimized, or on another
+workspace (`cx.suspended()` is `true`), use `Subscription::every_while_visible`:
+
+```rust,ignore
+fn subscriptions(&self, cx: &Context) -> Vec<Subscription<Message>> {
+    vec![
+        Subscription::every_while_visible(cx, Duration::from_secs(2))
+            .map(|_| Message::Refresh),
+    ]
+}
+```
+
+When the window is suspended, the runtime cancels the timer until visibility
+returns. Use `Subscription::every_while_visible_with_catch_up(cx, period)` when
+a view should receive one immediate tick upon returning from suspension before
+resuming normal periodic ticks.
+
 ## Body
 
 - `toggle_group` groups the preset choices into one segmented control.
