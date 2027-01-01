@@ -6,8 +6,8 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -58,6 +58,22 @@ pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, ExtSessionLockManagerV1, _>(VERSION, Manager);
 }
 
+#[derive(Debug)]
+struct LockDepthGuard(Arc<AtomicUsize>);
+
+impl LockDepthGuard {
+    fn acquire(depth: &Arc<AtomicUsize>) -> Self {
+        depth.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(depth))
+    }
+}
+
+impl Drop for LockDepthGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// The session while it is locked.
 #[derive(Debug)]
 pub struct Locked {
@@ -71,6 +87,7 @@ pub struct Locked {
     asked: Instant,
     shown: Option<Animated>,
     spring: Spring,
+    _depth: Option<LockDepthGuard>,
 }
 
 #[derive(Debug)]
@@ -204,12 +221,17 @@ impl State {
             asked: now,
             shown: at_once.then(|| Animated::at(1.0)),
             spring: animations.spring_calm(Spring::SMOOTH),
+            _depth: (!monitors_only).then(|| LockDepthGuard::acquire(&self.lock_depth)),
         });
         if monitors_only {
             self.light_monitors();
             self.tty_refresh_policy();
             return;
         }
+        self.clear_session_input(now);
+    }
+
+    fn clear_session_input(&mut self, now: Instant) {
         self.pressed_button = None;
         self.closing_press = None;
         if let Some(repeat) = self.shell_actions.repeat.take() {
@@ -221,6 +243,8 @@ impl State {
         self.shell.snap_layouts = None;
         self.shell.snap_layouts_leaving = None;
         self.give_input_back(None);
+        self.eis_release_non_stream();
+        self.clear_control_selections();
         self.close_overview(None);
         self.close_switcher(false);
         self.cancel_touches();
@@ -258,12 +282,16 @@ impl State {
             .locked
             .take()
             .is_some_and(|locked| locked.monitors_only);
+        if !monitors_only {
+            self.sync_control_selections();
+        }
         self.unlocked_with_stream(monitors_only);
         self.repoint(InputTime::now());
         self.sync_startup_cursor(Instant::now());
         self.update_keyboard_focus();
         self.prioritize(self.focused());
         self.tty_refresh_policy();
+        self.queue_frame();
     }
 
     pub(crate) fn lock_on_monitors(&self) -> Option<WlSurface> {

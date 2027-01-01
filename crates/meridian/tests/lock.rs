@@ -982,3 +982,568 @@ fn locked_session_blocks_activation_foreign_toplevel_and_pick() {
         "first window must not steal focus while locked"
     );
 }
+
+struct LiveEis {
+    context: reis::ei::Context,
+    converter: reis::event::EiEventConverter,
+    devices: Vec<reis::event::Device>,
+    sequence: u32,
+    _session: (
+        wayland_client::Connection,
+        meridian_protocols::eis::client::meridian_eis_session_v1::MeridianEisSessionV1,
+    ),
+}
+
+enum EisAsk {
+    Waiting,
+    Given(std::os::fd::OwnedFd),
+    Failed,
+}
+
+impl
+    wayland_client::Dispatch<
+        meridian_protocols::eis::client::meridian_eis_session_v1::MeridianEisSessionV1,
+        (),
+    > for EisAsk
+{
+    fn event(
+        asking: &mut Self,
+        _: &meridian_protocols::eis::client::meridian_eis_session_v1::MeridianEisSessionV1,
+        event: meridian_protocols::eis::client::meridian_eis_session_v1::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        use meridian_protocols::eis::client::meridian_eis_session_v1::Event;
+        match event {
+            Event::Connection { fd } => *asking = Self::Given(fd),
+            Event::Failed => *asking = Self::Failed,
+            _ => {}
+        }
+    }
+}
+
+impl wayland_client::Dispatch<meridian_protocols::eis::client::meridian_eis_v1::MeridianEisV1, ()>
+    for EisAsk
+{
+    fn event(
+        _: &mut Self,
+        _: &meridian_protocols::eis::client::meridian_eis_v1::MeridianEisV1,
+        _: meridian_protocols::eis::client::meridian_eis_v1::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_client::protocol::wl_registry::WlRegistry,
+        wayland_client::globals::GlobalListContents,
+    > for EisAsk
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+fn open_live_eis_session(
+    stream: std::os::unix::net::UnixStream,
+    granted: support::eis::Granted,
+    targets: &[support::eis::Target<'_>],
+) -> (
+    wayland_client::Connection,
+    meridian_protocols::eis::client::meridian_eis_session_v1::MeridianEisSessionV1,
+    std::os::fd::OwnedFd,
+) {
+    use meridian_protocols::eis::client::meridian_eis_v1::MeridianEisV1;
+    use wayland_client::{Connection, globals::registry_queue_init};
+
+    let connection = Connection::from_socket(stream).expect("connection");
+    let (globals, mut queue) = registry_queue_init::<EisAsk>(&connection).expect("globals");
+    let handle = queue.handle();
+    let manager: MeridianEisV1 = globals.bind(&handle, 1..=1, ()).expect("meridian_eis_v1");
+    let session = manager.create_session(granted, &handle, ());
+    for target in targets {
+        match target {
+            support::eis::Target::Output(name, mapping) => {
+                session.add_output((*name).to_owned(), (*mapping).to_owned());
+            }
+            support::eis::Target::Toplevel(id, mapping) => {
+                session.add_toplevel((*id).to_owned(), (*mapping).to_owned());
+            }
+        }
+    }
+    session.connect();
+    let mut asking = EisAsk::Waiting;
+    while matches!(asking, EisAsk::Waiting) {
+        queue.blocking_dispatch(&mut asking).expect("connect");
+    }
+    let EisAsk::Given(fd) = asking else {
+        panic!("EIS connect failed");
+    };
+    (connection, session, fd)
+}
+
+impl LiveEis {
+    fn connect(
+        stream: std::os::unix::net::UnixStream,
+        granted: support::eis::Granted,
+        targets: &[support::eis::Target<'_>],
+    ) -> Self {
+        use reis::ei::{self, handshake::ContextType};
+        use reis::event::EiEventConverter;
+
+        let (connection, session, fd) = open_live_eis_session(stream, granted, targets);
+        let context = ei::Context::new(std::os::unix::net::UnixStream::from(fd)).expect("ei");
+        let handshake =
+            reis::handshake::ei_handshake_blocking(&context, "lock-test", ContextType::Sender)
+                .expect("handshake");
+        let mut live = Self {
+            converter: EiEventConverter::new(&context, handshake),
+            context,
+            devices: Vec::new(),
+            sequence: 0,
+            _session: (connection, session),
+        };
+        live.wait_for_devices();
+        live.sync();
+        live
+    }
+
+    fn poll_once(&mut self) -> bool {
+        use reis::{PendingRequestResult, enumflags2::BitFlags, event::EiEvent};
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+        let mut fds = [PollFd::new(&self.context, PollFlags::IN)];
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: 20_000_000,
+        };
+        if poll(&mut fds, Some(&timeout)).unwrap_or(0) > 0 {
+            let _ = self.context.read();
+        }
+        while let Some(PendingRequestResult::Request(event)) = self.context.pending_event() {
+            self.converter.handle_event(event).expect("ei event");
+        }
+        let mut bound = false;
+        while let Some(event) = self.converter.next_event() {
+            match event {
+                EiEvent::SeatAdded(added) => {
+                    added.seat.bind_capabilities(BitFlags::all());
+                    bound = true;
+                }
+                EiEvent::DeviceAdded(added) => self.devices.push(added.device),
+                _ => {}
+            }
+        }
+        let _ = self.context.flush();
+        bound
+    }
+
+    fn wait_for_devices(&mut self) {
+        let mut bound = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while (!bound || self.devices.is_empty()) && std::time::Instant::now() < deadline {
+            bound |= self.poll_once();
+        }
+    }
+
+    fn sync(&mut self) {
+        use std::{cell::Cell, rc::Rc};
+
+        let done = Rc::new(Cell::new(false));
+        let callback = self.converter.connection().connection().sync(1);
+        let told = Rc::clone(&done);
+        self.converter
+            .add_callback_handler(callback, move |_| told.set(true));
+        let _ = self.context.flush();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !done.get() {
+            assert!(std::time::Instant::now() < deadline, "EIS sync timed out");
+            self.poll_once();
+        }
+    }
+
+    fn device(&self, capability: reis::event::DeviceCapability) -> reis::event::Device {
+        self.devices
+            .iter()
+            .find(|device| device.has_capability(capability))
+            .cloned()
+            .expect("device with capability")
+    }
+
+    fn start_device(&mut self, device: &reis::event::Device) {
+        let serial = self.converter.connection().serial();
+        self.sequence += 1;
+        device.device().start_emulating(serial, self.sequence);
+    }
+
+    fn frame(&self, device: &reis::event::Device) {
+        let serial = self.converter.connection().serial();
+        device.device().frame(serial, 0);
+    }
+}
+
+struct LiveEisDevices {
+    kb: reis::event::Device,
+    text: reis::event::Device,
+    rel_ptr: reis::event::Device,
+    abs_ptr: reis::event::Device,
+    touch: reis::event::Device,
+}
+
+impl LiveEisDevices {
+    fn from_live(live: &LiveEis) -> Self {
+        use reis::event::DeviceCapability;
+        Self {
+            kb: live.device(DeviceCapability::Keyboard),
+            text: live.device(DeviceCapability::Text),
+            rel_ptr: live.device(DeviceCapability::Pointer),
+            abs_ptr: live.device(DeviceCapability::PointerAbsolute),
+            touch: live.device(DeviceCapability::Touch),
+        }
+    }
+}
+
+fn hold_all_eis_inputs(live: &mut LiveEis, devs: &LiveEisDevices, inside: (f32, f32)) {
+    use reis::ei;
+
+    const BTN_LEFT: u32 = 272;
+    const KEY_LEFTSHIFT: u32 = 42;
+
+    live.start_device(&devs.abs_ptr);
+    devs.abs_ptr
+        .interface::<ei::PointerAbsolute>()
+        .expect("abs")
+        .motion_absolute(inside.0, inside.1);
+    live.frame(&devs.abs_ptr);
+    live.start_device(&devs.kb);
+    devs.kb
+        .interface::<ei::Keyboard>()
+        .expect("kb")
+        .key(KEY_LEFTSHIFT, ei::keyboard::KeyState::Press);
+    live.frame(&devs.kb);
+    live.start_device(&devs.text);
+    devs.text
+        .interface::<ei::Text>()
+        .expect("text")
+        .keysym(u32::from(b'b'), ei::keyboard::KeyState::Press);
+    live.frame(&devs.text);
+    live.start_device(&devs.rel_ptr);
+    devs.rel_ptr
+        .interface::<ei::Button>()
+        .expect("btn")
+        .button(BTN_LEFT, ei::button::ButtonState::Press);
+    live.frame(&devs.rel_ptr);
+    live.start_device(&devs.touch);
+    devs.touch
+        .interface::<ei::Touchscreen>()
+        .expect("touch")
+        .down(1, inside.0 + 10.0, inside.1 + 10.0);
+    live.frame(&devs.touch);
+    live.sync();
+}
+
+fn send_locked_eis_burst(live: &mut LiveEis, devs: &LiveEisDevices, inside: (f32, f32)) {
+    use reis::ei;
+
+    const BTN_LEFT: u32 = 272;
+    const KEY_A: u32 = 30;
+
+    let keyboard = devs.kb.interface::<ei::Keyboard>().expect("kb");
+    keyboard.key(KEY_A, ei::keyboard::KeyState::Press);
+    keyboard.key(KEY_A, ei::keyboard::KeyState::Released);
+    live.frame(&devs.kb);
+    devs.text
+        .interface::<ei::Text>()
+        .expect("text")
+        .utf8("secret");
+    live.frame(&devs.text);
+    devs.rel_ptr
+        .interface::<ei::Pointer>()
+        .expect("rel")
+        .motion_relative(25.0, 15.0);
+    let buttons = devs.rel_ptr.interface::<ei::Button>().expect("btn");
+    buttons.button(BTN_LEFT, ei::button::ButtonState::Press);
+    buttons.button(BTN_LEFT, ei::button::ButtonState::Released);
+    live.frame(&devs.rel_ptr);
+    let touchscreen = devs.touch.interface::<ei::Touchscreen>().expect("touch");
+    touchscreen.down(2, inside.0, inside.1);
+    touchscreen.up(2);
+    live.frame(&devs.touch);
+    live.sync();
+}
+
+fn assert_held_eis_active(client: &Running) {
+    use support::heard::{Pointing, Touching};
+
+    const BTN_LEFT: u32 = 272;
+    const KEY_LEFTSHIFT: u32 = 42;
+
+    client.heard().wait_for("held key", |heard| {
+        *heard
+            == Heard::Key {
+                code: KEY_LEFTSHIFT,
+                pressed: true,
+            }
+    });
+    client.heard().wait_for("held button", |heard| {
+        *heard
+            == Heard::Pointer(Pointing::Button {
+                button: BTN_LEFT,
+                pressed: true,
+            })
+    });
+    client.heard().wait_for("held touch", |heard| {
+        matches!(heard, Heard::Touch(Touching::Down { .. }))
+    });
+}
+
+fn assert_held_eis_released(client: &Running, mark: usize) {
+    use support::heard::{Pointing, Touching};
+
+    const BTN_LEFT: u32 = 272;
+    const KEY_LEFTSHIFT: u32 = 42;
+
+    let released = client.heard().heard().split_off(mark);
+    assert!(
+        released.contains(&Heard::Key {
+            code: KEY_LEFTSHIFT,
+            pressed: false,
+        }),
+        "held EIS key must be released on lock: {released:?}"
+    );
+    assert!(
+        released.contains(&Heard::Pointer(Pointing::Button {
+            button: BTN_LEFT,
+            pressed: false,
+        })),
+        "held EIS button must be released on lock: {released:?}"
+    );
+    assert!(
+        released.contains(&Heard::Touch(Touching::Cancel)),
+        "held EIS touch must be cancelled on lock: {released:?}"
+    );
+}
+
+#[test]
+fn non_stream_eis_input_is_dropped_while_locked_and_held_input_is_released_on_lock() {
+    use reis::ei;
+    use support::eis::Granted;
+
+    const KEY_A: u32 = 30;
+
+    let session = Session::start();
+    let (client, window) =
+        session.open_window(Solid::new("probe", BLUE).size(400, 300).hearing_pointer());
+    session.move_window(window.id, 100, 100);
+    session.focus(window.id);
+    session.settle();
+    let info = session.window(window.id);
+    let inside = ((info.x + 80) as f32, (info.y + info.height - 80) as f32);
+
+    let mut live = LiveEis::connect(
+        session.connect(),
+        Granted::Keyboard | Granted::Pointer | Granted::Touchscreen,
+        &[],
+    );
+    let devs = LiveEisDevices::from_live(&live);
+    hold_all_eis_inputs(&mut live, &devs, inside);
+    session.settle();
+    assert_held_eis_active(&client);
+
+    let release_mark = client.heard().mark();
+    let locker = Locker::lock(session.connect(), AMBER);
+    locker.wait_locked();
+    wait_shown(&session, rgb(AMBER));
+    session.settle();
+    assert_held_eis_released(&client, release_mark);
+
+    let lock_mark = locker.heard().mark();
+    let app_mark = client.heard().mark();
+    send_locked_eis_burst(&mut live, &devs, inside);
+    session.settle();
+    let lock_heard = locker.heard().heard().split_off(lock_mark);
+    assert!(
+        !lock_heard
+            .iter()
+            .any(|event| matches!(event, Locking::Key(_) | Locking::Button)),
+        "non-stream EIS input reached the lock screen: {lock_heard:?}"
+    );
+    let app_heard = client.heard().heard().split_off(app_mark);
+    assert!(
+        !app_heard.iter().any(|event| matches!(
+            event,
+            Heard::Key { .. } | Heard::Text(_) | Heard::Pointer(_) | Heard::Touch(_)
+        )),
+        "non-stream EIS input reached the app while locked: {app_heard:?}"
+    );
+
+    locker.unlock();
+    session.settle();
+    let after_mark = client.heard().mark();
+    let keyboard = devs.kb.interface::<ei::Keyboard>().expect("kb");
+    keyboard.key(KEY_A, ei::keyboard::KeyState::Press);
+    keyboard.key(KEY_A, ei::keyboard::KeyState::Released);
+    live.frame(&devs.kb);
+    live.sync();
+    client
+        .heard()
+        .wait_since(after_mark, "key after unlock", |heard| {
+            *heard
+                == Heard::Key {
+                    code: KEY_A,
+                    pressed: true,
+                }
+        });
+}
+
+#[test]
+fn stream_display_eis_works_while_locked_and_non_stream_eis_is_blocked() {
+    use support::{
+        eis::{Emulator, Granted, Target},
+        frames::{Taker, Told},
+    };
+
+    const KEY_A: u32 = 30;
+    const KEY_B: u32 = 48;
+
+    let session = Session::start();
+    let _window = session.open_window(Solid::new("stream-app", BLUE));
+    let taker = Taker::take_session(session.connect(), (1280, 720), 60_000, 120);
+    let told = taker.client.heard().wait_for("stream ready", |told| {
+        matches!(told, Told::Done | Told::Stopped)
+    });
+    assert_eq!(told, Told::Done);
+    session.settle();
+
+    let mut stream_eis = Emulator::connect(
+        session.connect(),
+        Granted::Keyboard | Granted::Pointer,
+        &[Target::Output("STREAM-1", "stream")],
+    );
+    let mut remote_eis =
+        Emulator::connect(session.connect(), Granted::Keyboard | Granted::Pointer, &[]);
+
+    let locker = Locker::lock_in(session.connect(), AMBER, Manner::FollowsDisplays);
+    locker.wait_locked();
+    session.settle();
+
+    let mark = locker.heard().mark();
+    assert!(remote_eis.tap(KEY_B));
+    assert!(remote_eis.click(support::BTN_LEFT));
+    session.settle();
+    let from_remote = locker.heard().heard().split_off(mark);
+    assert!(
+        !from_remote
+            .iter()
+            .any(|event| matches!(event, Locking::Key(KEY_B) | Locking::Button)),
+        "non-stream EIS reached stream lock screen: {from_remote:?}"
+    );
+
+    assert!(stream_eis.tap(KEY_A));
+    assert!(stream_eis.click(support::BTN_LEFT));
+    locker
+        .heard()
+        .wait_since(mark, "stream EIS key on lock", |event| {
+            *event == Locking::Key(KEY_A)
+        });
+    locker
+        .heard()
+        .wait_since(mark, "stream EIS click on lock", |event| {
+            *event == Locking::Button
+        });
+}
+
+fn assert_data_control_blocked_while_locked(
+    session: &Session,
+    reader: &support::clipboard::Controller,
+) {
+    use std::io::Read as _;
+    use support::clipboard::{Controller, Held};
+
+    let mut read_end = std::fs::File::from(reader.ask_again(1).pop().expect("pipe"));
+    let mut leaked = String::new();
+    read_end.read_to_string(&mut leaked).expect("read EOF");
+    assert!(
+        leaked.is_empty(),
+        "stale data-control offer leaked bytes while locked: {leaked:?}"
+    );
+
+    let locked_writer = Controller::new(session.connect());
+    let locked_reader = Controller::new(session.connect());
+    locked_writer.set("poisoned", false);
+    session.settle();
+    assert!(
+        !locked_reader
+            .heard()
+            .heard()
+            .iter()
+            .any(|held| matches!(held, Held::Clipboard(Some(_)))),
+        "new data-control client received selection while locked: {:?}",
+        locked_reader.heard().heard()
+    );
+}
+
+#[test]
+fn data_control_withholds_offers_and_rejects_reads_and_writes_while_locked() {
+    use support::clipboard::{Controller, Held, wlr_clipboard};
+
+    let session = Session::start();
+    let writer = Controller::new(session.connect());
+    let reader = Controller::new(session.connect());
+    let wlr_reader = wlr_clipboard(session.connect());
+    writer.set("before-lock", false);
+    reader.heard().wait_for("ext before lock", |held| {
+        *held == Held::Clipboard(Some("before-lock".to_owned()))
+    });
+    wlr_reader.heard().wait_for("wlr before lock", |held| {
+        *held == Held::Clipboard(Some("before-lock".to_owned()))
+    });
+
+    let clear_mark = reader.heard().mark();
+    let wlr_clear_mark = wlr_reader.heard().mark();
+    let locker = Locker::lock(session.connect(), AMBER);
+    locker.wait_locked();
+    wait_shown(&session, rgb(AMBER));
+    reader
+        .heard()
+        .wait_since(clear_mark, "ext clipboard cleared on lock", |held| {
+            *held == Held::Clipboard(None)
+        });
+    wlr_reader
+        .heard()
+        .wait_since(wlr_clear_mark, "wlr clipboard cleared on lock", |held| {
+            *held == Held::Clipboard(None)
+        });
+    assert_data_control_blocked_while_locked(&session, &reader);
+
+    let restore_mark = reader.heard().mark();
+    let wlr_restore_mark = wlr_reader.heard().mark();
+    locker.unlock();
+    session.settle();
+    reader
+        .heard()
+        .wait_since(restore_mark, "ext clipboard restored on unlock", |held| {
+            *held == Held::Clipboard(Some("before-lock".to_owned()))
+        });
+    wlr_reader.heard().wait_since(
+        wlr_restore_mark,
+        "wlr clipboard restored on unlock",
+        |held| *held == Held::Clipboard(Some("before-lock".to_owned())),
+    );
+    writer.set("after-unlock", false);
+    reader
+        .heard()
+        .wait_since(restore_mark, "ext clipboard updated after unlock", |held| {
+            *held == Held::Clipboard(Some("after-unlock".to_owned()))
+        });
+}

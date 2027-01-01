@@ -217,6 +217,7 @@ impl State {
             loop_handle: handle,
             started: Instant::now(),
             clients: Arc::default(),
+            lock_depth: Arc::default(),
             last_frame: Instant::now(),
             next_frame: Some(Instant::now()),
             frame_asked: None,
