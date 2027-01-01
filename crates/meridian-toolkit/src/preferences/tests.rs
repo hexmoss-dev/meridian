@@ -770,3 +770,257 @@ fn settings_dialog_scroll_views_emit_vertical_edge_fade_while_plain_scroll_stays
         "SettingsDialog subpage scroll must emit 16 px vertical edge fade: {subpage_fades:?}"
     );
 }
+
+#[test]
+fn settings_dialog_into_extra_window_configures_transient_window_chrome_and_size() {
+    let default_win = settings_dialog("Preferences", ())
+        .page("General", [section("Appearance").rows([label("Theme")])])
+        .into_extra_window("prefs");
+    assert!(default_win.parent_main);
+    assert_eq!(default_win.window_menu, Some(false));
+    assert_eq!(default_win.options.title, "Preferences");
+    assert_eq!(
+        default_win.options.size,
+        (
+            dialog::SETTINGS_DIALOG_WIDTH.round() as u32,
+            dialog::SETTINGS_DIALOG_MOST.round() as u32 + crate::app_window::TOOLBAR.round() as u32,
+        )
+    );
+
+    let custom_win = settings_dialog("Audio Settings", ())
+        .width(520.0)
+        .max_height(400.0)
+        .into_extra_window("audio-prefs")
+        .modal(true);
+    assert!(custom_win.options.modal);
+    assert_eq!(
+        custom_win.options.size,
+        (520, 400 + crate::app_window::TOOLBAR.round() as u32)
+    );
+
+    let fallback_win = settings_dialog("Fallback", ())
+        .width(f32::NAN)
+        .max_height(-10.0)
+        .into_extra_window("fallback-prefs");
+    assert_eq!(
+        fallback_win.options.size,
+        (
+            dialog::SETTINGS_DIALOG_WIDTH.round() as u32,
+            dialog::SETTINGS_DIALOG_MOST.round() as u32 + crate::app_window::TOOLBAR.round() as u32,
+        )
+    );
+}
+
+#[test]
+fn settings_dialog_into_extra_window_drives_tabs_search_subpage_and_close_from_compact_main() {
+    use crate::{
+        App, Body, Context, ExtraWindow, Page, button, rows::list_row, testing::AppDriver,
+    };
+
+    #[derive(Clone)]
+    enum Msg {
+        OpenPrefs,
+        ClosePrefs,
+        Search(String),
+        OpenSub,
+        BackSub,
+    }
+
+    struct CompactApp {
+        prefs_open: bool,
+        query: String,
+        subpage: bool,
+    }
+
+    impl App for CompactApp {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            match msg {
+                Msg::OpenPrefs => self.prefs_open = true,
+                Msg::ClosePrefs => {
+                    self.prefs_open = false;
+                    self.subpage = false;
+                    self.query.clear();
+                }
+                Msg::Search(query) => self.query = query,
+                Msg::OpenSub => self.subpage = true,
+                Msg::BackSub => self.subpage = false,
+            }
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Msg> {
+            Body::page(
+                Page::new(button("Open Preferences").on_press(Msg::OpenPrefs)).title("Mini Player"),
+            )
+            .window_max_size(420, 220)
+        }
+
+        fn windows(&self) -> Vec<ExtraWindow<Msg>> {
+            if !self.prefs_open {
+                return Vec::new();
+            }
+            let mut dlg = settings_dialog("Preferences", Msg::ClosePrefs)
+                .page(
+                    "General",
+                    [section("Appearance").rows([list_row("Theme").on_press(Msg::OpenSub)])],
+                )
+                .page(
+                    "Audio",
+                    [section("Playback").rows([list_row("Output Device")])],
+                )
+                .search(self.query.clone(), Msg::Search);
+            if self.subpage {
+                dlg = dlg.subpage("Theme Details", Msg::BackSub, label("Accent Color"));
+            }
+            vec![dlg.into_extra_window("preferences")]
+        }
+    }
+
+    let mut driver = AppDriver::with_size(420.0, 220.0, |_| CompactApp {
+        prefs_open: false,
+        query: String::new(),
+        subpage: false,
+    });
+    assert_eq!(driver.window_count(), 1);
+
+    driver.press("Open Preferences");
+    assert_eq!(driver.window_count(), 2);
+    assert!(driver.shows("Theme"));
+    assert!(!driver.shows("Output Device"));
+
+    // Uncontrolled tab switching inside the transient settings window.
+    driver.press("Audio");
+    assert!(driver.shows("Output Device"));
+    assert!(!driver.shows("Theme"));
+    driver.press("General");
+    assert!(driver.shows("Theme"));
+
+    // Escape clears active search before closing the transient window.
+    driver.send(Msg::Search("output".to_owned()));
+    assert!(driver.shows("Output Device"));
+    assert!(!driver.shows("Theme"));
+    driver.focus(&crate::i18n::tr!("search"));
+    driver.shortcut("Escape");
+    assert!(driver.with(|app| app.prefs_open && app.query.is_empty()));
+    assert_eq!(driver.window_count(), 2);
+
+    // Escape leaves an open subpage before closing the transient window.
+    driver.press("Theme");
+    assert!(driver.shows("Accent Color"));
+    driver.focus(&crate::i18n::tr!("back"));
+    driver.shortcut("Escape");
+    assert!(driver.with(|app| app.prefs_open && !app.subpage));
+    assert_eq!(driver.window_count(), 2);
+
+    // Escape on the root settings page closes the window through `close`.
+    driver.focus("Theme");
+    driver.shortcut("Escape");
+    assert!(driver.with(|app| !app.prefs_open));
+    assert_eq!(driver.window_count(), 1);
+
+    // Reopening under the same key succeeds and Ctrl+W closes cleanly via Body::on_close.
+    driver.press("Open Preferences");
+    assert_eq!(driver.window_count(), 2);
+    driver.focus("Theme");
+    driver.shortcut("<Control>w");
+    assert!(driver.with(|app| !app.prefs_open));
+    assert_eq!(driver.window_count(), 1);
+}
+
+#[test]
+fn settings_dialog_into_body_omits_window_menu_and_keeps_scroll_fade_and_window_corners() {
+    use meridian_canvas::{Edit, NodeData};
+    use meridian_style::{Choices, Style};
+
+    use crate::{
+        About,
+        app_window::{AppWindow, AppWindowMessage},
+        draw::{drawn, drawn_edits},
+        surface::WindowOptions,
+        tree::{Scrolled, Shown},
+    };
+
+    fn find_vertical_scroll<M>(node: &Node<M>) -> Option<&Scrolled> {
+        if let Shown::Scroll(scrolled) = &node.shown
+            && scrolled.axis == Axis::Down
+        {
+            return Some(scrolled);
+        }
+        node.children.iter().find_map(find_vertical_scroll)
+    }
+
+    fn has_window_menu<M>(node: &Node<M>) -> bool {
+        if node.key == Some(Key::of("menu")) {
+            return true;
+        }
+        node.children.iter().any(has_window_menu)
+    }
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(|_| {});
+    let win = AppWindow::on_run(None, About::default(), &run);
+    let rows = (0..12).map(|i| crate::list_row(format!("Option {i}")));
+    let body = settings_dialog("Preferences", ())
+        .page("General", [section("Items").rows(rows)])
+        .page("Advanced", [section("Extra").rows([label("Detail")])])
+        .into_body();
+    let surface = win.managed_window(
+        Key::of("prefs"),
+        WindowOptions::new().title("Preferences").size(640, 604),
+        body,
+        run,
+        Rc::new(|| {}),
+        1.5,
+    );
+    let style = Style::new(Choices {
+        corner_scale: 1.5,
+        ..Choices::default()
+    });
+    let view = surface.into_root().styled_in(&style);
+    let root = drawn(view, 640.0, 604.0);
+
+    let scroll = find_vertical_scroll(&root).expect("settings body vertical scroll");
+    let expected_corner = meridian_style::WINDOW_RADIUS * 1.5;
+    assert!(
+        (scroll.bar_ends.1 - expected_corner).abs() < 1e-4,
+        "window settings body scrollbar must clear scaled WINDOW_RADIUS ({expected_corner}), got {:?}",
+        scroll.bar_ends
+    );
+
+    assert!(
+        !has_window_menu(&root),
+        "SettingsDialog::into_body must omit the built-in window menu button"
+    );
+
+    let run2: Rc<dyn Fn(AppWindowMessage)> = Rc::new(|_| {});
+    let win2 = AppWindow::on_run(None, About::default(), &run2);
+    let body2 = settings_dialog("Preferences", ())
+        .page(
+            "General",
+            [section("Items").rows((0..12).map(|i| crate::list_row(format!("Row {i}"))))],
+        )
+        .into_body();
+    let surface2 = win2.managed_window(
+        Key::of("prefs2"),
+        WindowOptions::new().title("Preferences").size(640, 400),
+        body2,
+        run2,
+        Rc::new(|| {}),
+        1.0,
+    );
+    let edits = drawn_edits(surface2.into_root(), 640.0, 400.0);
+    let has_fade = edits.iter().any(|edit| {
+        matches!(
+            edit,
+            Edit::Node {
+                node: NodeData::Group(group),
+                ..
+            } if group.clip.is_some_and(|clip| (clip.fade.y - 16.0).abs() < 1e-4)
+        )
+    });
+    assert!(
+        has_fade,
+        "SettingsDialog::into_body scroll view must keep the 16 px vertical edge fade"
+    );
+}

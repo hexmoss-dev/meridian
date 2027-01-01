@@ -1,6 +1,6 @@
 //! Tabbed settings dialog with built-in search and subpage navigation.
 
-use std::rc::Rc;
+use std::{hash::Hash, rc::Rc};
 
 use meridian_motion::Spring;
 use meridian_style::Style;
@@ -156,6 +156,69 @@ impl<M: Clone + 'static> SettingsDialog<M> {
         self.scrim = false;
         self
     }
+
+    /// Presents this settings dialog as a standalone window [`Body`](crate::Body)
+    /// with native window title, close handling, Escape precedence (subpage
+    /// back, then clearing search, then closing), and no built-in window menu.
+    ///
+    /// Use this inside [`ExtraWindow::new`](crate::ExtraWindow::new) when the
+    /// dialog needs the secondary window's [`Context`](crate::Context), or call
+    /// [`Self::into_extra_window`] directly from [`App::windows`](crate::App::windows).
+    pub fn into_body(self) -> crate::Body<M> {
+        let Self {
+            title,
+            close,
+            pages,
+            controlled,
+            search,
+            subpage,
+            max_height,
+            ..
+        } = self;
+        let built = build_settings_content(
+            pages,
+            controlled,
+            search,
+            subpage,
+            max_height,
+            meridian_style::WINDOW_RADIUS,
+        );
+        let escape = built.escape.unwrap_or_else(|| close.clone());
+        crate::Body::page(crate::Page::new(built.content).title(title.clone()))
+            .window_title(title)
+            .window_menu(false)
+            .on_close(close)
+            .shortcut("Escape", escape)
+    }
+
+    /// Presents this settings dialog as a transient [`ExtraWindow`](crate::ExtraWindow)
+    /// keyed by `key` for [`App::windows`](crate::App::windows), sized from
+    /// [`Self::width`] and [`Self::max_height`] without clamping to a compact
+    /// main window's bounds.
+    ///
+    /// Chain [`ExtraWindow`](crate::ExtraWindow) modifiers such as
+    /// [`.modal(true)`](crate::ExtraWindow::modal) or
+    /// [`.size(...)`](crate::ExtraWindow::size) on the returned window when
+    /// needed.
+    pub fn into_extra_window(self, key: impl Hash) -> crate::ExtraWindow<M> {
+        let title = self.title.clone();
+        let width = window_extent(self.width, SETTINGS_DIALOG_WIDTH);
+        let content_height = window_extent(self.max_height, SETTINGS_DIALOG_MOST);
+        let height = content_height.saturating_add(crate::app_window::TOOLBAR.round() as u32);
+        let body = self.into_body();
+        crate::ExtraWindow::new(key, title, move |_| body)
+            .size(width, height)
+            .window_menu(false)
+    }
+}
+
+fn window_extent(value: f32, fallback: f32) -> u32 {
+    let resolved = if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        fallback
+    };
+    resolved.round() as u32
 }
 
 fn view_matches<M>(view: &mut View<M>, needle: &str, style: &Style) -> bool {
@@ -258,6 +321,105 @@ fn owned_tab_switcher<M: 'static>(names: &[String], active: usize) -> View<M> {
     crate::navigation::switcher_capsule(tabs)
 }
 
+struct SettingsContent<M> {
+    content: View<M>,
+    escape: Option<M>,
+}
+
+fn settings_subpage<M: Clone + 'static>(
+    main_view: View<M>,
+    sub_title: String,
+    on_back: M,
+    sub_content: View<M>,
+    max_height: f32,
+    bottom_radius: f32,
+) -> View<M> {
+    let back_btn = crate::button::icon_button("go-previous-symbolic", crate::i18n::tr!("back"))
+        .flat()
+        .small()
+        .on_press(on_back.clone());
+    let sub_header = crate::row![
+        back_btn,
+        label(sub_title)
+            .font(Font::HEADING)
+            .ellipsize()
+            .align(Align::Start, Align::Center)
+            .expand_width(),
+    ]
+    .spacing(8.0)
+    .margin(Insets {
+        top: 6.0,
+        right: PAGE_SIDES,
+        bottom: 6.0,
+        left: PAGE_SIDES,
+    });
+    let sub_body = settings_scroll(scroll(Axis::Down, sub_content), bottom_radius)
+        .max_content_size(max_height)
+        .expand();
+    let sub_view: View<M> = crate::column![sub_header, sub_body].key("subpage").into();
+    let turned_back = on_back.clone();
+    crate::carousel(
+        Axis::Across,
+        [main_view.enabled(false).hidden_from_access(), sub_view],
+    )
+    .page(1)
+    .on_page_settled(move |_| turned_back.clone())
+    .shortcut("Escape", on_back.clone())
+    .shortcut("<Alt>Left", on_back)
+    .into()
+}
+
+fn build_settings_content<M: Clone + 'static>(
+    pages: Vec<SettingsPage<M>>,
+    controlled: Option<(usize, OnShow<M>)>,
+    search: Option<(String, OnSearch<M>)>,
+    subpage: Option<(String, M, View<M>)>,
+    max_height: f32,
+    bottom_radius: f32,
+) -> SettingsContent<M> {
+    let query = search
+        .as_ref()
+        .map(|(q, _)| q.trim().to_lowercase())
+        .unwrap_or_default();
+    let clear_search = search
+        .as_ref()
+        .and_then(|(text, on_search)| (!text.is_empty()).then(|| on_search(String::new())));
+    let search_bar = search.map(|(text, on_search)| {
+        crate::rows::search_entry(&text, crate::i18n::tr!("search"), move |typed| {
+            on_search(typed)
+        })
+        .margin(Insets {
+            top: 8.0,
+            right: PAGE_SIDES,
+            bottom: 4.0,
+            left: PAGE_SIDES,
+        })
+        .key("search")
+    });
+    let body = if query.is_empty() {
+        settings_tabs(pages, controlled, max_height, bottom_radius)
+    } else {
+        settings_search(pages, query, max_height, bottom_radius)
+    };
+    let main_view: View<M> = crate::column![..search_bar, body].key("main").into();
+    let subpage_back = subpage.as_ref().map(|(_, back, _)| back.clone());
+    let content = match subpage {
+        Some((sub_title, on_back, sub_content)) => settings_subpage(
+            main_view,
+            sub_title,
+            on_back,
+            sub_content,
+            max_height,
+            bottom_radius,
+        ),
+        None => crate::carousel(Axis::Across, [main_view]).page(0).into(),
+    };
+    SettingsContent {
+        content,
+        escape: subpage_back.or(clear_search),
+    }
+}
+
 impl<M: Clone + 'static> From<SettingsDialog<M>> for View<M> {
     fn from(settings: SettingsDialog<M>) -> Self {
         let SettingsDialog {
@@ -272,73 +434,17 @@ impl<M: Clone + 'static> From<SettingsDialog<M>> for View<M> {
             max_height,
             scrim,
         } = settings;
-        let query = search
-            .as_ref()
-            .map(|(q, _)| q.trim().to_lowercase())
-            .unwrap_or_default();
-        let clear_search = search
-            .as_ref()
-            .and_then(|(text, on_search)| (!text.is_empty()).then(|| on_search(String::new())));
-        let search_bar = search.map(|(text, on_search)| {
-            crate::rows::search_entry(&text, crate::i18n::tr!("search"), move |typed| {
-                on_search(typed)
-            })
-            .margin(Insets {
-                top: 8.0,
-                right: PAGE_SIDES,
-                bottom: 4.0,
-                left: PAGE_SIDES,
-            })
-            .key("search")
-        });
-        let body = if query.is_empty() {
-            settings_tabs(pages, controlled, max_height)
-        } else {
-            settings_search(pages, query, max_height)
-        };
-        let main_view: View<M> = crate::column![..search_bar, body].key("main").into();
-        let subpage_back = subpage.as_ref().map(|(_, back, _)| back.clone());
-        let content: View<M> = match subpage {
-            Some((sub_title, on_back, sub_content)) => {
-                let back_btn =
-                    crate::button::icon_button("go-previous-symbolic", crate::i18n::tr!("back"))
-                        .flat()
-                        .small()
-                        .on_press(on_back.clone());
-                let sub_header = crate::row![
-                    back_btn,
-                    label(sub_title)
-                        .font(Font::HEADING)
-                        .ellipsize()
-                        .align(Align::Start, Align::Center)
-                        .expand_width(),
-                ]
-                .spacing(8.0)
-                .margin(Insets {
-                    top: 6.0,
-                    right: PAGE_SIDES,
-                    bottom: 6.0,
-                    left: PAGE_SIDES,
-                });
-                let sub_body = settings_scroll(scroll(Axis::Down, sub_content))
-                    .max_content_size(max_height)
-                    .expand();
-                let sub_view: View<M> = crate::column![sub_header, sub_body].key("subpage").into();
-                let turned_back = on_back.clone();
-                crate::carousel(
-                    Axis::Across,
-                    [main_view.enabled(false).hidden_from_access(), sub_view],
-                )
-                .page(1)
-                .on_page_settled(move |_| turned_back.clone())
-                .shortcut("Escape", on_back.clone())
-                .shortcut("<Alt>Left", on_back)
-                .into()
-            }
-            None => crate::carousel(Axis::Across, [main_view]).page(0).into(),
-        };
-        let mut dlg = crate::dialog::dialog_on_sheet(sheet, title, close, content).width(width);
-        if let Some(back) = subpage_back.or(clear_search) {
+        let built = build_settings_content(
+            pages,
+            controlled,
+            search,
+            subpage,
+            max_height,
+            crate::dialog::SHEET_RADIUS,
+        );
+        let mut dlg =
+            crate::dialog::dialog_on_sheet(sheet, title, close, built.content).width(width);
+        if let Some(back) = built.escape {
             dlg = dlg.on_escape(back);
         }
         if !scrim {
@@ -350,13 +456,10 @@ impl<M: Clone + 'static> From<SettingsDialog<M>> for View<M> {
 
 const SETTINGS_SCROLL_FADE: f32 = 16.0;
 
-fn settings_scroll<M>(view: crate::Scroll<M>) -> crate::Scroll<M> {
+fn settings_scroll<M>(view: crate::Scroll<M>, bottom_radius: f32) -> crate::Scroll<M> {
     view.bar_ends_with_corners(
         (0.0, crate::view::CornerClearance::None),
-        (
-            0.0,
-            crate::view::CornerClearance::Scaled(crate::dialog::SHEET_RADIUS),
-        ),
+        (0.0, crate::view::CornerClearance::Scaled(bottom_radius)),
     )
     .edge_fade(SETTINGS_SCROLL_FADE)
 }
@@ -365,6 +468,7 @@ fn settings_search<M: 'static>(
     pages: Vec<SettingsPage<M>>,
     query: String,
     max_height: f32,
+    bottom_radius: f32,
 ) -> View<M> {
     crate::view::with_style(move |style| -> View<M> {
         let mut matched: Vec<Section<M>> = Vec::new();
@@ -382,8 +486,9 @@ fn settings_search<M: 'static>(
                 .min_size(0.0, 220.0)
                 .into()
         } else {
-            settings_scroll(sections(matched).scrolled())
+            settings_scroll(sections(matched).scrolled(), bottom_radius)
                 .max_content_size(max_height)
+                .expand()
                 .into()
         }
     })
@@ -393,6 +498,7 @@ fn settings_tabs<M: 'static>(
     pages: Vec<SettingsPage<M>>,
     controlled: Option<(usize, OnShow<M>)>,
     max_height: f32,
+    bottom_radius: f32,
 ) -> View<M> {
     let several = pages.len() > 1;
     let names: Vec<String> = pages.iter().map(|p| p.name().to_owned()).collect();
@@ -400,9 +506,11 @@ fn settings_tabs<M: 'static>(
         .into_iter()
         .map(|page| match page {
             SettingsPage::Sections { name, sections: s } => {
-                (name, settings_scroll(sections(s).scrolled()))
+                (name, settings_scroll(sections(s).scrolled(), bottom_radius))
             }
-            SettingsPage::Scroll { name, scroll } => (name, settings_scroll(*scroll)),
+            SettingsPage::Scroll { name, scroll } => {
+                (name, settings_scroll(*scroll, bottom_radius))
+            }
         })
         .collect();
     if let Some((shown, on_show)) = controlled {
