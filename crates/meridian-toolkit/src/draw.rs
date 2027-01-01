@@ -34,6 +34,7 @@ use meridian_motion::Spring;
 use meridian_text::{FontData, Typesetter};
 
 use self::look::link_for;
+pub(crate) use self::look::on_colored_surface;
 use crate::{
     tree::{self, Node, Touched},
     view::FadePose,

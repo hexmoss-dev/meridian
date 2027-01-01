@@ -17,6 +17,50 @@ const CODE_CHIP_RADIUS: f32 = 4.0;
 const BG_RADIUS: f32 = 2.0;
 const MATCH_PASSIVE_ALPHA: f32 = 0.25;
 const MATCH_ACTIVE_ALPHA: f32 = 0.42;
+const MATCH_ADAPTED_PASSIVE_ALPHA: f32 = 0.22;
+const MATCH_ADAPTED_ACTIVE_ALPHA: f32 = 0.42;
+const MATCH_ADAPTED_FALLBACK_PASSIVE_ALPHA: f32 = 0.16;
+const MATCH_ADAPTED_FALLBACK_ACTIVE_ALPHA: f32 = 0.30;
+const HIGHLIGHT_GROUND_CONTRAST: f32 = 3.0;
+const OPPOSITE_GROUND_CONTRAST: f32 = 2.5;
+
+fn highlight_fill(
+    base: Color,
+    default_alpha: f32,
+    active: bool,
+    foreground: Color,
+    ground: Color,
+) -> Color {
+    const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
+    const BLACK: Color = [0.0, 0.0, 0.0, 1.0];
+    if !crate::draw::on_colored_surface(foreground, ground)
+        && meridian_style::contrast_ratio(base, ground) >= HIGHLIGHT_GROUND_CONTRAST
+    {
+        return alpha(base, default_alpha);
+    }
+    let opposite = if meridian_style::contrast_ratio(foreground, BLACK)
+        >= meridian_style::contrast_ratio(foreground, WHITE)
+    {
+        BLACK
+    } else {
+        WHITE
+    };
+    if meridian_style::contrast_ratio(opposite, ground) >= OPPOSITE_GROUND_CONTRAST {
+        let opacity = if active {
+            MATCH_ADAPTED_ACTIVE_ALPHA
+        } else {
+            MATCH_ADAPTED_PASSIVE_ALPHA
+        };
+        alpha(opposite, opacity)
+    } else {
+        let opacity = if active {
+            MATCH_ADAPTED_FALLBACK_ACTIVE_ALPHA
+        } else {
+            MATCH_ADAPTED_FALLBACK_PASSIVE_ALPHA
+        };
+        alpha(foreground, opacity)
+    }
+}
 
 fn solid_rect(rect: Rect, radius: f32, color: Color) -> NodeData {
     NodeData::Rectangle(Rectangle {
@@ -65,8 +109,20 @@ pub(crate) fn paint_rich_text<M>(
         spot_index,
         origin,
         (
-            alpha(drawing.signals[1], MATCH_PASSIVE_ALPHA),
-            alpha(rich.spec.accent_color, MATCH_ACTIVE_ALPHA),
+            highlight_fill(
+                drawing.signals[1],
+                MATCH_PASSIVE_ALPHA,
+                false,
+                base_color,
+                drawing.ground,
+            ),
+            highlight_fill(
+                rich.spec.accent_color,
+                MATCH_ACTIVE_ALPHA,
+                true,
+                base_color,
+                drawing.ground,
+            ),
         ),
         &mut nodes,
     );
