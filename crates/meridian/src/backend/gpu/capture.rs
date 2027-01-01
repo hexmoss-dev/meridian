@@ -1,3 +1,5 @@
+mod targets;
+
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -7,15 +9,18 @@ use std::{
 };
 
 use meridian_kms::drm::buffer::DrmFourcc;
-use meridian_vulkan::{Ended, Texture};
+use meridian_vulkan::{Ended, Readback, Region, Renderer, Texture, VulkanError};
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
+pub(super) use self::targets::CaptureTargets;
+#[cfg(test)]
+pub(super) use self::targets::{
+    CAPTURE_TARGET_IDLE, MAX_CAPTURE_TARGET_BYTES, MAX_CAPTURE_TARGETS,
+};
 use super::{Gpu, warn_gpu};
 use crate::{
-    capture::write_into,
-    control::Image,
     dmabuf::dmabuf_of,
-    geometry::{Physical, Rectangle, Size, Transform},
+    geometry::{Physical, Point, Rectangle, Size, Transform},
     outputs::Output,
     render::{self, OutputElement, Painted, glass::Panes, target::Target},
     renderer,
@@ -37,11 +42,12 @@ pub struct Capture {
 
 pub enum CaptureInto {
     /// This region of the output, in its pixels as the capture has them
-    /// turned, read back into memory and handed to `done`, or why there is
-    /// none.
+    /// turned, read back asynchronously in `fourcc` and handed to `done`, or
+    /// why there is none.
     Memory {
         region: Rectangle<i32, Physical>,
-        done: Box<dyn FnOnce(Result<Image, &'static str>)>,
+        fourcc: DrmFourcc,
+        done: Box<dyn FnOnce(Result<Readback, &'static str>)>,
     },
     /// The whole output, drawn into a client's buffer.
     Buffer(BufferCopy),
@@ -160,19 +166,35 @@ impl Frames {
         self.cursor_serial
     }
 
-    /// Records the cursor elements painted for this frame; returns `true` when
-    /// the cursor position, image, or visibility changed.
-    pub fn note_cursor(&mut self, painted: &Painted) -> bool {
-        static NEXT_CURSOR: AtomicU64 = AtomicU64::new(1);
+    /// Extracts cursor fingerprints for `painted` without mutating `self`.
+    pub(crate) fn cursor_parts_of(painted: &Painted) -> Vec<CursorPart> {
         let start = painted.cursor.start.min(painted.elements.len());
         let end = painted.cursor.end.min(painted.elements.len());
-        let parts = cursor_parts(&painted.elements[start..end]);
+        cursor_parts(&painted.elements[start..end])
+    }
+
+    /// Whether `parts` differ from the last committed cursor fingerprint.
+    pub(crate) fn cursor_differs(&self, parts: &[CursorPart]) -> bool {
+        self.cursor != parts
+    }
+
+    /// Records extracted cursor fingerprints; returns `true` when the cursor
+    /// position, image, or visibility changed.
+    pub(crate) fn note_cursor_parts(&mut self, parts: Vec<CursorPart>) -> bool {
+        static NEXT_CURSOR: AtomicU64 = AtomicU64::new(1);
         if self.cursor == parts {
             return false;
         }
         self.cursor = parts;
         self.cursor_serial = NEXT_CURSOR.fetch_add(1, Ordering::Relaxed);
         true
+    }
+
+    /// Records the cursor elements painted for this frame; returns `true` when
+    /// the cursor position, image, or visibility changed.
+    #[cfg(test)]
+    pub fn note_cursor(&mut self, painted: &Painted) -> bool {
+        self.note_cursor_parts(Self::cursor_parts_of(painted))
     }
 
     /// Takes in a frame drawn whole into `image`, to be shown at `shown`,
@@ -248,19 +270,38 @@ impl Frames {
 /// left alone.
 pub type CopyDone = Box<dyn FnOnce(Result<Option<Drawn>, &'static str>)>;
 
+/// How a copy into a client's buffer completes on the GPU.
+pub enum CopyEnd {
+    /// GPU commands drew directly into a client's dmabuf; the buffer is ready
+    /// once the run ends.
+    Dmabuf(Ended),
+    /// GPU commands copied pixels into a mapped staging buffer; once ready,
+    /// its stored bytes are written directly into the client's `wl_shm` buffer.
+    Shm(Readback),
+}
+
 /// What changed since the last copy, in the capture's physical pixels;
-/// the run that draws it, none when it is drawn already; and when what it
-/// shows is shown.
+/// how the GPU copy completes; and when what it shows is shown.
 pub struct Drawn {
     pub damage: Vec<Rectangle<i32, Physical>>,
-    pub end: Option<Ended>,
+    pub end: CopyEnd,
     pub shown: Instant,
 }
 
 impl Gpu {
+    pub(super) fn capture_target(
+        &mut self,
+        fourcc: DrmFourcc,
+        size: (i32, i32),
+    ) -> Result<Texture, VulkanError> {
+        self.capture_targets
+            .get_or_create(&mut self.renderer, fourcc, size, Instant::now())
+    }
+
     /// Draws `elements` over `clear` into a client's buffer, when anything
     /// changed since `seen` last saw them: a GPU buffer is drawn into
-    /// directly, shared memory is drawn and read back.
+    /// directly, shared memory is drawn into a cached native-format target and
+    /// read back asynchronously.
     pub fn copy(
         &mut self,
         buffer: &WlBuffer,
@@ -302,7 +343,7 @@ impl Gpu {
         elements: Vec<OutputElement>,
         clear: [f32; 4],
         view: Option<scene::View>,
-    ) -> Result<Option<Ended>, &'static str> {
+    ) -> Result<CopyEnd, &'static str> {
         if let Some(dmabuf) = dmabuf_of(buffer) {
             let target = self
                 .target(&dmabuf.clone())
@@ -317,16 +358,17 @@ impl Gpu {
                 view,
             )
             .map_err(|_| "the frame could not be drawn")?;
-            return Ok(Some(end));
+            return Ok(CopyEnd::Dmabuf(end));
         }
+        let Some(shm) = crate::shm::buffer_of(buffer) else {
+            return Err("the buffer cannot be drawn into");
+        };
+        let fourcc = shm_target_fourcc(shm.fourcc()).ok_or("the buffer format is not supported")?;
         let buffer_size = seen.transform.transform_size(seen.size);
-        let texture = renderer::texture(
-            &mut self.renderer,
-            "frame for a client buffer",
-            (buffer_size.w, buffer_size.h),
-        )
-        .map_err(|_| "no memory to draw the frame in")?;
-        scene::draw_into_view(
+        let texture = self
+            .capture_target(fourcc, (buffer_size.w, buffer_size.h))
+            .map_err(|_| "no memory to draw the frame in")?;
+        record_into_view(
             &mut self.renderer,
             &texture,
             elements,
@@ -336,16 +378,19 @@ impl Gpu {
             view,
         )
         .map_err(|_| "the frame could not be drawn")?;
-        let image = renderer::read(
-            &mut self.renderer,
-            &texture,
-            Rectangle::from_size(buffer_size),
-        )
-        .map_err(|_| "the frame could not be read back")?;
-        if !write_into(buffer, &image) {
-            return Err("the buffer is too small for the frame");
-        }
-        Ok(None)
+        let readback = self
+            .renderer
+            .read(
+                &texture,
+                Region {
+                    x: 0,
+                    y: 0,
+                    width: buffer_size.w.max(0).cast_unsigned(),
+                    height: buffer_size.h.max(0).cast_unsigned(),
+                },
+            )
+            .map_err(|_| "the frame could not be read back")?;
+        Ok(CopyEnd::Shm(readback))
     }
 
     /// Hands the pictures of an output waiting in `captures` the frame it
@@ -366,75 +411,152 @@ impl Gpu {
         };
         let mut left = Vec::new();
         for capture in captures.drain(..) {
-            let (cursor, as_shown) = (capture.cursor, capture.as_shown);
-            let copy = match capture.into {
-                CaptureInto::Buffer(copy) => copy,
-                into => {
-                    left.push(Capture {
-                        cursor,
-                        as_shown,
-                        into,
-                    });
-                    continue;
-                }
-            };
-            let cursor_covered =
-                !cursor || copy.seen.cursor_serial.get() == Some(frames.cursor_serial);
-            if copy.seen.frame.get() == Some(newest) && cursor_covered {
-                (copy.done)(Ok(None));
-                continue;
+            if let Some(remaining) =
+                self.try_hand_out_drawn_one(capture, frames, newest, target, blacked)
+            {
+                left.push(remaining);
             }
-            let drawn = frames.drawn.as_ref().filter(|drawn| {
-                drawn.number == newest
-                    && !as_shown
-                    && !blacked
-                    && *target == Target::SDR
-                    && drawn.cursor.is_none_or(|drawn| drawn == cursor)
-                    && (!cursor || drawn.cursor_serial == frames.cursor_serial)
-                    && drawn.transform == copy.seen.transform
-                    && image_size(&drawn.image, drawn.transform) == copy.seen.size
-            });
-            let Some(drawn) = drawn else {
-                left.push(Capture {
-                    cursor,
-                    as_shown,
-                    into: CaptureInto::Buffer(copy),
-                });
-                continue;
-            };
-            let whole = Rectangle::from_size(copy.seen.size);
-            let damage = copy
-                .seen
-                .frame
-                .get()
-                .and_then(|since| frames.changed_since(since))
-                .unwrap_or_else(|| vec![whole]);
-            let mut element = OutputElement::new(
-                scene::Id::new(),
-                whole,
-                scene::Draw::Texture(scene::Sampled {
-                    transform: drawn.transform,
-                    ..render::whole(&drawn.image)
-                }),
-            );
-            element.opaque = vec![whole];
-            // Told what changed by the frames, its elements are not
-            // compared with the next it is drawn from.
-            *copy.seen.tracker.borrow_mut() = Tracker::default();
-            copy.seen.frame.set(Some(drawn.number));
-            if cursor {
-                copy.seen.cursor_serial.set(Some(drawn.cursor_serial));
-            }
-            let end = self.draw_whole(&copy.buffer, &copy.seen, vec![element], [0.0; 4], None);
-            (copy.done)(end.map(|end| {
-                Some(Drawn {
-                    damage,
-                    end,
-                    shown: drawn.shown,
-                })
-            }));
         }
         *captures = left;
+    }
+
+    fn try_hand_out_drawn_one(
+        &mut self,
+        capture: Capture,
+        frames: &Frames,
+        newest: u64,
+        target: &Target,
+        blacked: bool,
+    ) -> Option<Capture> {
+        let (cursor, as_shown) = (capture.cursor, capture.as_shown);
+        match capture.into {
+            CaptureInto::Memory {
+                region,
+                fourcc,
+                done,
+            } => {
+                let drawn = matching_drawn(frames, newest, target, (cursor, as_shown, blacked))
+                    .filter(|drawn| can_read_directly(&drawn.image, fourcc as u32));
+                if let Some(drawn) = drawn
+                    && let Some(read_region) = region_in_texture(region, drawn.image.size())
+                {
+                    let result = self
+                        .renderer
+                        .read(&drawn.image, read_region)
+                        .map_err(|_| "the frame could not be read back");
+                    done(result);
+                    return None;
+                }
+                Some(Capture {
+                    cursor,
+                    as_shown,
+                    into: CaptureInto::Memory {
+                        region,
+                        fourcc,
+                        done,
+                    },
+                })
+            }
+            CaptureInto::Buffer(copy) => self.try_hand_out_drawn_buffer(
+                copy,
+                frames,
+                newest,
+                target,
+                (cursor, as_shown, blacked),
+            ),
+            into @ CaptureInto::Texture(_) => Some(Capture {
+                cursor,
+                as_shown,
+                into,
+            }),
+        }
+    }
+
+    fn try_hand_out_drawn_buffer(
+        &mut self,
+        copy: BufferCopy,
+        frames: &Frames,
+        newest: u64,
+        target: &Target,
+        (cursor, as_shown, blacked): (bool, bool, bool),
+    ) -> Option<Capture> {
+        let cursor_covered = !cursor || copy.seen.cursor_serial.get() == Some(frames.cursor_serial);
+        if copy.seen.frame.get() == Some(newest) && cursor_covered {
+            (copy.done)(Ok(None));
+            return None;
+        }
+        let drawn =
+            matching_drawn(frames, newest, target, (cursor, as_shown, blacked)).filter(|drawn| {
+                drawn.transform == copy.seen.transform
+                    && image_size(&drawn.image, drawn.transform) == copy.seen.size
+            });
+        let Some(drawn) = drawn else {
+            return Some(Capture {
+                cursor,
+                as_shown,
+                into: CaptureInto::Buffer(copy),
+            });
+        };
+        let whole = Rectangle::from_size(copy.seen.size);
+        let damage = copy
+            .seen
+            .frame
+            .get()
+            .and_then(|since| frames.changed_since(since))
+            .unwrap_or_else(|| vec![whole]);
+        // Told what changed by the frames, its elements are not compared with
+        // the next it is drawn from.
+        *copy.seen.tracker.borrow_mut() = Tracker::default();
+        copy.seen.frame.set(Some(drawn.number));
+        if cursor {
+            copy.seen.cursor_serial.set(Some(drawn.cursor_serial));
+        }
+        let end = self.copy_drawn_frame(&copy.buffer, &copy.seen, drawn, whole);
+        (copy.done)(end.map(|end| {
+            Some(Drawn {
+                damage,
+                end,
+                shown: drawn.shown,
+            })
+        }));
+        None
+    }
+
+    fn copy_drawn_frame(
+        &mut self,
+        buffer: &WlBuffer,
+        seen: &Seen,
+        drawn: &DrawnFrame,
+        whole: Rectangle<i32, Physical>,
+    ) -> Result<CopyEnd, &'static str> {
+        if let Some(shm) = crate::shm::buffer_of(buffer)
+            && can_read_directly(&drawn.image, shm.fourcc())
+        {
+            let (width, height) = drawn.image.size();
+            return self
+                .renderer
+                .read(
+                    &drawn.image,
+                    Region {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    },
+                )
+                .map(CopyEnd::Shm)
+                .map_err(|_| "the frame could not be read back");
+        }
+        let mut element = OutputElement::new(
+            scene::Id::new(),
+            whole,
+            scene::Draw::Texture(scene::Sampled {
+                transform: drawn.transform,
+                ..render::whole(&drawn.image)
+            }),
+        );
+        element.opaque = vec![whole];
+        self.draw_whole(buffer, seen, vec![element], [0.0; 4], None)
     }
 
     /// An output as `elements` draw it, from scratch, into a texture of its
@@ -485,20 +607,78 @@ impl Gpu {
         Some(texture)
     }
 
-    /// An output as `elements` draw it, from scratch, into memory, and the
-    /// `region` of it read back, `upright` as it shows, or else in the
-    /// output's own orientation.
-    pub fn output_image(
+    /// Renders `region` of `output` into a cached target of `fourcc` and
+    /// submits an asynchronous [`Readback`] without waiting on the GPU.
+    /// `upright` interprets `region` in upright output pixels; otherwise
+    /// `region` is in the output's own buffer orientation.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "output, scene elements, clipped region, target format, orientation, and viewport"
+    )]
+    pub fn output_readback(
         &mut self,
         output: &Output,
         clear: [f32; 4],
         elements: Vec<OutputElement>,
         region: Rectangle<i32, Physical>,
+        fourcc: DrmFourcc,
         upright: bool,
         view: Option<scene::View>,
-    ) -> Option<Image> {
-        let texture = self.output_picture(output, clear, elements, upright, view)?;
-        renderer::read(&mut self.renderer, &texture, region).ok()
+    ) -> Option<Readback> {
+        let mode_size = output.current_mode()?.size;
+        let output_transform = output.current_transform();
+        let shown = output_transform.transform_size(mode_size);
+        let (bounds, transform) = if upright {
+            (shown, Transform::Normal)
+        } else {
+            (mode_size, output_transform)
+        };
+        let clipped = region
+            .intersection(Rectangle::from_size(bounds))
+            .filter(|rect| !rect.is_empty())?;
+        let target_fourcc = shm_target_fourcc(fourcc as u32)?;
+        let (elements, target_size, scene_size, read_origin) = if view.is_none() {
+            let upright_region = transform.transform_rect_in(clipped, &bounds);
+            let offset = Point::default() - upright_region.loc;
+            let elements = if offset == Point::default() {
+                elements
+            } else {
+                elements
+                    .into_iter()
+                    .map(|element| element.moved(offset))
+                    .collect()
+            };
+            (
+                elements,
+                (clipped.size.w, clipped.size.h),
+                upright_region.size,
+                Point::default(),
+            )
+        } else {
+            (elements, (bounds.w, bounds.h), shown, clipped.loc)
+        };
+        let texture = self.capture_target(target_fourcc, target_size).ok()?;
+        record_into_view(
+            &mut self.renderer,
+            &texture,
+            elements,
+            scene_size,
+            transform,
+            clear,
+            view,
+        )
+        .ok()?;
+        self.renderer
+            .read(
+                &texture,
+                Region {
+                    x: read_origin.x.cast_unsigned(),
+                    y: read_origin.y.cast_unsigned(),
+                    width: clipped.size.w.cast_unsigned(),
+                    height: clipped.size.h.cast_unsigned(),
+                },
+            )
+            .ok()
     }
 
     fn output_picture(
@@ -640,9 +820,21 @@ impl Gpu {
             };
             let view = shell.loupe_view(output, now);
             match capture.into {
-                CaptureInto::Memory { region, done } => done(
-                    self.output_image(output, clear, elements, region, capture.as_shown, view)
-                        .ok_or("the frame could not be read back"),
+                CaptureInto::Memory {
+                    region,
+                    fourcc,
+                    done,
+                } => done(
+                    self.output_readback(
+                        output,
+                        clear,
+                        elements,
+                        region,
+                        fourcc,
+                        capture.as_shown,
+                        view,
+                    )
+                    .ok_or("the frame could not be read back"),
                 ),
                 CaptureInto::Texture(done) => done(
                     self.output_picture(output, clear, elements, true, view)
@@ -679,7 +871,76 @@ pub fn captured_on(captured: &[(Output, bool)], output: &Output) -> Option<bool>
         .reduce(|any, cursor| any || cursor)
 }
 
+fn matching_drawn<'a>(
+    frames: &'a Frames,
+    newest: u64,
+    target: &Target,
+    (cursor, as_shown, blacked): (bool, bool, bool),
+) -> Option<&'a DrawnFrame> {
+    frames.drawn.as_ref().filter(|drawn| {
+        drawn.number == newest
+            && !as_shown
+            && !blacked
+            && *target == Target::SDR
+            && drawn.cursor.is_none_or(|drawn| drawn == cursor)
+            && (!cursor || drawn.cursor_serial == frames.cursor_serial)
+    })
+}
+
 fn image_size(image: &Texture, transform: Transform) -> Size<i32, Physical> {
     let (width, height) = image.size();
     transform.transform_size(Size::from((width.cast_signed(), height.cast_signed())))
+}
+
+fn shm_target_fourcc(fourcc: u32) -> Option<DrmFourcc> {
+    match DrmFourcc::try_from(fourcc).ok()? {
+        DrmFourcc::Argb8888 | DrmFourcc::Xrgb8888 => Some(DrmFourcc::Argb8888),
+        DrmFourcc::Abgr8888 | DrmFourcc::Xbgr8888 => Some(DrmFourcc::Abgr8888),
+        _ => None,
+    }
+}
+
+pub(crate) fn can_read_directly(texture: &Texture, shm_fourcc: u32) -> bool {
+    if !texture.readable() || texture.y_inverted() || shm_target_fourcc(shm_fourcc).is_none() {
+        return false;
+    }
+    let src = texture.format().fourcc;
+    src == shm_fourcc
+        || matches!(
+            (DrmFourcc::try_from(src), DrmFourcc::try_from(shm_fourcc)),
+            (Ok(DrmFourcc::Argb8888), Ok(DrmFourcc::Xrgb8888))
+                | (Ok(DrmFourcc::Abgr8888), Ok(DrmFourcc::Xbgr8888))
+        )
+}
+
+fn region_in_texture(
+    region: Rectangle<i32, Physical>,
+    (width, height): (u32, u32),
+) -> Option<Region> {
+    let bounds = Rectangle::from_size(Size::from((width.cast_signed(), height.cast_signed())));
+    let clipped = region
+        .intersection(bounds)
+        .filter(|rect| !rect.is_empty())?;
+    Some(Region {
+        x: clipped.loc.x.cast_unsigned(),
+        y: clipped.loc.y.cast_unsigned(),
+        width: clipped.size.w.cast_unsigned(),
+        height: clipped.size.h.cast_unsigned(),
+    })
+}
+
+fn record_into_view(
+    renderer: &mut Renderer,
+    target: &Texture,
+    elements: Vec<OutputElement>,
+    size: Size<i32, Physical>,
+    transform: Transform,
+    clear: [f32; 4],
+    view: Option<scene::View>,
+) -> Result<(), VulkanError> {
+    let mut tracker = Tracker::default();
+    let drawn = tracker.frame_view(elements, size, 0, clear, view);
+    let mut frame = renderer.frame(target, target.size())?;
+    scene::draw_view(&mut frame, &drawn, size, transform, clear, view)?;
+    frame.record()
 }

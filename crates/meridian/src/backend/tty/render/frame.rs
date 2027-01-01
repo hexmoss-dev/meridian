@@ -7,7 +7,7 @@ use super::{PaintedFrame, RenderPass, pre_paint_activity, select_frame_elements}
 use crate::{
     backend::{
         flip_log::{Flip, FlipLog},
-        gpu::Gpu,
+        gpu::{CursorPart, Gpu},
         tty::{
             pacing::DrawnFor,
             refresh::{FrameActivity, TargetInputs},
@@ -251,6 +251,7 @@ fn try_queue_ahead(
     device: &kms::Device,
     gpu: &mut Gpu,
     painted: &mut crate::render::Painted,
+    cursor_parts: Vec<CursorPart>,
     plan: QueuePlan,
     view: Option<crate::scene::View>,
 ) -> Option<QueuedFrame> {
@@ -279,6 +280,7 @@ fn try_queue_ahead(
             plan.logging,
             drawing,
             ahead_cursor,
+            cursor_parts,
             view,
         )
         .then_some(QueuedFrame {
@@ -293,6 +295,7 @@ pub(super) fn queue_screen_frame(
     gpu: &mut Gpu,
     shell: &Shell,
     painted: &mut crate::render::Painted,
+    ahead_cursor_parts: Vec<CursorPart>,
     plan: QueuePlan,
 ) -> Option<QueuedFrame> {
     let view = shell.loupe_view(&screen.output, plan.at);
@@ -314,7 +317,8 @@ pub(super) fn queue_screen_frame(
         return None;
     }
     if plan.has_ahead
-        && let Some(queued) = try_queue_ahead(screen, device, gpu, painted, plan, view)
+        && let Some(queued) =
+            try_queue_ahead(screen, device, gpu, painted, ahead_cursor_parts, plan, view)
     {
         return Some(queued);
     }

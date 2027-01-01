@@ -745,7 +745,16 @@ impl State {
         let Some(output) = output else {
             return reply.send(Response::error("there is no output to capture"));
         };
-        let area = output_area(&output);
+        self.screenshot_output(&output, frame, reply);
+    }
+
+    fn screenshot_output(
+        &mut self,
+        output: &crate::outputs::Output,
+        frame: Option<Rectangle<i32, crate::geometry::Logical>>,
+        reply: Reply,
+    ) {
+        let area = output_area(output);
         let scale = output.current_scale();
         let whole: Rectangle<i32, Physical> = Rectangle::from_size(
             output
@@ -768,20 +777,28 @@ impl State {
                 }
             }
         };
-        let done = Box::new(move |image: Result<crate::control::Image, &str>| {
-            reply.send(
-                image.map_or_else(Response::error, |image| Response::Screenshot {
-                    image,
-                    frame: None,
-                }),
-            );
-        });
+        let done = crate::capture::reply_readback_rgba(
+            reply,
+            self.loop_handle.clone(),
+            |(width, height), pixels| Response::Screenshot {
+                image: crate::control::Image {
+                    width,
+                    height,
+                    pixels,
+                },
+                frame: None,
+            },
+        );
         self.capture_output(
-            &output,
+            output,
             Capture {
                 cursor: false,
                 as_shown: true,
-                into: CaptureInto::Memory { region, done },
+                into: CaptureInto::Memory {
+                    region,
+                    fourcc: meridian_kms::drm::buffer::DrmFourcc::Abgr8888,
+                    done,
+                },
             },
         );
     }

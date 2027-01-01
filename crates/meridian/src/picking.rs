@@ -5,8 +5,11 @@
 
 use std::time::Instant;
 
+use meridian_kms::drm::buffer::DrmFourcc;
+
 use crate::{
     backend::{Capture, CaptureInto},
+    capture::reply_readback_rgba,
     control::{Reply, Response},
     cursor::CursorIcon,
     geometry::{Logical, Physical, Point, Rectangle},
@@ -115,15 +118,17 @@ impl State {
             let size = output.current_transform().transform_size(mode.size);
             pixel = view.to_screen_pixel(pixel, size);
         }
-        let done = Box::new(move |image: Result<crate::control::Image, &str>| {
-            reply.send(match image {
-                Ok(image) if image.width > 0 && image.height > 0 => {
-                    Response::Color(image.pixel(0, 0))
+        let done = reply_readback_rgba(
+            reply,
+            self.loop_handle.clone(),
+            |(width, height), pixels| {
+                if width > 0 && height > 0 && pixels.len() >= 3 {
+                    Response::Color([pixels[0], pixels[1], pixels[2]])
+                } else {
+                    Response::error("nothing was read under the pointer")
                 }
-                Ok(_) => Response::error("nothing was read under the pointer"),
-                Err(error) => Response::error(error),
-            });
-        });
+            },
+        );
         self.capture_output(
             &output,
             Capture {
@@ -131,6 +136,7 @@ impl State {
                 as_shown: true,
                 into: CaptureInto::Memory {
                     region: Rectangle::new(pixel, (1, 1).into()),
+                    fourcc: DrmFourcc::Abgr8888,
                     done,
                 },
             },

@@ -9,10 +9,9 @@ use wayland_protocols_wlr::screencopy::v1::server::{
 };
 use wayland_server::{Client, DataInit, DisplayHandle, New, Resource};
 
-use super::{SHM_FORMATS, write_into};
+use super::{SHM_FORMATS, when_readback_ready, write_stored_into};
 use crate::{
     backend::{Capture, CaptureInto},
-    control::Image,
     dispatch::{Binds, Requests},
     geometry::{Logical, Physical, Rectangle, Size},
     outputs::Output,
@@ -146,6 +145,59 @@ struct FrameData {
     used: AtomicBool,
 }
 
+fn matching_shm_fourcc(
+    buffer: &wayland_server::protocol::wl_buffer::WlBuffer,
+    size: Size<i32, Physical>,
+) -> Option<meridian_kms::drm::buffer::DrmFourcc> {
+    let shm = crate::shm::buffer_of(buffer)?;
+    if shm.size() != Size::from((size.w, size.h)) {
+        return None;
+    }
+    SHM_FORMATS
+        .iter()
+        .find_map(|&(_, fourcc)| (fourcc as u32 == shm.fourcc()).then_some(fourcc))
+}
+
+fn deliver_screencopy_frame(
+    frame: ZwlrScreencopyFrameV1,
+    buffer: wayland_server::protocol::wl_buffer::WlBuffer,
+    size: Size<i32, Physical>,
+    with_damage: bool,
+    handle: calloop::LoopHandle<'static, State>,
+) -> super::delivery::ReadbackDone {
+    Box::new(move |readback| {
+        let Ok(readback) = readback else {
+            if frame.is_alive() {
+                frame.failed();
+            }
+            return;
+        };
+        if !frame.is_alive() {
+            return;
+        }
+        when_readback_ready(readback, &handle, move |readback| {
+            if !frame.is_alive() {
+                return;
+            }
+            if !buffer.is_alive()
+                || !readback
+                    .stored()
+                    .is_ok_and(|bytes| write_stored_into(&buffer, readback.size(), bytes))
+            {
+                frame.failed();
+                return;
+            }
+            frame.flags(Flags::empty());
+            if with_damage {
+                frame.damage(0, 0, size.w.unsigned_abs(), size.h.unsigned_abs());
+            }
+            let ready = crate::clock::now();
+            let seconds = ready.as_secs();
+            frame.ready((seconds >> 32) as u32, seconds as u32, ready.subsec_nanos());
+        });
+    })
+}
+
 impl Requests<ZwlrScreencopyFrameV1> for FrameData {
     fn request(
         &self,
@@ -168,38 +220,24 @@ impl Requests<ZwlrScreencopyFrameV1> for FrameData {
             );
             return;
         }
-        let size = self.region.size;
-        let offered = crate::shm::buffer_of(&buffer).is_some_and(|shm| {
-            shm.size() == Size::from((size.w, size.h))
-                && SHM_FORMATS
-                    .iter()
-                    .any(|&(_, fourcc)| fourcc as u32 == shm.fourcc())
-        });
-        if !offered {
+        let Some(fourcc) = matching_shm_fourcc(&buffer, self.region.size) else {
             resource.post_error(
                 zwlr_screencopy_frame_v1::Error::InvalidBuffer,
                 "the buffer is not in memory in a size and format given",
             );
             return;
-        }
+        };
         let Some(output) = self.output.clone().filter(|output| state.lit(output)) else {
             resource.failed();
             return;
         };
-        let frame = resource.clone();
-        let done = Box::new(move |image: Result<Image, &str>| {
-            if !image.is_ok_and(|image| write_into(&buffer, &image)) {
-                frame.failed();
-                return;
-            }
-            frame.flags(Flags::empty());
-            if with_damage {
-                frame.damage(0, 0, size.w.unsigned_abs(), size.h.unsigned_abs());
-            }
-            let ready = crate::clock::now();
-            let seconds = ready.as_secs();
-            frame.ready((seconds >> 32) as u32, seconds as u32, ready.subsec_nanos());
-        });
+        let done = deliver_screencopy_frame(
+            resource.clone(),
+            buffer,
+            self.region.size,
+            with_damage,
+            state.loop_handle.clone(),
+        );
         state.capture_output(
             &output,
             Capture {
@@ -207,6 +245,7 @@ impl Requests<ZwlrScreencopyFrameV1> for FrameData {
                 as_shown: false,
                 into: CaptureInto::Memory {
                     region: self.region,
+                    fourcc,
                     done,
                 },
             },

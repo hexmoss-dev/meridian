@@ -8,7 +8,7 @@ use super::{
     super::{
         super::{
             flip_log::Flip,
-            gpu::{Gpu, want_signalled_by},
+            gpu::{CursorPart, Gpu, want_signalled_by},
         },
         overlay::Overlay,
         picture,
@@ -18,7 +18,7 @@ use super::{
     swapchain::copied,
 };
 use crate::{
-    geometry::{Physical, Size, Transform},
+    geometry::{Physical, Rectangle, Size, Transform},
     outputs::Output,
     render::OutputElement,
     scene::{self, Drawn},
@@ -86,7 +86,21 @@ impl Screen {
     ) {
         // Shown again in place of a client's buffer, the frame changed all
         // of the display.
-        let changed = self.damage.last_damage().filter(|_| !from_client);
+        let changed = self
+            .damage
+            .last_damage()
+            .filter(|_| !from_client)
+            .map(<[_]>::to_vec);
+        self.keep_frame_with_damage(target, drawing, transform, changed.as_deref());
+    }
+
+    fn keep_frame_with_damage(
+        &mut self,
+        target: &Texture,
+        drawing: Drawing,
+        transform: Transform,
+        changed: Option<&[Rectangle<i32, Physical>]>,
+    ) {
         if self.overlays.iter().any(|overlay| overlay.wanted.is_some()) {
             self.frames.shown(changed);
         } else {
@@ -283,27 +297,30 @@ impl Screen {
     /// Whether a frame may be drawn now for the refresh after the one a
     /// frame is queued for: at a fixed rate, with the signal as committed,
     /// a composited queued frame, no direct-scanout buffer shown, no overlays
-    /// in use, and nothing taking pictures of the display, all of which only
-    /// a frame drawn after it is shown may change. Covering fullscreen windows
-    /// draw ahead only when their commit pace exceeds half the display rate.
+    /// in use, and no immediate capture waiting on this render pass. Continuous
+    /// output captures still pipeline ahead and receive each frame when it
+    /// commits. Covering fullscreen windows draw ahead only when their commit
+    /// pace exceeds half the display rate.
     pub fn draws_ahead(&self) -> bool {
         let pace_allows = self.game.is_none() || self.rhythm.exceeds_half_rate(self.period());
-        self.queued
-            && self.ahead.is_none()
-            && !self.ahead_tried
-            && !self.dark
-            && !self.following()
-            && pace_allows
-            && self.committed.as_ref() == Some(&self.wanted)
-            && !matches!(self.primary_queued, Queued::Client(_))
-            && self.direct_shown.is_none()
-            && self.overlays.iter().all(Overlay::is_off)
-            && self.captures.is_empty()
-            && self.captured.is_none()
-            && self
+        AheadCheck {
+            queued: self.queued,
+            has_ahead: self.ahead.is_some(),
+            ahead_tried: self.ahead_tried,
+            dark: self.dark,
+            following: self.following(),
+            pace_allows,
+            signal_matched: self.committed.as_ref() == Some(&self.wanted),
+            client_primary_queued: matches!(self.primary_queued, Queued::Client(_)),
+            direct_shown: self.direct_shown.is_some(),
+            overlays_off: self.overlays.iter().all(Overlay::is_off),
+            captures_empty: self.captures.is_empty(),
+            hardware_swapchain: self
                 .swapchain
                 .as_ref()
-                .is_some_and(|swapchain| !swapchain.is_in_memory())
+                .is_some_and(|swapchain| !swapchain.is_in_memory()),
+        }
+        .allows()
     }
 
     /// Draws what changed into a free buffer for the refresh after the one
@@ -321,6 +338,7 @@ impl Screen {
         logging: bool,
         drawing: Drawing,
         cursor: CursorShown,
+        cursor_parts: Vec<CursorPart>,
         view: Option<scene::View>,
     ) -> bool {
         let Some((slot, age)) = self.swapchain.as_ref().and_then(Swapchain::acquire) else {
@@ -354,6 +372,7 @@ impl Screen {
             self.damage.reset();
             return false;
         };
+        let damage = self.damage.last_damage().map(<[_]>::to_vec);
         if let Some(fence) = ended.sync_file()
             && let Some(by) = self.fence_deadline(Some(drawing.at))
         {
@@ -371,6 +390,9 @@ impl Screen {
             drawing,
             transform,
             cursor,
+            cursor_parts,
+            damage,
+            captured: self.captured,
             view,
             clear,
             flip: Flip::new(Instant::now()),
@@ -381,7 +403,8 @@ impl Screen {
     }
 
     /// The frame queued was shown: commits the one drawn ahead of it, unless
-    /// the display or its signal changed since. Whether it did.
+    /// the display, its signal, or its capture cursor policy changed since.
+    /// Whether it did.
     pub fn commit_ahead(&mut self, device: &Device) -> bool {
         let Some(ahead) = self.ahead.take() else {
             return false;
@@ -389,10 +412,14 @@ impl Screen {
         let Some(swapchain) = &mut self.swapchain else {
             return false;
         };
-        if self.queued
-            || self.dark
-            || self.committed.as_ref() != Some(&self.wanted)
-            || ahead.transform != self.output.current_transform()
+        if !(AheadCommitCheck {
+            queued: self.queued,
+            dark: self.dark,
+            signal_matched: self.committed.as_ref() == Some(&self.wanted),
+            transform_matched: ahead.transform == self.output.current_transform(),
+            captured_matched: ahead.captured == self.captured,
+        })
+        .allows()
         {
             swapchain.forget_ahead();
             self.lock_present.forget_ahead();
@@ -411,7 +438,13 @@ impl Screen {
             Ok(()) => {
                 swapchain.queue_ahead();
                 self.lock_present.commit_ahead();
-                self.keep_frame(&ahead.target, ahead.drawing, false, ahead.transform);
+                self.frames.note_cursor_parts(ahead.cursor_parts);
+                self.keep_frame_with_damage(
+                    &ahead.target,
+                    ahead.drawing,
+                    ahead.transform,
+                    ahead.damage.as_deref(),
+                );
                 self.frames.set_view(ahead.view);
                 self.flip = ahead.flip;
                 self.feedback = ahead.feedback;
@@ -434,6 +467,58 @@ impl Screen {
                 false
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AheadCheck {
+    pub(super) queued: bool,
+    pub(super) has_ahead: bool,
+    pub(super) ahead_tried: bool,
+    pub(super) dark: bool,
+    pub(super) following: bool,
+    pub(super) pace_allows: bool,
+    pub(super) signal_matched: bool,
+    pub(super) client_primary_queued: bool,
+    pub(super) direct_shown: bool,
+    pub(super) overlays_off: bool,
+    pub(super) captures_empty: bool,
+    pub(super) hardware_swapchain: bool,
+}
+
+impl AheadCheck {
+    pub(super) const fn allows(self) -> bool {
+        self.queued
+            && !self.has_ahead
+            && !self.ahead_tried
+            && !self.dark
+            && !self.following
+            && self.pace_allows
+            && self.signal_matched
+            && !self.client_primary_queued
+            && !self.direct_shown
+            && self.overlays_off
+            && self.captures_empty
+            && self.hardware_swapchain
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AheadCommitCheck {
+    pub(super) queued: bool,
+    pub(super) dark: bool,
+    pub(super) signal_matched: bool,
+    pub(super) transform_matched: bool,
+    pub(super) captured_matched: bool,
+}
+
+impl AheadCommitCheck {
+    pub(super) const fn allows(self) -> bool {
+        !self.queued
+            && !self.dark
+            && self.signal_matched
+            && self.transform_matched
+            && self.captured_matched
     }
 }
 

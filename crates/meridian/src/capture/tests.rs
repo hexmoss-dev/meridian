@@ -130,6 +130,7 @@ struct CaptureTestClient {
     sessions_done: usize,
     sessions_stopped: usize,
     frames_ready: usize,
+    failed_reasons: Vec<ext_image_copy_capture_frame_v1::FailureReason>,
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for CaptureTestClient {
@@ -187,8 +188,12 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for CaptureTestClient {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, ext_image_copy_capture_frame_v1::Event::Ready) {
-            client.frames_ready += 1;
+        match event {
+            ext_image_copy_capture_frame_v1::Event::Ready => client.frames_ready += 1,
+            ext_image_copy_capture_frame_v1::Event::Failed {
+                reason: wayland_client::WEnum::Value(reason),
+            } => client.failed_reasons.push(reason),
+            _ => {}
         }
     }
 }
@@ -392,13 +397,28 @@ fn buffer_capture(
     delivered: &Rc<Cell<Option<bool>>>,
 ) -> Capture {
     let slot = Rc::clone(delivered);
+    let target = buffer.clone();
     Capture {
         cursor,
         as_shown: false,
         into: CaptureInto::Buffer(BufferCopy {
             buffer: buffer.clone(),
             seen: Rc::clone(seen),
-            done: Box::new(move |res| slot.set(Some(res.expect("capture").is_some()))),
+            done: Box::new(move |res| {
+                let drawn = res.expect("capture");
+                if let Some(drawn) = drawn {
+                    if let crate::backend::CopyEnd::Shm(readback) = drawn.end {
+                        let pixels = readback.stored().expect("shm readback");
+                        assert!(
+                            write_stored_into(&target, readback.size(), pixels),
+                            "write shm readback"
+                        );
+                    }
+                    slot.set(Some(true));
+                } else {
+                    slot.set(Some(false));
+                }
+            }),
         }),
     }
 }
@@ -1020,7 +1040,16 @@ impl WaitingCaptureHarness {
         self.state.as_mut().expect("state alive")
     }
 
+    fn drain_in_flight(&mut self) {
+        let state = self.state.as_mut().expect("state alive");
+        let event_loop = self.event_loop.as_mut().expect("event loop alive");
+        turn_until(state, event_loop, |state| {
+            state.captures.in_flight.len() == 0
+        });
+    }
+
     fn finish(mut self) -> usize {
+        self.drain_in_flight();
         self.go_tx.send(()).expect("check frame 2");
         let state = self.state.as_mut().expect("state alive");
         let event_loop = self.event_loop.as_mut().expect("event loop alive");
@@ -1059,6 +1088,7 @@ fn waiting_output_capture_completes_on_the_same_frame_when_drawn_cache_is_unavai
     harness.state_mut().shell.desktop.look.wallpaper.primary = [0.0, 1.0, 0.0, 1.0];
     harness.state_mut().shell.wallpaper.look.primary = [0.0, 1.0, 0.0, 1.0];
     harness.state_mut().frame();
+    harness.drain_in_flight();
 
     let seen_after = harness.state().captures.sessions[0]
         .seen
@@ -1130,4 +1160,684 @@ fn waiting_output_capture_is_not_staged_when_output_is_deferred_in_later() {
         "ready output capture must be staged into backend captures"
     );
     assert_eq!(harness.finish(), 1);
+}
+
+#[test]
+fn wl_shm_capture_writes_exact_bgra_with_padded_stride_and_offset() {
+    const W: i32 = 96;
+    const H: i32 = 48;
+    const OFFSET: i32 = 128;
+    const PAD: i32 = 64;
+    const STRIDE: i32 = W * 4 + PAD;
+    const POOL_LEN: i32 = OFFSET + STRIDE * H;
+    const SENTINEL: u8 = 0xA5;
+
+    let (mut event_loop, mut state, _output) = headless_state((W, H));
+    // Asymmetric RGB (0xD0, 0x50, 0x20) catches any RGBA/BGRA channel swap.
+    let color = [208.0 / 255.0, 80.0 / 255.0, 32.0 / 255.0, 1.0];
+    state.shell.desktop.look.wallpaper.primary = color;
+    state.shell.wallpaper.look.primary = color;
+    state.frame();
+
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (file_tx, file_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let client = thread::spawn(move || {
+        let mut peer = OutputCaptureClient::connect(client_end);
+        let qh = peer.queue.handle();
+        let shm: WlShm = peer.globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let session = peer
+            .manager
+            .create_session(&peer.source, Options::empty(), &qh, ());
+        peer.queue.roundtrip(&mut peer.data).expect("session");
+        let mut file = tempfile::tempfile().expect("shm file");
+        file.write_all(&vec![SENTINEL; usize::try_from(POOL_LEN).expect("len")])
+            .expect("fill sentinel");
+        let pool = shm.create_pool(file.as_fd(), POOL_LEN, &qh, ());
+        let buffer = pool.create_buffer(OFFSET, W, H, STRIDE, wl_shm::Format::Argb8888, &qh, ());
+        let frame = session.create_frame(&qh, ());
+        frame.attach_buffer(&buffer);
+        frame.capture();
+        peer.queue.flush().expect("flush");
+        file_tx.send(file).expect("send file");
+        while peer.data.frames_ready < 1 {
+            peer.queue
+                .blocking_dispatch(&mut peer.data)
+                .expect("wait ready");
+        }
+        done_tx.send(peer.data.frames_ready).expect("send ready");
+        let _ = stop_rx.recv();
+        drop((frame, buffer, pool, session, shm, peer));
+    });
+
+    let shm_file = recv_turn(&mut state, &mut event_loop, &file_rx);
+    turn_until(&mut state, &mut event_loop, |s| {
+        !s.captures.sessions.is_empty()
+    });
+    state.frame();
+    let ready = recv_turn(&mut state, &mut event_loop, &done_rx);
+    assert_eq!(ready, 1);
+
+    let mut raw = vec![0u8; usize::try_from(POOL_LEN).expect("len")];
+    shm_file.read_exact_at(&mut raw, 0).expect("read shm pool");
+    let offset = usize::try_from(OFFSET).expect("offset");
+    let stride = usize::try_from(STRIDE).expect("stride");
+    let row_bytes = usize::try_from(W * 4).expect("row bytes");
+    let height = usize::try_from(H).expect("height");
+    assert!(
+        raw[..offset].iter().all(|&byte| byte == SENTINEL),
+        "bytes before shm buffer offset must remain untouched"
+    );
+    for row in 0..height {
+        let start = offset + row * stride;
+        for pixel in raw[start..start + row_bytes].as_chunks::<4>().0 {
+            assert_eq!(
+                pixel,
+                &[0x20, 0x50, 0xD0, 0xFF],
+                "row {row} must carry exact native BGRA bytes without CPU swizzle"
+            );
+        }
+        assert!(
+            raw[start + row_bytes..start + stride]
+                .iter()
+                .all(|&byte| byte == SENTINEL),
+            "row {row} stride padding bytes must remain untouched"
+        );
+    }
+
+    let _ = stop_tx.send(());
+    client.join().expect("client");
+}
+
+#[test]
+fn wl_shm_gpu_copy_submits_asynchronously_without_writing_shm() {
+    const SIDE: i32 = 96;
+    const SENTINEL: u8 = 0xA5;
+
+    let color = [208.0 / 255.0, 80.0 / 255.0, 32.0 / 255.0, 1.0];
+    let (mut event_loop, mut state, output) = headless_state((SIDE, SIDE));
+    state.shell.desktop.look.wallpaper.primary = color;
+    state.shell.wallpaper.look.primary = color;
+    let (backing_file, shm_buffer, stop_tx, client) =
+        spawn_shm_capture_buffer(&mut state, &mut event_loop, SIDE);
+    let len = usize::try_from(SIDE * SIDE * 4).expect("len");
+    backing_file
+        .write_all_at(&vec![SENTINEL; len], 0)
+        .expect("sentinel");
+    let seen = Seen::new((SIDE, SIDE).into(), Transform::Normal);
+    let mut panes = Panes::default();
+    let painted = state.backend.gpu_mut().output_elements(
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        Instant::now(),
+        false,
+        &mut panes,
+    );
+    let drawn = state
+        .backend
+        .gpu_mut()
+        .copy(&shm_buffer, &seen, painted.elements, color)
+        .expect("async copy submit")
+        .expect("initial frame has damage");
+    let mut after_submit = vec![0u8; len];
+    backing_file
+        .read_exact_at(&mut after_submit, 0)
+        .expect("read after submit");
+    assert!(
+        after_submit.iter().all(|&byte| byte == SENTINEL),
+        "gpu.copy must not synchronously write wl_shm pixels on the submit path"
+    );
+    let crate::backend::CopyEnd::Shm(readback) = drawn.end else {
+        panic!("wl_shm capture must return CopyEnd::Shm");
+    };
+    let bytes = readback.stored().expect("wait readback");
+    assert!(write_stored_into(&shm_buffer, readback.size(), bytes));
+    let mut after_write = vec![0u8; len];
+    backing_file
+        .read_exact_at(&mut after_write, 0)
+        .expect("read after write");
+    assert_eq!(&after_write[..4], &[0x20, 0x50, 0xD0, 0xFF]);
+    let _ = stop_tx.send(());
+    client.join().expect("client");
+}
+
+fn spawn_xrgb_and_argb_buffers(
+    state: &mut State,
+    event_loop: &mut EventLoop<'static, State>,
+    side: i32,
+) -> (WlBuffer, WlBuffer, mpsc::Sender<()>, thread::JoinHandle<()>) {
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (go_tx, go_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let client = thread::spawn(move || {
+        let mut peer = OutputCaptureClient::connect(client_end);
+        let qh = peer.queue.handle();
+        let shm: WlShm = peer.globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let session_x = peer
+            .manager
+            .create_session(&peer.source, Options::empty(), &qh, ());
+        let session_a = peer
+            .manager
+            .create_session(&peer.source, Options::empty(), &qh, ());
+        peer.queue.roundtrip(&mut peer.data).expect("sessions");
+        let _ = go_rx.recv();
+
+        let byte_len = side * side * 4;
+        let mut file_x = tempfile::tempfile().expect("xrgb file");
+        file_x
+            .write_all(&vec![0u8; usize::try_from(byte_len).expect("len")])
+            .expect("zero xrgb");
+        let pool_x = shm.create_pool(file_x.as_fd(), byte_len, &qh, ());
+        let buf_x =
+            pool_x.create_buffer(0, side, side, side * 4, wl_shm::Format::Xrgb8888, &qh, ());
+        let frame_x = session_x.create_frame(&qh, ());
+        frame_x.attach_buffer(&buf_x);
+        frame_x.capture();
+
+        let mut file_a = tempfile::tempfile().expect("argb file");
+        file_a
+            .write_all(&vec![0u8; usize::try_from(byte_len).expect("len")])
+            .expect("zero argb");
+        let pool_a = shm.create_pool(file_a.as_fd(), byte_len, &qh, ());
+        let buf_a =
+            pool_a.create_buffer(0, side, side, side * 4, wl_shm::Format::Argb8888, &qh, ());
+        let frame_a = session_a.create_frame(&qh, ());
+        frame_a.attach_buffer(&buf_a);
+        frame_a.capture();
+        peer.queue.flush().expect("flush");
+        let _ = stop_rx.recv();
+        drop((
+            frame_a, buf_a, pool_a, session_a, frame_x, buf_x, pool_x, session_x, shm, peer,
+        ));
+    });
+
+    turn_until(state, event_loop, |s| s.captures.sessions.len() == 2);
+    for session in &mut state.captures.sessions {
+        session.changed = false;
+    }
+    go_tx.send(()).expect("start frames");
+    turn_until(state, event_loop, |s| {
+        s.captures.waiting.borrow().len() == 2
+    });
+    let opaque_buffer = state.captures.waiting.borrow()[0].1.buffer.clone();
+    let alpha_buffer = state.captures.waiting.borrow()[1].1.buffer.clone();
+    (opaque_buffer, alpha_buffer, stop_tx, client)
+}
+
+#[test]
+fn hand_out_drawn_reads_matching_xrgb_directly_and_forces_opaque_alpha_for_argb() {
+    const SIDE: i32 = 32;
+    let (mut event_loop, mut state, _output) = headless_state((SIDE, SIDE));
+    let (opaque_buffer, alpha_buffer, stop_tx, client) =
+        spawn_xrgb_and_argb_buffers(&mut state, &mut event_loop, SIDE);
+
+    let gpu = state.backend.gpu_mut();
+    gpu.clear_capture_targets();
+    let xrgb_tex = renderer::texture_of(
+        &mut gpu.renderer,
+        "drawn-xrgb",
+        DrmFourcc::Xrgb8888,
+        (SIDE, SIDE),
+    )
+    .expect("xrgb texture");
+    scene::draw_into(
+        &mut gpu.renderer,
+        &xrgb_tex,
+        Vec::new(),
+        (SIDE, SIDE).into(),
+        Transform::Normal,
+        [208.0 / 255.0, 80.0 / 255.0, 32.0 / 255.0, 0.0],
+    )
+    .expect("clear xrgb");
+    gpu.renderer.flush().expect("flush clear");
+    let mut frames = Frames::default();
+    frames.drawn(
+        &xrgb_tex,
+        Instant::now(),
+        None,
+        Some(false),
+        Transform::Normal,
+    );
+
+    let capture_targets_held = |gpu: &Gpu| {
+        gpu.renderer
+            .gpu_memory()
+            .0
+            .iter()
+            .find(|holding| holding.what == "capture target")
+            .map_or(0, |holding| holding.textures)
+    };
+    assert_eq!(capture_targets_held(gpu), 0);
+
+    let xrgb_pixels = Rc::new(RefCell::new(Vec::new()));
+    let xrgb_out = Rc::clone(&xrgb_pixels);
+    let mut captures = vec![Capture {
+        cursor: false,
+        as_shown: false,
+        into: CaptureInto::Buffer(BufferCopy {
+            buffer: opaque_buffer,
+            seen: Rc::new(Seen::new((SIDE, SIDE).into(), Transform::Normal)),
+            done: Box::new(move |res| {
+                let drawn = res.expect("xrgb ok").expect("xrgb drawn");
+                let crate::backend::CopyEnd::Shm(rb) = drawn.end else {
+                    panic!("expected CopyEnd::Shm");
+                };
+                *xrgb_out.borrow_mut() = rb.stored().expect("xrgb stored").to_vec();
+            }),
+        }),
+    }];
+    gpu.hand_out_drawn(&mut captures, &frames, &RenderTarget::SDR, false);
+    assert!(captures.is_empty());
+    assert_eq!(
+        capture_targets_held(gpu),
+        0,
+        "matching Xrgb8888 readback must read frames.drawn directly without a capture target"
+    );
+    assert_eq!(&xrgb_pixels.borrow()[..3], &[0x20, 0x50, 0xD0]);
+
+    let argb_pixels = Rc::new(RefCell::new(Vec::new()));
+    let argb_out = Rc::clone(&argb_pixels);
+    let mut captures = vec![Capture {
+        cursor: false,
+        as_shown: false,
+        into: CaptureInto::Buffer(BufferCopy {
+            buffer: alpha_buffer,
+            seen: Rc::new(Seen::new((SIDE, SIDE).into(), Transform::Normal)),
+            done: Box::new(move |res| {
+                let drawn = res.expect("argb ok").expect("argb drawn");
+                let crate::backend::CopyEnd::Shm(rb) = drawn.end else {
+                    panic!("expected CopyEnd::Shm");
+                };
+                *argb_out.borrow_mut() = rb.stored().expect("argb stored").to_vec();
+            }),
+        }),
+    }];
+    gpu.hand_out_drawn(&mut captures, &frames, &RenderTarget::SDR, false);
+    assert!(captures.is_empty());
+    assert_eq!(capture_targets_held(gpu), 1);
+    assert_eq!(
+        &argb_pixels.borrow()[..4],
+        &[0x20, 0x50, 0xD0, 0xFF],
+        "Argb8888 capture from Xrgb8888 drawn frame must force alpha=0xFF"
+    );
+
+    let _ = stop_tx.send(());
+    client.join().expect("client");
+}
+
+#[derive(Clone, Copy)]
+enum CancelAction {
+    FrameDrop,
+    BufferDestroy,
+    Resize,
+    Stop,
+    GpuLoss,
+    Disconnect,
+}
+
+fn spawn_parked_in_flight_client(
+    client_end: UnixStream,
+    side: i32,
+    sentinel: u8,
+    file_tx: &mpsc::Sender<File>,
+    cmd_rx: &mpsc::Receiver<&'static str>,
+    res_tx: &mpsc::Sender<Vec<ext_image_copy_capture_frame_v1::FailureReason>>,
+) {
+    let mut peer = OutputCaptureClient::connect(client_end);
+    let qh = peer.queue.handle();
+    let shm: WlShm = peer.globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+    let session = peer
+        .manager
+        .create_session(&peer.source, Options::empty(), &qh, ());
+    peer.queue.roundtrip(&mut peer.data).expect("session");
+    let byte_len = side * side * 4;
+    let mut file = tempfile::tempfile().expect("shm file");
+    file.write_all(&vec![sentinel; usize::try_from(byte_len).expect("len")])
+        .expect("sentinel");
+    let pool = shm.create_pool(file.as_fd(), byte_len, &qh, ());
+    let buffer = pool.create_buffer(0, side, side, side * 4, wl_shm::Format::Argb8888, &qh, ());
+    file_tx.send(file).expect("file");
+    assert_eq!(cmd_rx.recv().expect("park cmd"), "capture");
+    let frame = session.create_frame(&qh, ());
+    frame.attach_buffer(&buffer);
+    frame.capture();
+    peer.queue.flush().expect("flush");
+
+    match cmd_rx.recv().expect("cmd") {
+        "drop_frame" => {
+            frame.destroy();
+            let _ = peer.queue.roundtrip(&mut peer.data);
+            let _ = res_tx.send(peer.data.failed_reasons.clone());
+        }
+        "destroy_buffer" => {
+            buffer.destroy();
+            let _ = peer.queue.roundtrip(&mut peer.data);
+            let _ = res_tx.send(Vec::new());
+            let _ = cmd_rx.recv();
+            while peer.data.failed_reasons.is_empty() && peer.data.frames_ready == 0 {
+                peer.queue.blocking_dispatch(&mut peer.data).expect("event");
+            }
+            let _ = res_tx.send(peer.data.failed_reasons.clone());
+        }
+        "wait_fail" => {
+            while peer.data.failed_reasons.is_empty() && peer.data.frames_ready == 0 {
+                peer.queue.blocking_dispatch(&mut peer.data).expect("event");
+            }
+            let _ = res_tx.send(peer.data.failed_reasons.clone());
+        }
+        "disconnect" => {
+            drop((frame, buffer, pool, session, shm, peer));
+            let _ = res_tx.send(Vec::new());
+            return;
+        }
+        _ => unreachable!(),
+    }
+    let _ = cmd_rx.recv();
+    drop((frame, buffer, pool, session, shm, peer));
+}
+
+fn trigger_in_flight_cancellation(
+    action: CancelAction,
+    state: &mut State,
+    event_loop: &mut EventLoop<'static, State>,
+    cmd_tx: &mpsc::Sender<&'static str>,
+    res_rx: &mpsc::Receiver<Vec<ext_image_copy_capture_frame_v1::FailureReason>>,
+    pipe_write: std::os::fd::OwnedFd,
+) {
+    use ext_image_copy_capture_frame_v1::FailureReason as ClientReason;
+
+    match action {
+        CancelAction::FrameDrop => {
+            cmd_tx.send("drop_frame").expect("cmd");
+            assert_eq!(recv_turn(state, event_loop, res_rx), Vec::new());
+            assert_eq!(state.captures.in_flight.len(), 0);
+            drop(pipe_write);
+            let _ = event_loop.dispatch(Duration::from_millis(5), state);
+        }
+        CancelAction::BufferDestroy => {
+            cmd_tx.send("destroy_buffer").expect("cmd");
+            let _ = recv_turn(state, event_loop, res_rx);
+            assert_eq!(state.captures.in_flight.len(), 1);
+            let _ = rustix::io::write(&pipe_write, &[1u8]);
+            cmd_tx.send("wake").expect("wake");
+            assert_eq!(
+                recv_turn(state, event_loop, res_rx),
+                vec![ClientReason::Unknown]
+            );
+            assert_eq!(state.captures.in_flight.len(), 0);
+        }
+        CancelAction::Resize => {
+            cmd_tx.send("wait_fail").expect("cmd");
+            state.resize_session(0, Size::from((64, 64)));
+            assert_eq!(state.captures.in_flight.len(), 0);
+            assert_eq!(
+                recv_turn(state, event_loop, res_rx),
+                vec![ClientReason::BufferConstraints]
+            );
+            drop(pipe_write);
+        }
+        CancelAction::Stop => {
+            cmd_tx.send("wait_fail").expect("cmd");
+            state.stop_sessions(|_| true);
+            assert_eq!(state.captures.in_flight.len(), 0);
+            assert_eq!(
+                recv_turn(state, event_loop, res_rx),
+                vec![ClientReason::Stopped]
+            );
+            drop(pipe_write);
+        }
+        CancelAction::GpuLoss => {
+            cmd_tx.send("wait_fail").expect("cmd");
+            state.captures.drop_gpu_caches();
+            assert_eq!(state.captures.in_flight.len(), 0);
+            assert_eq!(
+                recv_turn(state, event_loop, res_rx),
+                vec![ClientReason::Unknown]
+            );
+            drop(pipe_write);
+        }
+        CancelAction::Disconnect => {
+            cmd_tx.send("disconnect").expect("cmd");
+            let _ = recv_turn(state, event_loop, res_rx);
+            turn_until(state, event_loop, |s| s.captures.in_flight.len() == 0);
+            drop(pipe_write);
+            let _ = event_loop.dispatch(Duration::from_millis(5), state);
+        }
+    }
+}
+
+fn run_in_flight_cancellation_case(action: CancelAction) {
+    const SIDE: i32 = 32;
+    const SENTINEL: u8 = 0xA5;
+
+    let (mut event_loop, mut state, output) = headless_state((SIDE, SIDE));
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (file_tx, file_rx) = mpsc::channel();
+    let (cmd_tx, cmd_rx) = mpsc::channel::<&'static str>();
+    let (res_tx, res_rx) = mpsc::channel();
+    let client = thread::spawn(move || {
+        spawn_parked_in_flight_client(client_end, SIDE, SENTINEL, &file_tx, &cmd_rx, &res_tx);
+    });
+
+    let shm_file = recv_turn(&mut state, &mut event_loop, &file_rx);
+    turn_until(&mut state, &mut event_loop, |s| {
+        !s.captures.sessions.is_empty()
+    });
+    state.captures.sessions[0].changed = false;
+    cmd_tx.send("capture").expect("trigger capture");
+    turn_until(&mut state, &mut event_loop, |s| {
+        !s.captures.waiting.borrow().is_empty()
+    });
+    let (session, asked) = state.captures.waiting.borrow_mut().remove(0);
+    let seen = Seen::new((SIDE, SIDE).into(), Transform::Normal);
+    let drawn = state
+        .backend
+        .gpu_mut()
+        .copy(&asked.buffer, &seen, Vec::new(), [0.8, 0.2, 0.1, 1.0])
+        .expect("copy")
+        .expect("drawn");
+    let (pipe_read, pipe_write) = rustix::pipe::pipe().expect("pipe");
+    state.captures.in_flight.park_for_test(
+        session,
+        asked,
+        drawn,
+        output_geometry(&output),
+        pipe_read,
+        &state.loop_handle,
+    );
+    assert_eq!(state.captures.in_flight.len(), 1);
+
+    trigger_in_flight_cancellation(
+        action,
+        &mut state,
+        &mut event_loop,
+        &cmd_tx,
+        &res_rx,
+        pipe_write,
+    );
+
+    let mut raw = vec![0u8; usize::try_from(SIDE * SIDE * 4).expect("len")];
+    shm_file.read_exact_at(&mut raw, 0).expect("read shm");
+    assert!(
+        raw.iter().all(|&byte| byte == SENTINEL),
+        "in-flight cancellation must leave client shm bytes untouched"
+    );
+    let _ = cmd_tx.send("finish");
+    client.join().expect("client");
+}
+
+#[test]
+fn in_flight_capture_handles_frame_drop_buffer_destroy_resize_stop_gpu_loss_and_disconnect() {
+    for action in [
+        CancelAction::FrameDrop,
+        CancelAction::BufferDestroy,
+        CancelAction::Resize,
+        CancelAction::Stop,
+        CancelAction::GpuLoss,
+        CancelAction::Disconnect,
+    ] {
+        run_in_flight_cancellation_case(action);
+    }
+}
+
+#[test]
+fn concurrent_and_back_to_back_wl_shm_captures_deliver_independent_frames() {
+    const SIDE: i32 = 48;
+    let (mut event_loop, mut state, _output) = headless_state((SIDE, SIDE));
+    let red = [220.0 / 255.0, 20.0 / 255.0, 40.0 / 255.0, 1.0];
+    let green = [20.0 / 255.0, 210.0 / 255.0, 60.0 / 255.0, 1.0];
+    state.shell.desktop.look.wallpaper.primary = red;
+    state.shell.wallpaper.look.primary = red;
+    state.frame();
+
+    let mut clients = Vec::new();
+    let mut files = Vec::new();
+    let mut step_rxs = Vec::new();
+    let mut go_txs = Vec::new();
+    for _ in 0..2 {
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+        let (file_tx, file_rx) = mpsc::channel();
+        let (step_tx, step_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let mut peer = OutputCaptureClient::connect(client_end);
+            let qh = peer.queue.handle();
+            let shm: WlShm = peer.globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+            let session = peer
+                .manager
+                .create_session(&peer.source, Options::empty(), &qh, ());
+            peer.queue.roundtrip(&mut peer.data).expect("session");
+            let byte_len = SIDE * SIDE * 4;
+            let mut file = tempfile::tempfile().expect("shm file");
+            file.write_all(&vec![0u8; usize::try_from(byte_len).expect("len")])
+                .expect("zero shm");
+            let pool = shm.create_pool(file.as_fd(), byte_len, &qh, ());
+            let buffer =
+                pool.create_buffer(0, SIDE, SIDE, SIDE * 4, wl_shm::Format::Argb8888, &qh, ());
+            file_tx.send(file).expect("send file");
+            for expected in 1..=2 {
+                let frame = session.create_frame(&qh, ());
+                frame.attach_buffer(&buffer);
+                frame.capture();
+                peer.queue.flush().expect("flush");
+                while peer.data.frames_ready < expected {
+                    peer.queue
+                        .blocking_dispatch(&mut peer.data)
+                        .expect("wait ready");
+                }
+                step_tx.send(peer.data.frames_ready).expect("step");
+                let _ = go_rx.recv();
+                frame.destroy();
+            }
+            drop((buffer, pool, session, shm, peer));
+        });
+        clients.push(handle);
+        files.push(file_rx);
+        step_rxs.push(step_rx);
+        go_txs.push(go_tx);
+    }
+
+    let shm_files: Vec<File> = files
+        .into_iter()
+        .map(|rx| recv_turn(&mut state, &mut event_loop, &rx))
+        .collect();
+    turn_until(&mut state, &mut event_loop, |s| {
+        s.captures.sessions.len() == 2
+    });
+
+    // Frame 1: both concurrent sessions receive red pixels.
+    state.frame();
+    for rx in &step_rxs {
+        assert_eq!(recv_turn(&mut state, &mut event_loop, rx), 1);
+    }
+    for file in &shm_files {
+        let pixels = read_shm_bgra(file, SIDE as usize, SIDE as usize);
+        assert_eq!(&pixels[..4], &[40, 20, 220, 255]);
+    }
+    for tx in &go_txs {
+        tx.send(()).expect("go 2");
+    }
+
+    // Frame 2: back-to-back green wallpaper delivers to both sessions cleanly.
+    turn_until(&mut state, &mut event_loop, |s| {
+        s.captures.waiting.borrow().len() == 2
+    });
+    state.shell.desktop.look.wallpaper.primary = green;
+    state.shell.wallpaper.look.primary = green;
+    state.frame();
+    for rx in &step_rxs {
+        assert_eq!(recv_turn(&mut state, &mut event_loop, rx), 2);
+    }
+    for file in &shm_files {
+        let pixels = read_shm_bgra(file, SIDE as usize, SIDE as usize);
+        assert_eq!(&pixels[..4], &[60, 210, 20, 255]);
+    }
+    for tx in &go_txs {
+        let _ = tx.send(());
+    }
+    for handle in clients {
+        handle.join().expect("client");
+    }
+}
+
+#[test]
+fn when_readback_ready_delivers_capture_into_memory_asynchronously() {
+    const SIDE: i32 = 32;
+    let (mut event_loop, mut state, output) = headless_state((SIDE, SIDE));
+    let color = [208.0 / 255.0, 80.0 / 255.0, 32.0 / 255.0, 1.0];
+    state.shell.desktop.look.wallpaper.primary = color;
+    state.shell.wallpaper.look.primary = color;
+    let (shm_file, buffer, stop_tx, client) =
+        spawn_shm_capture_buffer(&mut state, &mut event_loop, SIDE);
+
+    let done = Rc::new(Cell::new(false));
+    let done_flag = Rc::clone(&done);
+    let handle = state.loop_handle.clone();
+    let mut panes = Panes::default();
+    let now = Instant::now();
+    let painted = state.backend.gpu_mut().output_elements(
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        now,
+        false,
+        &mut panes,
+    );
+    let mut captures = vec![Capture {
+        cursor: false,
+        as_shown: false,
+        into: CaptureInto::Memory {
+            region: Rectangle::from_size((SIDE, SIDE).into()),
+            fourcc: DrmFourcc::Argb8888,
+            done: Box::new(move |readback| {
+                let readback = readback.expect("memory readback submitted");
+                when_readback_ready(readback, &handle, move |readback| {
+                    let bytes = readback.stored().expect("memory stored");
+                    assert!(write_stored_into(&buffer, readback.size(), bytes));
+                    done_flag.set(true);
+                });
+            }),
+        },
+    }];
+    state.backend.gpu_mut().hand_out(
+        &mut captures,
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        now,
+        &painted,
+        Some(1),
+    );
+    turn_until(&mut state, &mut event_loop, |_| done.get());
+    let pixels = read_shm_bgra(&shm_file, SIDE as usize, SIDE as usize);
+    assert_eq!(&pixels[..4], &[0x20, 0x50, 0xD0, 0xFF]);
+
+    let _ = stop_tx.send(());
+    client.join().expect("client");
 }

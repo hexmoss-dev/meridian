@@ -5,6 +5,7 @@
 //! image and where it is.
 
 mod copy;
+mod delivery;
 pub mod screencopy;
 mod sources;
 #[cfg(test)]
@@ -12,14 +13,19 @@ mod tests;
 
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
-use self::copy::{Asked, Kind};
+#[cfg(test)]
+use self::delivery::buffer_damage;
+pub use self::delivery::write_stored_into;
+pub(crate) use self::delivery::{finish_copy, reply_readback_rgba, when_readback_ready};
+use self::{
+    copy::{Asked, Kind},
+    delivery::InFlightDeliveries,
+};
 use crate::{
     backend::{
         BufferCopy, Capture, CaptureInto, Drawn, Gpu, Seen,
         gpu::{CursorPart, cursor_parts},
     },
-    clock,
-    control::Image,
     dmabuf::dmabuf_of,
     geometry::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Size, Transform},
     outputs::{Output, WeakOutput},
@@ -27,9 +33,7 @@ use crate::{
     state::{Shell, State},
     window::{Window, WindowId},
 };
-use calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
 use meridian_kms::drm::buffer::DrmFourcc;
-use meridian_vulkan::Ended;
 use tracing::warn;
 use wayland_protocols::ext::image_copy_capture::v1::server::{
     ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
@@ -37,7 +41,7 @@ use wayland_protocols::ext::image_copy_capture::v1::server::{
     ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
 };
 use wayland_server::{
-    DisplayHandle,
+    DisplayHandle, Resource,
     protocol::{wl_buffer::WlBuffer, wl_shm},
 };
 
@@ -101,11 +105,13 @@ impl Session {
         }
     }
 
-    fn resize(&mut self, size: Size<i32, BufferCoords>) {
-        if self.told.size != size {
-            self.told.size = size;
-            tell(&self.resource, &self.told);
+    fn resize_to(&mut self, size: Size<i32, BufferCoords>) -> Option<Size<i32, BufferCoords>> {
+        if self.told.size == size {
+            return None;
         }
+        let previous = std::mem::replace(&mut self.told.size, size);
+        tell(&self.resource, &self.told);
+        Some(previous)
     }
 }
 
@@ -158,6 +164,7 @@ pub struct Captures {
     sessions: Vec<Session>,
     cursors: Vec<Cursor>,
     waiting: Waiting,
+    in_flight: InFlightDeliveries,
 }
 
 impl std::fmt::Debug for Captures {
@@ -179,11 +186,14 @@ impl Captures {
             sessions: Vec::new(),
             cursors: Vec::new(),
             waiting: Waiting::default(),
+            in_flight: InFlightDeliveries::default(),
         }
     }
 
-    /// Drops cached damage trackers holding GPU textures from a previous device.
+    /// Drops cached damage trackers holding GPU textures from a previous device
+    /// and cancels in-flight readbacks referencing that device.
     pub fn drop_gpu_caches(&mut self) {
+        self.in_flight.cancel_all();
         for session in &mut self.sessions {
             session.seen = None;
             session.changed = true;
@@ -224,6 +234,7 @@ impl Captures {
         for (_, asked) in ended {
             asked.fail(FailureReason::Stopped);
         }
+        self.in_flight.cancel_sessions(&stopped);
     }
 }
 
@@ -348,90 +359,6 @@ fn fits(buffer: &WlBuffer, told: &Constraints) -> bool {
     false
 }
 
-/// Copies a picture into a client's shared memory buffer; false when the
-/// buffer is not one or cannot be written.
-pub fn write_into(buffer: &WlBuffer, image: &Image) -> bool {
-    let Some(shm) = crate::shm::buffer_of(buffer) else {
-        return false;
-    };
-    let width = image.width as usize;
-    let columns = (shm.size().w.unsigned_abs() as usize).min(width);
-    let height = shm.size().h.unsigned_abs() as usize;
-    if columns == 0 || height == 0 {
-        return true;
-    }
-    let row_bytes = columns * 4;
-    let mut bgra = Vec::with_capacity(row_bytes * height.min(image.height as usize));
-    for source in image.pixels.chunks_exact(width * 4).take(height) {
-        bgra.extend_from_slice(&source[..row_bytes]);
-    }
-    crate::renderer::rgba_to_bgra_in_place(&mut bgra, false);
-    shm.write(bgra.chunks_exact(row_bytes).enumerate())
-        .inspect_err(|error| tracing::debug!("a copy not written: {error}"))
-        .is_ok()
-}
-
-fn buffer_damage(
-    damage: &[Rectangle<i32, Physical>],
-    size: Size<i32, Physical>,
-    transform: Transform,
-) -> Vec<Rectangle<i32, BufferCoords>> {
-    let area = transform.transform_size(Size::<i32, Logical>::from((size.w, size.h)));
-    let undo = transform.invert();
-    damage
-        .iter()
-        .map(|rect| {
-            Rectangle::<i32, Logical>::new(
-                (rect.loc.x, rect.loc.y).into(),
-                (rect.size.w, rect.size.h).into(),
-            )
-            .to_buffer(1, undo, &area)
-        })
-        .collect()
-}
-
-fn deliver(asked: Asked, drawn: Drawn, geometry: Geometry, handle: &LoopHandle<'static, State>) {
-    let shown = clock::of(drawn.shown);
-    let damage = buffer_damage(&drawn.damage, geometry.size, geometry.transform);
-    when_reached(drawn.end, handle, move || {
-        asked.ready(geometry.transform, &damage, shown);
-    });
-}
-
-pub(crate) fn when_reached(
-    end: Option<Ended>,
-    handle: &LoopHandle<'static, State>,
-    then: impl FnOnce() + 'static,
-) {
-    let Some(end) = end.filter(|end| !end.reached().unwrap_or(true)) else {
-        then();
-        return;
-    };
-    let Some(fence) = end
-        .sync_file()
-        .and_then(|fence| fence.try_clone_to_owned().ok())
-    else {
-        if end.wait(None).is_err() {
-            warn!("waiting for the GPU to finish a frame failed");
-        }
-        then();
-        return;
-    };
-    let mut then = Some(then);
-    let inserted = handle.insert_source(
-        Generic::new(fence, Interest::READ, Mode::OneShot),
-        move |_, _, _| {
-            if let Some(then) = then.take() {
-                then();
-            }
-            Ok(PostAction::Remove)
-        },
-    );
-    if let Err(error) = inserted {
-        warn!("a captured frame is lost: {error}");
-    }
-}
-
 impl State {
     pub(crate) fn start_capture(
         &mut self,
@@ -474,9 +401,37 @@ impl State {
         self.sync_captured_windows();
     }
 
-    pub(crate) fn capture_ended(&mut self, resource: &ExtImageCopyCaptureSessionV1) {
-        self.captures.stop(|session| session.resource == *resource);
+    fn stop_sessions(&mut self, ends: impl Fn(&Session) -> bool) {
+        self.captures.stop(ends);
         self.sync_captured_windows();
+        if self.captures.sessions.is_empty() {
+            self.backend.gpu_mut().clear_capture_targets();
+        }
+    }
+
+    fn resize_session(&mut self, index: usize, size: Size<i32, BufferCoords>) {
+        let (resource, old_size) = {
+            let session = &mut self.captures.sessions[index];
+            let Some(old) = session.resize_to(size) else {
+                return;
+            };
+            (session.resource.clone(), old)
+        };
+        self.captures.in_flight.cancel_resized(&resource, size);
+        if !self
+            .captures
+            .sessions
+            .iter()
+            .any(|session| session.told.size == old_size)
+        {
+            self.backend
+                .gpu_mut()
+                .evict_capture_target((old_size.w, old_size.h));
+        }
+    }
+
+    pub(crate) fn capture_ended(&mut self, resource: &ExtImageCopyCaptureSessionV1) {
+        self.stop_sessions(|session| session.resource == *resource);
     }
 
     fn sync_captured_windows(&mut self) {
@@ -529,9 +484,7 @@ impl State {
         self.captures
             .cursors
             .retain(|cursor| cursor.resource != *resource);
-        self.captures
-            .stop(|session| matches!(&session.kind, Kind::Cursor(of) if of == resource));
-        self.sync_captured_windows();
+        self.stop_sessions(|session| matches!(&session.kind, Kind::Cursor(of) if of == resource));
     }
 
     pub(crate) fn capture(&mut self, session: &ExtImageCopyCaptureSessionV1, asked: Asked) {
@@ -545,6 +498,7 @@ impl State {
             .waiting
             .borrow_mut()
             .retain(|(_, asked)| asked.frame() != frame);
+        self.captures.in_flight.cancel_frame(frame);
     }
 
     fn exists(&self, target: &Target) -> bool {
@@ -608,8 +562,7 @@ impl State {
                 continue;
             };
             let Some(output) = weak.upgrade() else {
-                self.captures.stop(|kept| kept.resource == session);
-                self.sync_captured_windows();
+                self.stop_sessions(|kept| kept.resource == session);
                 asked.fail(FailureReason::Stopped);
                 continue;
             };
@@ -633,9 +586,9 @@ impl State {
     pub(crate) fn outputs_drawn(&mut self, changed: &[Output]) {
         for session in &mut self.captures.sessions {
             if let Target::Output(output) = &session.target
-                && output
-                    .upgrade()
-                    .is_some_and(|output| changed.contains(&output))
+                && output.upgrade().is_some_and(|output| {
+                    changed.contains(&output) && !self.backend.has_ahead_on(&output)
+                })
             {
                 session.changed = true;
             }
@@ -689,8 +642,12 @@ impl State {
         asked: Asked,
     ) -> Option<Capture> {
         let geometry = output_geometry(output);
+        self.resize_session(index, buffer_size(geometry.size));
+        if !asked.buffer.is_alive() {
+            asked.fail(FailureReason::Unknown);
+            return None;
+        }
         let kept = &mut self.captures.sessions[index];
-        kept.resize(buffer_size(geometry.size));
         if !fits(&asked.buffer, &kept.told) {
             asked.fail(FailureReason::BufferConstraints);
             return None;
@@ -698,9 +655,13 @@ impl State {
         kept.changed = false;
         let seen = kept.seen(geometry);
         let buffer = asked.buffer.clone();
-        let (waiting, handle) = (self.captures.waiting.clone(), self.loop_handle.clone());
+        let (waiting, in_flight, handle) = (
+            self.captures.waiting.clone(),
+            self.captures.in_flight.clone(),
+            self.loop_handle.clone(),
+        );
         let done = Box::new(move |drawn: Result<Option<Drawn>, &str>| match drawn {
-            Ok(Some(drawn)) => deliver(asked, drawn, geometry, &handle),
+            Ok(Some(drawn)) => in_flight.deliver(session, asked, drawn, geometry, &handle),
             Ok(None) => waiting.borrow_mut().push((session, asked)),
             Err(_) => asked.fail(FailureReason::Unknown),
         });
@@ -720,8 +681,7 @@ impl State {
         asked: Asked,
     ) -> Option<(ExtImageCopyCaptureSessionV1, Asked)> {
         let Some(output) = output.upgrade() else {
-            self.captures.stop(|kept| kept.resource == session);
-            self.sync_captured_windows();
+            self.stop_sessions(|kept| kept.resource == session);
             asked.fail(FailureReason::Stopped);
             return None;
         };
@@ -730,8 +690,12 @@ impl State {
             return Some((session, asked));
         }
         let geometry = output_geometry(&output);
+        self.resize_session(index, buffer_size(geometry.size));
+        if !asked.buffer.is_alive() {
+            asked.fail(FailureReason::Unknown);
+            return None;
+        }
         let kept = &mut self.captures.sessions[index];
-        kept.resize(buffer_size(geometry.size));
         if !fits(&asked.buffer, &kept.told) {
             asked.fail(FailureReason::BufferConstraints);
             return None;
@@ -756,15 +720,23 @@ impl State {
         let Some(window) = self.shell.window(id).filter(|window| window.mapped) else {
             // Ended at once, not only at the next frame, so the client hears
             // the window is gone.
-            self.captures.stop(|kept| kept.resource == session);
-            self.sync_captured_windows();
+            self.stop_sessions(|kept| kept.resource == session);
             asked.fail(FailureReason::Stopped);
             return None;
         };
         let geometry = self.window_capture_geometry(window);
         let kept_out = self.shell.kept_out().contains(&id);
+        self.resize_session(index, buffer_size(geometry.size));
+        if !asked.buffer.is_alive() {
+            asked.fail(FailureReason::Unknown);
+            return None;
+        }
+        let Some(window) = self.shell.window(id).filter(|window| window.mapped) else {
+            self.stop_sessions(|kept| kept.resource == session);
+            asked.fail(FailureReason::Stopped);
+            return None;
+        };
         let kept = &mut self.captures.sessions[index];
-        kept.resize(buffer_size(geometry.size));
         if !fits(&asked.buffer, &kept.told) {
             asked.fail(FailureReason::BufferConstraints);
             return None;
@@ -797,9 +769,22 @@ impl State {
             ));
             (elements, [0.0; 4])
         };
-        match gpu.copy(&asked.buffer, &seen, elements, clear) {
+        let result = gpu.copy(&asked.buffer, &seen, elements, clear);
+        self.deliver_copy_result(session, asked, geometry, result)
+    }
+
+    fn deliver_copy_result(
+        &self,
+        session: ExtImageCopyCaptureSessionV1,
+        asked: Asked,
+        geometry: Geometry,
+        result: Result<Option<Drawn>, &'static str>,
+    ) -> Option<(ExtImageCopyCaptureSessionV1, Asked)> {
+        match result {
             Ok(Some(drawn)) => {
-                deliver(asked, drawn, geometry, &self.loop_handle);
+                self.captures
+                    .in_flight
+                    .deliver(session, asked, drawn, geometry, &self.loop_handle);
                 None
             }
             Ok(None) => Some((session, asked)),
@@ -820,8 +805,7 @@ impl State {
         asked: Asked,
     ) -> Option<(ExtImageCopyCaptureSessionV1, Asked)> {
         let Some(SourcePlace { scale, .. }) = self.source_place(target) else {
-            self.captures.stop(|kept| kept.resource == session);
-            self.sync_captured_windows();
+            self.stop_sessions(|kept| kept.resource == session);
             asked.fail(FailureReason::Stopped);
             return None;
         };
@@ -839,8 +823,12 @@ impl State {
         else {
             return Some((session, asked));
         };
+        self.resize_session(index, buffer_size(image.size));
+        if !asked.buffer.is_alive() {
+            asked.fail(FailureReason::Unknown);
+            return None;
+        }
         let kept = &mut self.captures.sessions[index];
-        kept.resize(buffer_size(image.size));
         if !fits(&asked.buffer, &kept.told) {
             asked.fail(FailureReason::BufferConstraints);
             return None;
@@ -851,17 +839,11 @@ impl State {
             transform: Transform::Normal,
         };
         let seen = kept.seen(geometry);
-        match gpu.copy(&asked.buffer, &seen, elements, [0.0; 4]) {
-            Ok(Some(drawn)) => {
-                deliver(asked, drawn, geometry, &self.loop_handle);
-                None
-            }
-            Ok(None) => Some((session, asked)),
-            Err(_) => {
-                asked.fail(FailureReason::Unknown);
-                None
-            }
-        }
+        let result = self
+            .backend
+            .gpu_mut()
+            .copy(&asked.buffer, &seen, elements, [0.0; 4]);
+        self.deliver_copy_result(session, asked, geometry, result)
     }
 
     fn source_place(&self, target: &Target) -> Option<SourcePlace> {
@@ -920,11 +902,14 @@ impl State {
                 cursor.place(None);
                 continue;
             };
-            for session in sessions.iter_mut().filter(
-                |session| matches!(&session.kind, Kind::Cursor(of) if *of == cursor.resource),
-            ) {
-                session.resize(buffer_size(image.size));
-            }
+            let resize_indices: Vec<usize> = sessions
+                .iter()
+                .enumerate()
+                .filter_map(|(session_index, session)| {
+                    matches!(&session.kind, Kind::Cursor(of) if *of == cursor.resource)
+                        .then_some(session_index)
+                })
+                .collect();
             let hotspot = Point::<i32, Physical>::default() - image.loc;
             cursor.set_hotspot(hotspot);
             let at = (self.shell.pointer - origin)
@@ -932,6 +917,9 @@ impl State {
                 .to_i32_round();
             let covered = Rectangle::new(at - hotspot, image.size);
             cursor.place(covered.overlaps(Rectangle::from_size(area)).then_some(at));
+            for session_index in resize_indices {
+                self.resize_session(session_index, buffer_size(image.size));
+            }
         }
     }
 
@@ -943,8 +931,7 @@ impl State {
             .filter(|session| !self.exists(&session.target))
             .map(|session| session.resource.clone())
             .collect();
-        self.captures
-            .stop(|session| gone.contains(&session.resource));
+        self.stop_sessions(|session| gone.contains(&session.resource));
         let followed: Vec<bool> = self
             .captures
             .cursors
@@ -966,9 +953,9 @@ impl State {
                 Kind::Cursor(_) => None,
             })
             .collect();
-        for (session, size) in self.captures.sessions.iter_mut().zip(sizes) {
+        for (index, size) in sizes.into_iter().enumerate() {
             if let Some(size) = size {
-                session.resize(size);
+                self.resize_session(index, size);
             }
         }
     }

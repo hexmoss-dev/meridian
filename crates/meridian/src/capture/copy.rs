@@ -83,6 +83,10 @@ impl Asked {
         self.frame.failed(reason);
         self.told = true;
     }
+
+    pub fn cancel(mut self) {
+        self.told = true;
+    }
 }
 
 impl Drop for Asked {

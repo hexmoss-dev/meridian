@@ -622,7 +622,11 @@ fn populate_sdr_capture_pane(state: &mut State, output: &Output, now: Instant) {
         as_shown: true,
         into: CaptureInto::Memory {
             region: Rectangle::new((0, 0).into(), (4, 4).into()),
-            done: Box::new(|image| assert!(image.is_ok(), "HDR capture failed")),
+            fourcc: meridian_kms::drm::buffer::DrmFourcc::Abgr8888,
+            done: Box::new(|readback| {
+                let readback = readback.expect("HDR capture failed");
+                assert!(readback.rgba().is_ok(), "HDR capture readback failed");
+            }),
         },
     }];
     state.backend.gpu_mut().hand_out(
