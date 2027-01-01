@@ -4,6 +4,7 @@
 use meridian_locale::tr;
 use std::{
     fs::{self, DirBuilder, OpenOptions, Permissions},
+    future::Future,
     io::{self, Write},
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
@@ -25,6 +26,7 @@ use crate::{
     question::{Extra, Question, Text},
     request::Request,
     shot::{self, ShotError},
+    wayland::Wayland,
 };
 
 // Bounds concurrent screenshot readbacks and color pickers.
@@ -56,6 +58,9 @@ const INTERFACE: &str = r#"<node>
 /// Long enough for the compositor to have drawn a frame without the
 /// question, which would otherwise be in the picture.
 const SETTLE: Duration = Duration::from_millis(80);
+/// Bounds the async Wayland sync before screenshot settle so a stalled
+/// compositor cannot hang the portal request.
+const SETTLE_SYNC_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a picture may take before the compositor is given up on.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -65,6 +70,7 @@ pub struct Screenshot {
 
 struct Camera {
     display: Display,
+    wayland: Option<Rc<Wayland>>,
 }
 
 impl Screenshot {
@@ -111,7 +117,10 @@ async fn answer(
                 .ensure_display()
                 .await
                 .ok_or_else(|| portal::failed("there is no display to take a picture of"))?;
-            let camera = Camera { display };
+            let camera = Camera {
+                display,
+                wayland: compositor.wayland_if_connected(),
+            };
             let mut request = Request::export(bus, handle.as_str())?;
             request
                 .unless_closed(camera.screenshot(&app_id, &parent_window, &options))
@@ -188,9 +197,31 @@ impl Camera {
     }
 
     async fn settle(&self) {
-        self.display.roundtrip();
-        meridian_loop::sleep(SETTLE).await;
+        let wayland = self.wayland.clone();
+        settle_with(
+            || self.display.flush(),
+            async move {
+                if let Some(wayland) = wayland {
+                    wayland.roundtrip().await;
+                }
+            },
+            SETTLE_SYNC_TIMEOUT,
+            SETTLE,
+        )
+        .await;
     }
+}
+
+async fn settle_with(
+    flush: impl FnOnce(),
+    sync: impl Future<Output = ()>,
+    sync_timeout: Duration,
+    settle: Duration,
+) {
+    meridian_loop::yield_now().await;
+    flush();
+    let _ = meridian_loop::within(sync_timeout, sync).await;
+    meridian_loop::sleep(settle).await;
 }
 
 #[derive(Debug, thiserror::Error)]

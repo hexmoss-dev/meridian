@@ -1,6 +1,8 @@
 use std::{
+    cell::Cell,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -92,4 +94,61 @@ fn write_screenshot_in_error_leaves_no_partial_or_part_files() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, ["not-a-dir"]);
+}
+
+#[test]
+fn settle_with_runs_asynchronously_without_blocking_other_loop_work() {
+    let mut event_loop = meridian_loop::Loop::new().expect("event loop starts");
+    let flushed = Rc::new(Cell::new(false));
+    let other_timer_ran = Rc::new(Cell::new(false));
+    let settled = Rc::new(Cell::new(false));
+
+    let (sync_tx, sync_rx) = futures_channel::oneshot::channel::<()>();
+    let flushed_in_task = Rc::clone(&flushed);
+    let settled_in_task = Rc::clone(&settled);
+    meridian_loop::spawn(async move {
+        settle_with(
+            || flushed_in_task.set(true),
+            async move {
+                let _ = sync_rx.await;
+            },
+            Duration::from_secs(1),
+            Duration::from_millis(5),
+        )
+        .await;
+        settled_in_task.set(true);
+    });
+
+    let timer_flag = Rc::clone(&other_timer_ran);
+    let _timer = meridian_loop::after(Duration::from_millis(10), move || {
+        timer_flag.set(true);
+        let _ = sync_tx.send(());
+    });
+
+    event_loop.turn_until(|| settled.get());
+    assert!(flushed.get(), "display must flush before waiting on sync");
+    assert!(
+        other_timer_ran.get(),
+        "concurrent event loop timers must run while settle waits"
+    );
+}
+
+#[test]
+fn settle_with_bounds_stalled_wayland_sync_by_timeout() {
+    let mut event_loop = meridian_loop::Loop::new().expect("event loop starts");
+    let settled = Rc::new(Cell::new(false));
+    let settled_in_task = Rc::clone(&settled);
+    meridian_loop::spawn(async move {
+        settle_with(
+            || {},
+            futures_util::future::pending::<()>(),
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+        )
+        .await;
+        settled_in_task.set(true);
+    });
+
+    event_loop.turn_until(|| settled.get());
+    assert!(settled.get());
 }
