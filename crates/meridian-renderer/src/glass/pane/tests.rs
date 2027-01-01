@@ -4,11 +4,8 @@ mod lens;
 mod optics;
 mod sampling;
 
-use std::fs::File;
-
-use meridian_vulkan::Renderer;
-
 use super::*;
+use crate::gpu::testing::Gpu;
 
 fn placed(size: f64, radius: f64, opacity: f32) -> Placed {
     Placed {
@@ -21,12 +18,8 @@ fn placed(size: f64, radius: f64, opacity: f32) -> Placed {
     }
 }
 
-fn renderer() -> Renderer {
-    let node = crate::gpu::testing::test_node().map(|path| {
-        let file = File::open(path).expect("the node opens");
-        rustix::fs::fstat(&file).expect("the node stats").st_rdev
-    });
-    crate::gpu::open(node, true).expect("a renderer")
+fn renderer() -> Gpu {
+    Gpu::validated().expect("a renderer")
 }
 
 #[test]
