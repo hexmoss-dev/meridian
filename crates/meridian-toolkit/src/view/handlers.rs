@@ -95,6 +95,8 @@ pub(crate) type Edited<M> = Rc<dyn Fn(&str) -> M>;
 
 pub(crate) type Read<M> = Rc<dyn Fn(&str) -> Option<M>>;
 
+pub(crate) type Pasted<M> = Rc<dyn Fn() -> Option<M>>;
+
 pub(crate) type Focused<M> = Rc<dyn Fn(bool) -> M>;
 
 pub(crate) type Pointed<M> = Rc<dyn Fn(Option<(f32, f32)>) -> M>;
@@ -336,6 +338,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) input: Option<Edited<M>>,
     pub(crate) submit: Option<M>,
     pub(crate) read: Option<Read<M>>,
+    pub(crate) paste: Option<Pasted<M>>,
     pub(crate) focusable: Option<bool>,
     pub(crate) autofocus: bool,
     pub(crate) modal: bool,
@@ -430,6 +433,7 @@ impl<M> Default for Handlers<M> {
             shortcuts: Vec::new(),
             input: None,
             read: None,
+            paste: None,
             submit: None,
             focusable: None,
             autofocus: false,

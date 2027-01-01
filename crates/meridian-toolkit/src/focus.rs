@@ -16,9 +16,9 @@ use std::time::Instant;
 use meridian_canvas::NodeId;
 use meridian_text::Typesetter;
 
-use self::keys::edited;
 #[cfg(test)]
 use self::keys::step_to;
+use self::keys::{edited, entry_paste};
 pub(crate) use self::query::{
     Framed, activate_step_read, awaits_drawing, code_editor, custom_ime_of, entry, framed_field,
     mark_entry_awaits, read_step_target, sibling_entry_of,

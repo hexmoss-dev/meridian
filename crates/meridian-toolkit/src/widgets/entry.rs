@@ -150,6 +150,15 @@ impl<M> Entry<M> {
         self
     }
 
+    /// Intercepts paste actions (Ctrl+V, Shift+Insert, and the built-in text
+    /// context menu's Paste item). Returning `Some(message)` delivers `message`
+    /// without pasting plain text; returning `None` falls through to native
+    /// text paste, preserving caret position, selection, and undo history.
+    pub fn on_paste(mut self, pasted: impl Fn() -> Option<M> + 'static) -> Self {
+        self.view = self.view.on_paste(pasted);
+        self
+    }
+
     /// Shows what a secret field holds as it is, in place of dots, while
     /// `revealed`: it is still never copied out or told to input methods.
     pub fn show_password(mut self, revealed: bool) -> Self {

@@ -142,6 +142,15 @@ impl<M> TextArea<M> {
         self
     }
 
+    /// Intercepts paste actions (Ctrl+V, Shift+Insert, and the built-in text
+    /// context menu's Paste item). Returning `Some(message)` delivers `message`
+    /// without pasting plain text; returning `None` falls through to native
+    /// text paste.
+    pub fn on_paste(mut self, pasted: impl Fn() -> Option<M> + 'static) -> Self {
+        self.field = self.field.on_paste(pasted);
+        self
+    }
+
     /// Submits on plain Enter and inserts a newline on Shift+Enter.
     pub fn submit_on_enter(mut self) -> Self {
         self.field = self.field.submit_on_enter();

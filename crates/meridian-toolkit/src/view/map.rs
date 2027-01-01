@@ -354,6 +354,12 @@ fn handlers<M: 'static, N: 'static>(
             .collect(),
         input: handlers.input.map(|input| then(input, told)),
         read: handlers.read.map(|read| maybe(read, told)),
+        paste: handlers.paste.map(|paste| {
+            let told = Rc::clone(told);
+            let mapped: crate::view::handlers::Pasted<N> =
+                Rc::new(move || paste().map(|message| told(message)));
+            mapped
+        }),
         submit: message(handlers.submit),
         focusable: handlers.focusable,
         autofocus: handlers.autofocus,

@@ -11,8 +11,8 @@ use meridian_canvas::NodeId;
 use meridian_text::Typesetter;
 
 use super::{
-    Clip, Focus, Framed, code_editor, edited, entry, field_point, framed_field, selectable_label,
-    selectable_rich_text,
+    Clip, Focus, Framed, code_editor, edited, entry, entry_paste, field_point, framed_field,
+    selectable_label, selectable_rich_text,
 };
 use crate::{
     code_editor::CodePos,
@@ -604,7 +604,9 @@ pub(crate) fn perform_text_action<M>(
             Some(Clip::Copy(cut))
         }
         (Shown::Entry(field), TextAction::Copy) => field.selected_text().map(Clip::Copy),
-        (Shown::Entry(field), TextAction::Paste) => (!field.read_only).then_some(Clip::Paste(id)),
+        (Shown::Entry(field), TextAction::Paste) => (!field.read_only)
+            .then(|| entry_paste(&node.handlers, id, told))
+            .flatten(),
         (Shown::Entry(field), TextAction::SelectAll) => {
             field.select_all();
             None
