@@ -1,5 +1,5 @@
 use std::{
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, PoisonError, Weak},
     time::{Duration, Instant},
 };
 
@@ -19,7 +19,11 @@ use wayland_protocols::wp::{
 };
 
 use super::{
-    Devices, Input, Stamps, cursor::BitmapCursorSurface, happened, queue, queue_at,
+    Devices, Input, Stamps,
+    cursor::BitmapCursorSurface,
+    happened,
+    pointer_lock::{LockInner, release_locks_for_pointer},
+    queue, queue_at,
     text_input::pressed_by,
 };
 use crate::{
@@ -35,20 +39,25 @@ const BTN_SIDE: u32 = 0x113;
 const BTN_EXTRA: u32 = 0x114;
 
 pub(super) fn release_pointer(heard: &mut Heard, gone: &WlPointer) {
-    let over = gone.data::<Mutex<Pointing>>().and_then(|pointing| {
-        let mut pointing = pointing.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(shape) = pointing.shape.take() {
-            shape.destroy();
-        }
-        if let Some(pinch) = pointing.pinch.take() {
-            pinch.destroy();
-        }
-        pointing.stamps.destroy();
-        pointing.bitmap_cursor = None;
-        pointing.clear_transient();
-        pointing.shown = None;
-        pointing.over.take()
-    });
+    let (over, mut locks) = gone
+        .data::<Mutex<Pointing>>()
+        .map(|pointing| {
+            let mut pointing = pointing.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(shape) = pointing.shape.take() {
+                shape.destroy();
+            }
+            if let Some(pinch) = pointing.pinch.take() {
+                pinch.destroy();
+            }
+            pointing.stamps.destroy();
+            pointing.bitmap_cursor = None;
+            pointing.clear_transient();
+            pointing.shown = None;
+            let locks = std::mem::take(&mut pointing.locks);
+            (pointing.over.take(), locks)
+        })
+        .unwrap_or_default();
+    release_locks_for_pointer(heard, &mut locks);
     if let Some(surface) = over {
         queue(heard, &surface, Input::Left);
     }
@@ -72,6 +81,7 @@ pub(crate) struct Pointing {
     bitmap_cursor: Option<BitmapCursorSurface>,
     closing: Vec<u32>,
     pub(super) pinch: Option<ZwpPointerGesturePinchV1>,
+    pub(super) locks: Vec<Weak<Mutex<LockInner>>>,
 }
 
 impl Pointing {
@@ -80,6 +90,12 @@ impl Pointing {
             seat: Some(seat),
             ..Self::default()
         }
+    }
+
+    pub(super) fn is_over(&self, surface: &WlSurface) -> bool {
+        self.over
+            .as_ref()
+            .is_some_and(|over| over.id() == surface.id())
     }
 
     fn clear_transient(&mut self) {

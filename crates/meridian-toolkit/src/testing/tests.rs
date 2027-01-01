@@ -973,3 +973,143 @@ fn driver_layer_only_component_returns_none_for_window_export() {
     driver.send(Msg::Export);
     assert_eq!(driver.with(|comp| comp.got.clone()), vec![None]);
 }
+
+#[derive(Clone)]
+enum LockAppMsg {
+    LockMain,
+    UnlockMain,
+    OpenAndLockVm,
+    UnlockVm,
+    CloseVm,
+    MainLockChanged(bool),
+    VmLockChanged(bool),
+    VmRelative(crate::RelativePointerEvent),
+}
+
+struct LockTestApp {
+    sender: Sender<LockAppMsg>,
+    vm_open: bool,
+    main_events: Vec<bool>,
+    vm_events: Vec<bool>,
+    vm_rel_msg: Vec<crate::RelativePointerEvent>,
+    main_rel_direct: Rc<std::cell::RefCell<Vec<crate::RelativePointerEvent>>>,
+}
+
+impl App for LockTestApp {
+    type Message = LockAppMsg;
+
+    fn update(&mut self, message: LockAppMsg) {
+        match message {
+            LockAppMsg::LockMain => self.sender.lock_pointer(),
+            LockAppMsg::UnlockMain => self.sender.unlock_pointer(),
+            LockAppMsg::OpenAndLockVm => {
+                self.vm_open = true;
+                self.sender.lock_pointer_on("vm");
+            }
+            LockAppMsg::UnlockVm => self.sender.unlock_pointer_on("vm"),
+            LockAppMsg::CloseVm => self.vm_open = false,
+            LockAppMsg::MainLockChanged(locked) => self.main_events.push(locked),
+            LockAppMsg::VmLockChanged(locked) => self.vm_events.push(locked),
+            LockAppMsg::VmRelative(ev) => self.vm_rel_msg.push(ev),
+        }
+    }
+
+    fn body(&self, _: &Context) -> Body<LockAppMsg> {
+        let log = Rc::clone(&self.main_rel_direct);
+        let stage = empty()
+            .expand()
+            .on_pointer_lock(LockAppMsg::MainLockChanged)
+            .on_relative_pointer_direct(move |ev| {
+                log.borrow_mut().push(ev);
+                true
+            });
+        Body::page(Page::new(stage).title("Main"))
+    }
+
+    fn windows(&self) -> Vec<crate::ExtraWindow<LockAppMsg>> {
+        if !self.vm_open {
+            return Vec::new();
+        }
+        vec![crate::ExtraWindow::new("vm", "VM", |_| {
+            Body::page(
+                Page::new(
+                    empty()
+                        .expand()
+                        .on_pointer_lock(LockAppMsg::VmLockChanged)
+                        .on_relative_pointer(LockAppMsg::VmRelative),
+                )
+                .title("VM"),
+            )
+        })]
+    }
+}
+
+#[test]
+fn app_driver_simulates_pointer_lock_grant_revoke_and_relative_motion() {
+    let direct_log = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let direct_clone = Rc::clone(&direct_log);
+    let mut driver = AppDriver::new(|sender| LockTestApp {
+        sender,
+        vm_open: false,
+        main_events: Vec::new(),
+        vm_events: Vec::new(),
+        vm_rel_msg: Vec::new(),
+        main_rel_direct: direct_clone,
+    });
+
+    assert!(!driver.pointer_locked());
+    driver.send(LockAppMsg::LockMain);
+    assert!(driver.pointer_locked());
+    assert!(driver.pointer_locked_on("main"));
+    assert_eq!(driver.with(|app| app.main_events.clone()), vec![true]);
+
+    driver.relative_pointer_move(10.0, -4.5);
+    assert_eq!(direct_log.borrow().len(), 1);
+    assert!((direct_log.borrow()[0].dx - 10.0).abs() < 1e-6);
+    assert!((direct_log.borrow()[0].dy - (-4.5)).abs() < 1e-6);
+
+    driver.send(LockAppMsg::UnlockMain);
+    assert!(!driver.pointer_locked());
+    assert_eq!(
+        driver.with(|app| app.main_events.clone()),
+        vec![true, false]
+    );
+
+    driver.send(LockAppMsg::LockMain);
+    assert!(driver.pointer_locked());
+    driver.revoke_pointer_lock();
+    assert!(!driver.pointer_locked());
+    assert_eq!(
+        driver.with(|app| app.main_events.clone()),
+        vec![true, false, true, false]
+    );
+
+    // Lock secondary window opened in same update, deliver custom RelativePointerEvent.
+    driver.send(LockAppMsg::OpenAndLockVm);
+    assert!(driver.pointer_locked_on("vm"));
+    let custom = crate::RelativePointerEvent::new(3.0, 2.0, 1.5, 1.0, 77_000);
+    driver.relative_pointer_motion(custom);
+    assert_eq!(driver.with(|app| app.vm_rel_msg.clone()), vec![custom]);
+
+    // Unlocking the main window leaves an extra window's lock intact; only
+    // unlock_pointer_on("vm") releases it.
+    driver.send(LockAppMsg::UnlockMain);
+    assert!(driver.pointer_locked_on("vm"));
+    assert_eq!(driver.with(|app| app.vm_events.clone()), vec![true]);
+
+    driver.send(LockAppMsg::UnlockVm);
+    assert!(!driver.pointer_locked());
+    assert_eq!(driver.with(|app| app.vm_events.clone()), vec![true, false]);
+
+    // Unsupported compositor ignores lock requests cleanly.
+    driver.set_pointer_lock_supported(false);
+    driver.send(LockAppMsg::LockMain);
+    assert!(!driver.pointer_locked());
+    driver.set_pointer_lock_supported(true);
+
+    // Closing a locked window clears driver lock state.
+    driver.send(LockAppMsg::OpenAndLockVm);
+    assert!(driver.pointer_locked_on("vm"));
+    driver.send(LockAppMsg::CloseVm);
+    assert!(!driver.pointer_locked());
+}

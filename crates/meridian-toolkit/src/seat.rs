@@ -5,6 +5,7 @@
 mod cursor;
 mod keyboard;
 mod pointer;
+mod pointer_lock;
 mod text_input;
 
 use std::{
@@ -39,13 +40,16 @@ pub(crate) use self::keyboard::{Keys, Repeating, repeat};
 use self::keyboard::{compose_locale_from, latin_keysym_of};
 use self::pointer::release_pointer;
 pub(crate) use self::pointer::{Pointing, show_cursor};
+pub(crate) use self::pointer_lock::PointerLock;
 pub(crate) use self::text_input::{add_text_input, commit, pressed_by_finger};
 use self::text_input::{pressed_by, release_text_input};
 use crate::{
     display::Heard,
     entry::{Composed, Secret},
     surface::{self, Shared},
-    view::{Carry, Finger, Keystroke, Modifiers, PointerButton, ScrollSource},
+    view::{
+        Carry, Finger, Keystroke, Modifiers, PointerButton, RelativePointerEvent, ScrollSource,
+    },
 };
 
 pub(crate) const VERSIONS: std::ops::RangeInclusive<u32> = 3..=8;
@@ -58,6 +62,8 @@ pub(crate) enum Input {
         y: f32,
     },
     Left,
+    RelativePointer(RelativePointerEvent),
+    PointerLock(bool),
     Down {
         by: Finger,
         x: f32,

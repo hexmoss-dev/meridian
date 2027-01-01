@@ -15,9 +15,7 @@ use crate::{
     focus::Clip,
     haptics::Haptic,
     input::Lift,
-    sender::Command,
     subscription::{Subscribed, Subscription},
-    surface::Showing,
     view::Key,
 };
 
@@ -84,32 +82,6 @@ pub(super) fn schedule<C: Component + 'static>(running: &Rc<Runtime<C>>) {
 
 fn motion_pace(rendering: &meridian_style::Rendering) -> crate::draw::Pace {
     crate::draw::Pace::from_rendering(rendering)
-}
-
-fn apply_window_resize<C: Component>(
-    state: &mut State<C>,
-    target: Option<Key>,
-    width: u32,
-    height: u32,
-) -> bool {
-    let shown = state
-        .shown
-        .iter_mut()
-        .filter(|shown| shown.leaving.is_none())
-        .find(|shown| {
-            matches!(shown.surface, Shell::Window { .. })
-                && target.is_none_or(|key| shown.key == key)
-        });
-    if let Some(shown) = shown {
-        shown.request_window_resize(width, height)
-    } else {
-        if let Some(key) = target {
-            tracing::debug!("no window keyed {key:?} to resize");
-        } else {
-            tracing::debug!("a component has no window to resize");
-        }
-        false
-    }
 }
 
 impl<C: Component + 'static> Runtime<C> {
@@ -251,7 +223,8 @@ impl<C: Component + 'static> Runtime<C> {
         mut told: Vec<C::Message>,
     ) -> RenderPhase2 {
         let state = &mut *self.state.borrow_mut();
-        let mut needs_flush = self.command(state);
+        let command = self.command(state);
+        let mut needs_flush = command.flush;
         let motion_pace = self.motion_pace.get();
         for carrying in state
             .carrying
@@ -262,7 +235,8 @@ impl<C: Component + 'static> Runtime<C> {
             carrying.follow(&mut state.typesetter);
             carrying.draw(&self.display, &mut state.typesetter, style);
         }
-        let (again, draw_flush) = self.draw_due(state, style, now, &mut told);
+        let (draw_again, draw_flush) = self.draw_due(state, style, now, &mut told);
+        let again = command.again || draw_again;
         needs_flush |= draw_flush;
         // After drawing, which marks what the pointer is on, and with the
         // views as the component last described them.
@@ -542,132 +516,6 @@ impl<C: Component + 'static> Runtime<C> {
             self.bind_shown_handles(shown);
         }
         (state.component.subscriptions(&cx), made)
-    }
-
-    fn apply_resize_commands(&self, state: &mut State<C>) -> bool {
-        let mut resizes = Vec::new();
-        self.sender
-            .asks()
-            .commands
-            .borrow_mut()
-            .retain(|command| match command {
-                Command::Resize(width, height) => {
-                    resizes.push((None, *width, *height));
-                    false
-                }
-                Command::ResizeWindow(key, width, height) => {
-                    resizes.push((Some(*key), *width, *height));
-                    false
-                }
-                _ => true,
-            });
-        let mut applied = false;
-        for (target, width, height) in resizes {
-            applied |= apply_window_resize(state, target, width, height);
-        }
-        applied
-    }
-
-    fn command(&self, state: &mut State<C>) -> bool {
-        let mut needs_flush = false;
-        let commands = std::mem::take(&mut *self.sender.asks().commands.borrow_mut());
-        for command in commands {
-            if let Command::Resize(width, height) = command {
-                needs_flush |= apply_window_resize(state, None, width, height);
-                continue;
-            }
-            if let Command::ResizeWindow(key, width, height) = command {
-                needs_flush |= apply_window_resize(state, Some(key), width, height);
-                continue;
-            }
-            let mut shown = state
-                .shown
-                .iter_mut()
-                .filter(|shown| shown.leaving.is_none());
-            match command {
-                Command::Focus(key, typing) => {
-                    if !shown.any(|shown| shown.root.ask_focus_keyed(key, typing)) {
-                        tracing::debug!("no view keyed {key:?} to focus");
-                    }
-                }
-                Command::Reveal(key, centered) => {
-                    if !shown.any(|shown| shown.root.reveal_keyed(key, centered)) {
-                        tracing::debug!("no view keyed {key:?} to bring into sight");
-                    }
-                }
-                Command::Open(uri) => {
-                    let not_opened = self.sender.asks().not_opened.borrow().clone();
-                    Command::open(&self.display, &uri, not_opened);
-                }
-                Command::OpenIn(app_id, uri) => {
-                    let not_opened = self.sender.asks().not_opened.borrow().clone();
-                    Command::open_in(&self.display, &app_id, &uri, not_opened);
-                }
-                Command::CarryWindow(key) => {
-                    let window = shown.find_map(|shown| match &shown.surface {
-                        Shell::Window { surface, .. } if shown.key == key => Some(surface),
-                        _ => None,
-                    });
-                    let carrying = state.carrying.last_mut().filter(|carrying| {
-                        carrying.lifted.carries_windows() && !carrying.lifted.ended()
-                    });
-                    if let (Some(window), Some(carrying)) = (window, carrying) {
-                        let (x, y) = carrying.lifting.from;
-                        carrying
-                            .lifted
-                            .carry(window.toplevel(), (x.round() as i32, y.round() as i32));
-                        carrying.carried_window = Some(key);
-                        needs_flush = true;
-                    }
-                }
-                Command::Fullscreen(fullscreen) => {
-                    let window = shown.find_map(|shown| match &shown.surface {
-                        Shell::Window { surface, .. } => Some(surface),
-                        _ => None,
-                    });
-                    if let Some(window) = window {
-                        window.set_fullscreen(fullscreen);
-                        needs_flush = true;
-                    } else {
-                        tracing::warn!("a component has no window to make fullscreen");
-                    }
-                }
-                Command::Resize(..) | Command::ResizeWindow(..) => {}
-                Command::Bell => {
-                    let surface = shown.find_map(|shown| match &shown.surface {
-                        Shell::Window { surface, .. } => Some(surface.wl_surface()),
-                        _ => None,
-                    });
-                    self.display.ring_bell(surface);
-                }
-                Command::Activate(token) => {
-                    if let Some(surface) = shown.find_map(|shown| match &shown.surface {
-                        Shell::Window { surface, .. } => Some(surface.wl_surface()),
-                        _ => None,
-                    }) {
-                        self.display
-                            .activate((!token.is_empty()).then_some(token), surface);
-                    }
-                }
-                Command::ActivateWindow(key, token) => {
-                    if let Some(surface) = shown.find_map(|shown| match &shown.surface {
-                        Shell::Window { surface, .. } if shown.key == key => {
-                            Some(surface.wl_surface())
-                        }
-                        _ => None,
-                    }) {
-                        self.display
-                            .activate((!token.is_empty()).then_some(token), surface);
-                    }
-                }
-                Command::CopyText(text) => self.display.copy(text),
-                Command::CopyImage(image) => self.display.copy_image(image.mime, image.bytes),
-                Command::ReadClipboardText(done) => self.display.read_clipboard_text(done),
-                Command::ReadClipboardImage(done) => self.display.read_clipboard_image(done),
-                Command::ReadClipboardFiles(done) => self.display.read_clipboard_files(done),
-            }
-        }
-        needs_flush
     }
 
     fn tell_shown_after_draw(

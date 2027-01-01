@@ -245,6 +245,7 @@ impl WindowSurface {
             app_menu,
             app_menu_wire: RefCell::new(AppMenuWire::default()),
             inhibitor: RefCell::default(),
+            pointer_lock: RefCell::default(),
             painted,
             corners: Cell::new(options.corners),
             least: Cell::new(least),
@@ -403,6 +404,21 @@ impl WindowSurface {
 
     pub(crate) fn take_shortcuts_taken_back(&self) -> Option<Modifiers> {
         self.painted.told().shortcuts_taken_back.take()
+    }
+
+    pub(crate) fn lock_pointer(&self) {
+        let mut slot = self.pointer_lock.borrow_mut();
+        if slot.as_ref().is_some_and(|lock| !lock.is_released()) {
+            return;
+        }
+        *slot = crate::seat::PointerLock::request(&self.painted.display, &self.painted.surface);
+    }
+
+    pub(crate) fn unlock_pointer(&self) -> bool {
+        self.pointer_lock
+            .borrow_mut()
+            .take()
+            .is_some_and(|lock| lock.unlock(&self.painted.display))
     }
 
     pub(crate) fn configured(&self) -> Option<(u32, u32)> {
@@ -601,6 +617,7 @@ impl Drop for WindowSurface {
         if let Some(inhibitor) = self.inhibitor.take() {
             inhibitor.destroy();
         }
+        drop(self.pointer_lock.borrow_mut().take());
         self.toplevel.destroy();
         self.xdg.destroy();
     }

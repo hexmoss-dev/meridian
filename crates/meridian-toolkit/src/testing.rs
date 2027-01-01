@@ -43,6 +43,7 @@
 mod actions;
 mod app_driver;
 mod input;
+mod pointer_lock;
 
 use std::{
     cell::{Cell, RefCell},
@@ -111,6 +112,9 @@ pub struct Driver<C: Component> {
     export_enabled: bool,
     export_handles: HashMap<Key, String>,
     next_export_id: u64,
+    pointer_lock_supported: bool,
+    pointer_locked_surface: Option<Key>,
+    relative_time_us: u64,
     handle_dirty: Rc<Cell<bool>>,
 }
 
@@ -204,6 +208,9 @@ impl<C: Component + 'static> Driver<C> {
             export_enabled: true,
             export_handles: HashMap::new(),
             next_export_id: 0,
+            pointer_lock_supported: true,
+            pointer_locked_surface: None,
+            relative_time_us: 0,
             handle_dirty: Rc::new(Cell::new(false)),
         };
         driver.settle();
@@ -645,6 +652,11 @@ impl<C: Component + 'static> Driver<C> {
             laid_out.push(laid);
         }
         self.surfaces = laid_out;
+        if let Some(locked_key) = self.pointer_locked_surface
+            && !self.surfaces.iter().any(|laid| laid.key == locked_key)
+        {
+            self.pointer_locked_surface = None;
+        }
         let listed = self.component.subscriptions(&cx);
         self.subscribed.follow(listed, &self.sender);
         self.drain_commands();
@@ -701,6 +713,12 @@ impl<C: Component + 'static> Driver<C> {
                 }
                 Command::ResizeWindow(key, width, height) => {
                     self.apply_driver_resize(Some(key), width, height);
+                }
+                Command::LockPointer(target) => {
+                    self.apply_driver_pointer_lock(target);
+                }
+                Command::UnlockPointer(target) => {
+                    self.apply_driver_pointer_unlock(target);
                 }
                 Command::CopyText(text) => {
                     self.clipboard_text = Some(text);

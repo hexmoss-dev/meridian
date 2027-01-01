@@ -564,3 +564,150 @@ fn static_and_dynamic_bitmap_cursors_resolve_on_hover() {
     handle.set(Cursor::Hidden);
     assert_eq!(surface.fingers.cursor(&surface.root), Some(Cursor::Hidden));
 }
+
+#[test]
+fn relative_pointer_direct_and_message_handlers_and_pointer_lock_state() {
+    use crate::view::RelativePointerEvent;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum LockMsg {
+        Locked(bool),
+        Relative(RelativePointerEvent),
+    }
+
+    let consume = Rc::new(Cell::new(true));
+    let consume_flag = Rc::clone(&consume);
+    let direct_events = Rc::new(RefCell::new(Vec::new()));
+    let direct_log = Rc::clone(&direct_events);
+
+    let stage = empty::<LockMsg>()
+        .min_size(120.0, 120.0)
+        .on_pointer_lock(LockMsg::Locked)
+        .on_relative_pointer_direct(move |event| {
+            direct_log.borrow_mut().push(event);
+            consume_flag.get()
+        })
+        .on_relative_pointer(LockMsg::Relative);
+    let toolbar = empty::<LockMsg>().min_size(120.0, 40.0);
+    let view: View<LockMsg> = crate::col![toolbar, stage].into();
+    let mut root = drawn(view, 120.0, 160.0);
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+
+    let mut dispatch = |input: &Input| {
+        let mut told = Vec::new();
+        let mut lifts = Vec::new();
+        let _ = fingers.take(&mut root, input, now, now, &mut told, &mut lifts);
+        told
+    };
+
+    assert_eq!(
+        dispatch(&Input::PointerLock(true)),
+        vec![LockMsg::Locked(true)]
+    );
+
+    // Pointer rests over the toolbar (outside the stage), yet relative motion
+    // falls back to the window's active relative-pointer widget.
+    let _ = dispatch(&Input::Moved {
+        by: Finger::Pointer,
+        x: 20.0,
+        y: 10.0,
+    });
+    let ev1 = RelativePointerEvent::new(5.5, -3.25, 4.0, -2.0, 1_000_000);
+    assert_eq!(dispatch(&Input::RelativePointer(ev1)), vec![]);
+    assert_eq!(*direct_events.borrow(), vec![ev1]);
+
+    // Returning false from direct handler falls through to on_relative_pointer.
+    consume.set(false);
+    let ev2 = RelativePointerEvent::new(-2.0, 1.5, -2.0, 1.5, 2_000_000);
+    assert_eq!(
+        dispatch(&Input::RelativePointer(ev2)),
+        vec![LockMsg::Relative(ev2)]
+    );
+    assert_eq!(*direct_events.borrow(), vec![ev1, ev2]);
+
+    assert_eq!(
+        dispatch(&Input::PointerLock(false)),
+        vec![LockMsg::Locked(false)]
+    );
+}
+
+#[test]
+fn direct_only_relative_pointer_returning_false_runs_once_when_hovered_or_captured() {
+    use crate::view::RelativePointerEvent;
+
+    let calls = Rc::new(Cell::new(0_usize));
+    let calls_ref = Rc::clone(&calls);
+    let stage = empty::<()>()
+        .min_size(120.0, 120.0)
+        .on_pointer_direct(|_| true)
+        .on_relative_pointer_direct(move |_| {
+            calls_ref.set(calls_ref.get() + 1);
+            false
+        });
+    let mut root = drawn(stage, 120.0, 120.0);
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+    let ev = RelativePointerEvent::new(1.0, 2.0, 1.0, 2.0, 500);
+
+    // Hovered only: direct closure returning false must still run exactly once.
+    let mut told = Vec::new();
+    let mut lifts = Vec::new();
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 40.0,
+            y: 40.0,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = fingers.take(
+        &mut root,
+        &Input::RelativePointer(ev),
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert_eq!(calls.get(), 1);
+
+    // Captured and hovered: still invoked once.
+    let _ = fingers.take(
+        &mut root,
+        &Input::Down {
+            by: Finger::Pointer,
+            x: 40.0,
+            y: 40.0,
+            keys: Modifiers::default(),
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = fingers.take(
+        &mut root,
+        &Input::RelativePointer(ev),
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert_eq!(calls.get(), 2);
+
+    // Captured node turned insensitive must be skipped.
+    root.handlers.get_or_insert().insensitive = true;
+    let _ = fingers.take(
+        &mut root,
+        &Input::RelativePointer(ev),
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert_eq!(calls.get(), 2);
+}

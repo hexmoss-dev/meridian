@@ -305,6 +305,7 @@ pub(crate) struct Holds {
     pub(crate) entry: bool,
     pub(crate) submenu: bool,
     pub(crate) direct_pointer: bool,
+    pub(crate) pointer_lock: bool,
     pub(crate) height_for_width: bool,
     pub(crate) live_aspect: bool,
     pub(crate) solid: bool,
@@ -337,6 +338,7 @@ impl Holds {
             entry: self.entry || other.entry,
             submenu: self.submenu || other.submenu,
             direct_pointer: self.direct_pointer || other.direct_pointer,
+            pointer_lock: self.pointer_lock || other.pointer_lock,
             height_for_width: self.height_for_width || other.height_for_width,
             live_aspect: self.live_aspect || other.live_aspect,
             solid: self.solid || other.solid,
@@ -539,6 +541,7 @@ impl<M> Node<M> {
             && covers(self.holds.entry, afresh.entry)
             && covers(self.holds.submenu, afresh.submenu)
             && covers(self.holds.direct_pointer, afresh.direct_pointer)
+            && covers(self.holds.pointer_lock, afresh.pointer_lock)
             && covers(self.holds.height_for_width, afresh.height_for_width)
             && covers(self.holds.solid, afresh.solid)
             && covers(self.holds.folds, afresh.folds)

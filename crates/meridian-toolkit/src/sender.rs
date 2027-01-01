@@ -124,6 +124,8 @@ pub(crate) enum Command {
     Fullscreen(bool),
     Resize(u32, u32),
     ResizeWindow(Key, u32, u32),
+    LockPointer(Option<Key>),
+    UnlockPointer(Option<Key>),
     Bell,
     Activate(String),
     ActivateWindow(Key, String),
@@ -382,6 +384,37 @@ impl<M> Sender<M> {
     /// background instead of presenting its window.
     pub fn set_keep_in_background(&self, keep: bool) {
         self.asks.keep_in_background.set(Some(keep));
+    }
+
+    /// Requests a pointer lock and relative pointer motion on the component's
+    /// first visible window (an app's main window).
+    ///
+    /// Lock activation (`true`) and release (`false`) are delivered to widgets
+    /// listening with [`WidgetInput::on_pointer_lock`](crate::WidgetInput::on_pointer_lock),
+    /// and relative deltas to [`WidgetInput::on_relative_pointer_direct`](crate::WidgetInput::on_relative_pointer_direct)
+    /// and [`WidgetInput::on_relative_pointer`](crate::WidgetInput::on_relative_pointer).
+    /// Ignored when the compositor lacks pointer constraints or no pointer
+    /// exists.
+    pub fn lock_pointer(&self) {
+        self.ask(Command::LockPointer(None));
+    }
+
+    /// Releases an active or pending pointer lock on the component's first
+    /// visible window (an app's main window).
+    pub fn unlock_pointer(&self) {
+        self.ask(Command::UnlockPointer(None));
+    }
+
+    /// Requests a pointer lock and relative pointer motion on the window keyed
+    /// `key` (or `"main"` for an app's main window).
+    pub fn lock_pointer_on(&self, key: impl Hash) {
+        self.ask(Command::LockPointer(Some(Key::of(key))));
+    }
+
+    /// Releases an active or pending pointer lock on the window keyed `key`
+    /// (or `"main"` for an app's main window).
+    pub fn unlock_pointer_on(&self, key: impl Hash) {
+        self.ask(Command::UnlockPointer(Some(Key::of(key))));
     }
 
     /// Rings the compositor's system bell for the component's first visible window.

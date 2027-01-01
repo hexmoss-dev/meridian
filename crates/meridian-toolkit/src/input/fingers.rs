@@ -261,6 +261,12 @@ impl Fingers {
                 self.respond_moved(root, by, (x, y), (at, now), told, lifts, path);
             }
             Input::Left => self.respond_left(root, (at, now), told),
+            Input::RelativePointer(event) => {
+                self.respond_relative_pointer(root, event, told);
+            }
+            Input::PointerLock(locked) => {
+                Self::respond_pointer_lock(root, locked, told);
+            }
             Input::ScrollEnded => {
                 self.notched = (0.0, 0.0);
                 if let Some(pointer) = self.pointer {

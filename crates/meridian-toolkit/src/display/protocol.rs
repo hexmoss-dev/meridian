@@ -34,7 +34,9 @@ use wayland_protocols::{
     wp::input_timestamps::zv1::client::zwp_input_timestamps_manager_v1::ZwpInputTimestampsManagerV1,
     wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
     wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::{self, ZwpLinuxDmabufFeedbackV1},
+    wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
     wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+    wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     xdg::{
         activation::v1::client::xdg_activation_v1::XdgActivationV1,
@@ -190,7 +192,9 @@ impl Heard {
         heard.session_lock = globals.bind(handle, 1..=1, ()).ok();
         heard.cursor_shapes = globals.bind(handle, 1..=1, ()).ok();
         heard.input_timestamps = globals.bind(handle, 1..=1, ()).ok();
+        heard.pointer_constraints = globals.bind(handle, 1..=1, ()).ok();
         heard.pointer_gestures = globals.bind(handle, 1..=1, ()).ok();
+        heard.relative_pointer = globals.bind(handle, 1..=1, ()).ok();
         heard.activation = globals.bind(handle, 1..=1, ()).ok();
         heard.system_bell = globals.bind(handle, 1..=1, ()).ok();
         heard.importer = globals.bind(handle, 1..=1, ()).ok();
@@ -477,6 +481,8 @@ wayland_client::delegate_noop!(Heard: ignore XdgToplevelDragManagerV1);
 wayland_client::delegate_noop!(Heard: ignore XdgToplevelDragV1);
 wayland_client::delegate_noop!(Heard: ignore XdgToplevelTagManagerV1);
 wayland_client::delegate_noop!(Heard: ignore ZwpKeyboardShortcutsInhibitManagerV1);
+wayland_client::delegate_noop!(Heard: ignore ZwpPointerConstraintsV1);
+wayland_client::delegate_noop!(Heard: ignore ZwpRelativePointerManagerV1);
 wayland_client::delegate_noop!(Heard: ignore MeridianAppMenuManagerV1);
 
 impl Dispatch<XdgWmBase, ()> for Heard {

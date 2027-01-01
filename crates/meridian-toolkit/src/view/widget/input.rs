@@ -9,7 +9,7 @@ use crate::{
     view::{
         Axis, CarriedData, Carries, DirectIme, Drag, DragData, DragPreview, DropAction, DropData,
         DropEvent, ImeEvent, ImeHandle, Insets, Keystroke, Length, Modifiers, Pinch, PointerEvent,
-        ScrollDelta, TextPurpose, Touch, View, Widget, WindowControl,
+        RelativePointerEvent, ScrollDelta, TextPurpose, Touch, View, Widget, WindowControl,
     },
 };
 
@@ -665,6 +665,48 @@ pub trait WidgetInput: Widget {
                 .direct
                 .get_or_insert_with(Box::default)
                 .pointer = Some(Rc::new(pointed));
+            view
+        })
+    }
+
+    /// Handles relative pointer motion events directly without emitting a
+    /// message or rebuilding views when `moved` returns `true`, active while
+    /// the window holds a pointer lock requested through
+    /// [`Sender::lock_pointer`](crate::Sender::lock_pointer).
+    #[must_use]
+    fn on_relative_pointer_direct(
+        self,
+        moved: impl Fn(RelativePointerEvent) -> bool + 'static,
+    ) -> Self {
+        self.with_view(move |mut view| {
+            view.handlers_mut()
+                .direct
+                .get_or_insert_with(Box::default)
+                .relative_pointer = Some(Rc::new(moved));
+            view
+        })
+    }
+
+    /// Tells what `moved` makes of each relative pointer motion event while
+    /// the window holds a pointer lock requested through
+    /// [`Sender::lock_pointer`](crate::Sender::lock_pointer).
+    #[must_use]
+    fn on_relative_pointer(
+        self,
+        moved: impl Fn(RelativePointerEvent) -> Self::Message + 'static,
+    ) -> Self {
+        self.with_view(move |mut view| {
+            view.handlers_mut().relative_pointer = Some(Rc::new(moved));
+            view
+        })
+    }
+
+    /// Tells what `changed` makes of pointer lock activation (`true`) and
+    /// release (`false`) on the enclosing window.
+    #[must_use]
+    fn on_pointer_lock(self, changed: impl Fn(bool) -> Self::Message + 'static) -> Self {
+        self.with_view(move |mut view| {
+            view.handlers_mut().pointer_lock = Some(Rc::new(changed));
             view
         })
     }

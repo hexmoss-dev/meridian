@@ -28,7 +28,7 @@ pub(crate) use events::Carry;
 pub use events::{
     Band, Drag, DragData, DragPhase, DragPreview, DropAction, DropData, DropEvent, DropPhase,
     Fellow, Finger, ImeEvent, ImeHandle, Keystroke, Modifiers, Phase, Pinch, PointerButton,
-    PointerEvent, ScrollDelta, ScrollSource, TextPurpose, Touch,
+    PointerEvent, RelativePointerEvent, ScrollDelta, ScrollSource, TextPurpose, Touch,
 };
 pub(crate) use handlers::{
     CarriedData, Carries, DirectIme, Edited, HandlerBox, Handlers, LazyPopover, MakesIcon,
