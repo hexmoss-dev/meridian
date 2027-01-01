@@ -8,12 +8,17 @@
 //! Each ssh client is served on a thread of its own, plain blocking reads
 //! and writes; what needs the user or the keyrings goes to the main loop.
 
-use meridian_locale::tr;
+mod keys;
+mod proxy;
+
+pub use self::keys::{KEYRING, KEYRING_PATH, Key, SCHEMA, held, keys};
+
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     ffi::OsStr,
-    io::{self, Read as _},
+    io,
     os::{
         fd::{AsFd, OwnedFd},
         unix::{
@@ -24,297 +29,33 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     rc::{Rc, Weak},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::Arc,
     thread,
     time::Duration,
 };
 
-use futures_channel::mpsc::{UnboundedSender, unbounded};
+use futures_channel::mpsc::unbounded;
 use futures_util::{StreamExt, lock::Mutex};
-use zeroize::Zeroizing;
+use meridian_locale::tr;
 
+#[cfg(test)]
+use self::keys::{MAX_CONCURRENT_SSH_CALLS, MAX_PUBLIC_KEY, SshCallGuard};
+use self::keys::{export_keys, keep_passphrase, kept_passphrase, key_to_load};
+#[cfg(test)]
+use self::proxy::{MAX_CLIENTS, admit, read_client_message};
+use self::proxy::{Need, Proxy};
+#[cfg(test)]
+use crate::agent::{self, Identity};
 use crate::{
-    agent::{self, Identity},
     askpass, control,
-    crypto::Sealed,
-    keyring::{Attributes, Draft, Keyring},
+    keyring::Keyring,
     prompter::{Prompter, Reply, Stopper, Text},
-    service::{Answer, Call, Daemon, LOGIN_ID, Other, Refusal, Return, reply_to},
+    service::{Daemon, LOGIN_ID},
     sys::Locked,
 };
 
-/// The schema of the passphrases kept in the login keyring.
-pub const SCHEMA: &str = "org.hexmoss.meridian.keyring.SshKey";
-const MAX_CLIENTS: usize = 64;
-const MAX_KEYS: usize = 64;
-const MAX_PUBLIC_KEY: u64 = 16 * 1024;
-const AGENT_WITHIN: Duration = Duration::from_mins(5);
-// Bounds stalled or abandoned SSH clients so stuck peers cannot hold all
-// proxy worker threads indefinitely.
-const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-const CLIENT_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
-const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-
 pub fn socket_path(runtime: &Path) -> PathBuf {
     runtime.join("meridian").join("keyring").join("ssh")
-}
-
-/// A key in `~/.ssh`: its private file, and what its `.pub` says.
-#[derive(Debug, Clone)]
-pub struct Key {
-    pub path: PathBuf,
-    pub identity: Identity,
-}
-
-impl Key {
-    /// What the user knows it by: its comment, or else its file's name.
-    pub fn name(&self) -> String {
-        std::str::from_utf8(&self.identity.comment)
-            .ok()
-            .filter(|comment| !comment.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                self.path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-            .unwrap_or_default()
-    }
-}
-
-/// Caps concurrent off-thread `Keyring1` SSH D-Bus tasks so repeated calls
-/// cannot exhaust worker threads or file descriptors.
-const MAX_CONCURRENT_SSH_CALLS: usize = 8;
-
-fn read_public_key(path: &Path) -> Option<String> {
-    let fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NONBLOCK
-            | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    )
-    .ok()?;
-    let file = std::fs::File::from(fd);
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_PUBLIC_KEY {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_PUBLIC_KEY + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_PUBLIC_KEY {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
-}
-
-/// Every key in `directory` with a `.pub` beside it.
-pub fn keys(directory: &Path) -> Vec<Key> {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return Vec::new();
-    };
-    let mut keys: Vec<Key> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let public = entry.path();
-            let private = PathBuf::from(public.to_str()?.strip_suffix(".pub")?);
-            if !private.is_file() {
-                return None;
-            }
-            let text = read_public_key(&public)?;
-            Some(Key {
-                identity: agent::parse_public_key(&text)?,
-                path: private,
-            })
-        })
-        .take(MAX_KEYS)
-        .collect();
-    keys.sort_by(|one, other| one.path.cmp(&other.path));
-    keys
-}
-
-/// The keys the agent holds, asked over a connection of its own.
-pub fn held(socket: &Path) -> Option<Vec<Identity>> {
-    let mut agent = UnixStream::connect(socket).ok()?;
-    agent.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    agent.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
-    let answer = exchange(&mut agent, &[agent::REQUEST_IDENTITIES]).ok()?;
-    agent::parse_identities(&answer)
-}
-
-fn read_client_message(
-    client: &mut UnixStream,
-    idle_timeout: Duration,
-    frame_timeout: Duration,
-) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    client.set_read_timeout(Some(idle_timeout))?;
-    let mut length = [0u8; 4];
-    loop {
-        match io::Read::read(client, &mut length[..1]) {
-            Ok(0) => return Ok(None),
-            Ok(_) => break,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    client.set_read_timeout(Some(frame_timeout))?;
-    io::Read::read_exact(client, &mut length[1..])?;
-    let length = u32::from_be_bytes(length) as usize;
-    if length == 0 || length > agent::MAX_MESSAGE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("an agent message of {length} bytes"),
-        ));
-    }
-    let mut message = Zeroizing::new(vec![0; length]);
-    io::Read::read_exact(client, &mut message)?;
-    Ok(Some(message))
-}
-
-fn exchange(agent: &mut UnixStream, message: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
-    agent::write_message(agent, message)?;
-    agent::read_message(agent)?.ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
-}
-
-fn allowed(stream: &UnixStream) -> bool {
-    rustix::net::sockopt::socket_peercred(stream)
-        .is_ok_and(|peer| peer.uid == rustix::process::getuid() || peer.uid.is_root())
-}
-
-fn admit(clients: &AtomicUsize, allowed: bool) -> bool {
-    if !allowed {
-        tracing::warn!("an ssh client of another user refused");
-        return false;
-    }
-    let mut count = clients.load(Ordering::SeqCst);
-    loop {
-        if count >= MAX_CLIENTS {
-            return false;
-        }
-        match clients.compare_exchange_weak(count, count + 1, Ordering::SeqCst, Ordering::SeqCst) {
-            Ok(_) => return true,
-            Err(current) => count = current,
-        }
-    }
-}
-
-enum Need {
-    Agent(mpsc::SyncSender<bool>),
-    Load(Vec<u8>, mpsc::SyncSender<()>),
-}
-
-#[derive(Clone)]
-struct Proxy {
-    agent: PathBuf,
-    keys: PathBuf,
-    needs: UnboundedSender<Need>,
-    clients: Arc<AtomicUsize>,
-}
-
-impl Proxy {
-    fn accept(&self, listener: &UnixListener) {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else {
-                thread::sleep(Duration::from_millis(100));
-                continue;
-            };
-            if !admit(&self.clients, allowed(&stream)) {
-                continue;
-            }
-            let proxy = self.clone();
-            let spawned = thread::Builder::new()
-                .name("ssh client".to_owned())
-                .spawn(move || {
-                    proxy.serve(stream);
-                    proxy.clients.fetch_sub(1, Ordering::SeqCst);
-                });
-            if spawned.is_err() {
-                self.clients.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
-    }
-
-    fn serve(&self, mut client: UnixStream) {
-        if client
-            .set_write_timeout(Some(CLIENT_WRITE_TIMEOUT))
-            .is_err()
-        {
-            return;
-        }
-        let Some(mut agent) = self.connect() else {
-            return;
-        };
-        while let Ok(Some(message)) =
-            read_client_message(&mut client, CLIENT_IDLE_TIMEOUT, CLIENT_FRAME_TIMEOUT)
-        {
-            let reply = match message[0] {
-                agent::REQUEST_IDENTITIES => self.identities(&mut agent, &message),
-                agent::SIGN_REQUEST => {
-                    self.load_for(&mut agent, &message);
-                    exchange(&mut agent, &message)
-                }
-                _ => exchange(&mut agent, &message),
-            };
-            let Ok(reply) = reply else {
-                let _ = agent::write_message(&mut client, &[agent::FAILURE]);
-                return;
-            };
-            if agent::write_message(&mut client, &reply).is_err() {
-                return;
-            }
-        }
-    }
-
-    fn connect(&self) -> Option<UnixStream> {
-        let agent = if let Ok(agent) = UnixStream::connect(&self.agent) {
-            agent
-        } else {
-            let (done, started) = mpsc::sync_channel(1);
-            self.needs.unbounded_send(Need::Agent(done)).ok()?;
-            started.recv().ok().filter(|&started| started)?;
-            UnixStream::connect(&self.agent).ok()?
-        };
-        agent.set_read_timeout(Some(AGENT_WITHIN)).ok()?;
-        Some(agent)
-    }
-
-    fn identities(&self, agent: &mut UnixStream, message: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
-        let answer = exchange(agent, message)?;
-        let Some(identities) = agent::parse_identities(&answer) else {
-            return Ok(answer);
-        };
-        let merged = agent::merge_identities(
-            identities,
-            keys(&self.keys).into_iter().map(|key| key.identity),
-        );
-        Ok(Zeroizing::new(agent::identities_answer(&merged)))
-    }
-
-    fn load_for(&self, agent: &mut UnixStream, message: &[u8]) {
-        let Some(blob) = agent::signing_key(message) else {
-            return;
-        };
-        let held = exchange(agent, &[agent::REQUEST_IDENTITIES])
-            .ok()
-            .and_then(|answer| agent::parse_identities(&answer))
-            .is_some_and(|identities| identities.iter().any(|identity| identity.blob == blob));
-        if held || !keys(&self.keys).iter().any(|key| key.identity.blob == blob) {
-            return;
-        }
-        let (done, loaded) = mpsc::sync_channel(1);
-        if self
-            .needs
-            .unbounded_send(Need::Load(blob.to_vec(), done))
-            .is_ok()
-        {
-            let _ = loaded.recv();
-        }
-    }
 }
 
 struct Load {
@@ -327,15 +68,6 @@ struct Load {
     prompter: Option<Prompter>,
     asking: Option<Stopper>,
 }
-
-/// What Settings shows of the ssh keys, on the daemon's connection.
-pub const KEYRING_PATH: &str = "/org/hexmoss/meridian/Keyring";
-pub const KEYRING: &str = "org.hexmoss.meridian.Keyring1";
-const KEYRING_XML: &str = r#"<interface name="org.hexmoss.meridian.Keyring1">
-  <method name="SshKeys"><arg type="a(ssb)" name="keys" direction="out"/></method>
-  <method name="LockSshKey"><arg type="s" name="path" direction="in"/></method>
-  <signal name="SshKeysChanged"/>
-</interface>"#;
 
 // Caps concurrent askpass socket workers so stalled peers cannot exhaust the pool.
 const MAX_ASKPASS: usize = 8;
@@ -370,7 +102,7 @@ pub struct Ssh {
     starting_agent: Mutex<()>,
     load: RefCell<Option<Load>>,
     loading: Mutex<()>,
-    askpass_active: std::cell::Cell<usize>,
+    askpass_active: Cell<usize>,
     _askpass: UnixListener,
 }
 
@@ -403,7 +135,7 @@ impl Ssh {
             starting_agent: Mutex::new(()),
             load: RefCell::default(),
             loading: Mutex::new(()),
-            askpass_active: std::cell::Cell::new(0),
+            askpass_active: Cell::new(0),
             _askpass: askpass,
         });
         let weak = Rc::downgrade(&ssh);
@@ -752,159 +484,6 @@ fn end(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn key_to_load(agent_socket: &Path, keys_dir: &Path, blob: &[u8]) -> Option<Key> {
-    if held(agent_socket).is_some_and(|held| held.iter().any(|key| key.blob == blob)) {
-        return None;
-    }
-    keys(keys_dir)
-        .into_iter()
-        .find(|key| key.identity.blob == blob)
-}
-
-fn list_keys(keys_dir: &Path, agent: &Path) -> Vec<(String, String, bool)> {
-    let held = held(agent).unwrap_or_default();
-    keys(keys_dir)
-        .into_iter()
-        .map(|key| {
-            let loaded = held
-                .iter()
-                .any(|identity| identity.blob == key.identity.blob);
-            (key.path.to_string_lossy().into_owned(), key.name(), loaded)
-        })
-        .collect()
-}
-
-struct SshCallGuard(Rc<Cell<usize>>);
-
-impl SshCallGuard {
-    fn acquire(active: &Rc<Cell<usize>>) -> Option<Self> {
-        let current = active.get();
-        if current >= MAX_CONCURRENT_SSH_CALLS {
-            return None;
-        }
-        active.set(current + 1);
-        Some(Self(Rc::clone(active)))
-    }
-}
-
-impl Drop for SshCallGuard {
-    fn drop(&mut self) {
-        self.0.set(self.0.get().saturating_sub(1));
-    }
-}
-
-fn spawn_lock_ssh_key(
-    keys: PathBuf,
-    agent: PathBuf,
-    outbox: meridian_loop::bus::Outbox,
-    message: zbus::Message,
-    path: String,
-    guard: SshCallGuard,
-) {
-    meridian_loop::spawn(async move {
-        let _guard = guard;
-        let answer =
-            match meridian_loop::off_thread(move || lock_key(&keys, &agent, Some(&path))).await {
-                Ok(Ok(())) => {
-                    outbox.signal(KEYRING_PATH, KEYRING, "SshKeysChanged", &());
-                    Ok(Return::empty())
-                }
-                Ok(Err(error)) => Err(Refusal::new(
-                    "org.freedesktop.DBus.Error.Failed",
-                    error.to_string(),
-                )),
-                Err(_) => Err(Refusal::new(
-                    "org.freedesktop.DBus.Error.Failed",
-                    "could not lock ssh key".to_owned(),
-                )),
-            };
-        reply_to(&outbox, &message, answer);
-    });
-}
-
-fn spawn_list_ssh_keys(
-    keys: PathBuf,
-    agent: PathBuf,
-    outbox: meridian_loop::bus::Outbox,
-    message: zbus::Message,
-    guard: SshCallGuard,
-) {
-    meridian_loop::spawn(async move {
-        let _guard = guard;
-        let answer = match meridian_loop::off_thread(move || list_keys(&keys, &agent)).await {
-            Ok(listed) => Ok(Return::with((listed,))),
-            Err(_) => Err(Refusal::new(
-                "org.freedesktop.DBus.Error.Failed",
-                "could not list ssh keys".to_owned(),
-            )),
-        };
-        reply_to(&outbox, &message, answer);
-    });
-}
-
-fn export_keys(daemon: &Daemon, keys: &Path, agent: &Path) {
-    let (keys, agent, outbox) = (keys.to_owned(), agent.to_owned(), daemon.outbox.clone());
-    let active = Rc::new(Cell::new(0usize));
-    let answer = move |call: &Call<'_>| -> Answer {
-        if !call.caller.is_session() {
-            return Err(Refusal::new(
-                crate::service::ACCESS_DENIED,
-                "sandboxed applications cannot access org.hexmoss.meridian.Keyring1".to_owned(),
-            ));
-        }
-        match call.member {
-            "LockSshKey" => {
-                let (path,) = call.args::<(String,)>()?;
-                let Some(guard) = SshCallGuard::acquire(&active) else {
-                    return Err(Refusal::new(
-                        "org.freedesktop.DBus.Error.LimitsExceeded",
-                        format!("at most {MAX_CONCURRENT_SSH_CALLS} SSH key requests may run"),
-                    ));
-                };
-                spawn_lock_ssh_key(
-                    keys.clone(),
-                    agent.clone(),
-                    outbox.clone(),
-                    call.message.clone(),
-                    path,
-                    guard,
-                );
-                Ok(Return::deferred())
-            }
-            "SshKeys" => {
-                let Some(guard) = SshCallGuard::acquire(&active) else {
-                    return Err(Refusal::new(
-                        "org.freedesktop.DBus.Error.LimitsExceeded",
-                        format!("at most {MAX_CONCURRENT_SSH_CALLS} SSH key requests may run"),
-                    ));
-                };
-                spawn_list_ssh_keys(
-                    keys.clone(),
-                    agent.clone(),
-                    outbox.clone(),
-                    call.message.clone(),
-                    guard,
-                );
-                Ok(Return::deferred())
-            }
-            member => Err(Refusal::new(
-                "org.freedesktop.DBus.Error.UnknownMethod",
-                format!("no method {member}"),
-            )),
-        }
-    };
-    daemon.put_object(
-        KEYRING_PATH,
-        Other {
-            interface: KEYRING,
-            introspection: KEYRING_XML,
-            answer: Rc::new(answer),
-            owner: None,
-            on_owner_lost: None,
-        },
-    );
-}
-
 async fn confirm(daemon: &Weak<Daemon>, question: &askpass::Question) -> Option<Locked> {
     if question.kind == "none" {
         return Some(Locked::new(0));
@@ -922,78 +501,6 @@ async fn confirm(daemon: &Weak<Daemon>, question: &askpass::Question) -> Option<
     let reply = prompter.confirm(&text).await;
     prompter.stop();
     matches!(reply, Ok(Reply::Yes { .. })).then(|| Locked::new(0))
-}
-
-fn attributes_of(key: &Key) -> Attributes {
-    BTreeMap::from([
-        ("xdg:schema".to_owned(), SCHEMA.to_owned()),
-        (
-            "fingerprint".to_owned(),
-            agent::fingerprint(&key.identity.blob),
-        ),
-    ])
-}
-
-fn kept_passphrase(daemon: &Daemon, key: &Key) -> Option<Locked> {
-    let attributes = attributes_of(key);
-    daemon
-        .with_keyring(LOGIN_ID, |keyring| {
-            if keyring.is_locked() {
-                return None;
-            }
-            let id = *keyring.search(&attributes).first()?;
-            Some(keyring.item(id)?.secret.reveal())
-        })
-        .flatten()
-}
-
-fn keep_passphrase(daemon: &Rc<Daemon>, key: &Key, passphrase: &[u8]) {
-    let draft = Draft {
-        label: tr!("ssh-key-name", name = &key.name()),
-        attributes: attributes_of(key),
-        content_type: "text/plain".to_owned(),
-        secret: Sealed::new(passphrase),
-    };
-    if let Err(error) = daemon.put_item(LOGIN_ID, draft, true) {
-        tracing::warn!(
-            "cannot keep the passphrase of {}: {error}",
-            key.path.display()
-        );
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-enum LockKeyError {
-    #[error("LockSshKey takes the key's path")]
-    NoPath,
-    #[error("no key at {0}")]
-    NoKey(String),
-    #[error(transparent)]
-    Agent(#[from] io::Error),
-    #[error("the agent did not answer for {0}")]
-    NoAnswer(String),
-}
-
-/// Has the agent at `agent` let go of the key at `path` in `keys`, so that
-/// it is asked for again on its next use.
-fn lock_key(keys: &Path, agent: &Path, path: Option<&str>) -> Result<(), LockKeyError> {
-    let path = path.ok_or(LockKeyError::NoPath)?;
-    let key = self::keys(keys)
-        .into_iter()
-        .find(|key| key.path.as_os_str() == path)
-        .ok_or_else(|| LockKeyError::NoKey(path.to_owned()))?;
-    let Ok(mut stream) = UnixStream::connect(agent) else {
-        // No agent, nothing unlocked.
-        return Ok(());
-    };
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let answer = exchange(&mut stream, &agent::remove_identity(&key.identity.blob))?;
-    // A key the agent does not hold is locked already.
-    match answer.first() {
-        Some(&agent::SUCCESS | &agent::FAILURE) => Ok(()),
-        _ => Err(LockKeyError::NoAnswer(path.to_owned())),
-    }
 }
 
 fn askpass_program() -> PathBuf {
