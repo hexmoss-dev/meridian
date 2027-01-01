@@ -1056,6 +1056,123 @@ mod clipboard {
             "expired transfer serial must no longer be writable",
         );
     }
+
+    fn assert_locked_clipboard_denied(remote: &Remote, heard: &Heard, sharing: &Sharing) {
+        wait_until("portal clipboard observes lock state", || {
+            let reply = remote
+                .portal
+                .call(
+                    "Clipboard",
+                    "SelectionRead",
+                    (path(sharing), TEXT.to_owned()),
+                )
+                .recv_timeout(PATIENCE)
+                .expect("SelectionRead answer");
+            reply
+                .as_ref()
+                .err()
+                .and_then(meridian_loop::bus::error_name)
+                .as_deref()
+                == Some("org.freedesktop.DBus.Error.AccessDenied")
+        });
+
+        let locked_mark = heard.log.snapshot().len();
+        let set_reply = remote
+            .portal
+            .call(
+                "Clipboard",
+                "SetSelection",
+                (
+                    path(sharing),
+                    HashMap::from([("mime_types".to_owned(), value(vec![TEXT]))]),
+                ),
+            )
+            .recv_timeout(PATIENCE)
+            .expect("SetSelection answer");
+        assert_eq!(
+            set_reply
+                .as_ref()
+                .err()
+                .and_then(meridian_loop::bus::error_name)
+                .as_deref(),
+            Some("org.freedesktop.DBus.Error.AccessDenied"),
+            "SetSelection must be denied while locked: {set_reply:?}"
+        );
+        let mut copy = remote.portal.session.command("wl-copy");
+        copy.arg("locked secret");
+        let _attempt = remote.portal.session.client(copy);
+        remote.portal.session.compositor().settle();
+        assert!(
+            !heard.log.snapshot()[locked_mark..]
+                .iter()
+                .any(|(name, message)| owner(name, message, TEXT, false).is_some()),
+            "SelectionOwnerChanged must be withheld while locked"
+        );
+    }
+
+    fn assert_unlocked_clipboard_roundtrip(remote: &Remote, heard: &Heard, sharing: &Sharing) {
+        let fd = remote
+            .portal
+            .call_for_fd(
+                "Clipboard",
+                "SelectionRead",
+                (path(sharing), TEXT.to_owned()),
+            )
+            .expect("SelectionRead succeeds after unlock");
+        let mut read = String::new();
+        std::fs::File::from(fd)
+            .read_to_string(&mut read)
+            .expect("read selection after unlock");
+        assert_eq!(read, "host secret");
+
+        let (pasting, serial) = begin_paste(remote, heard, sharing, "5");
+        let write_fd = remote
+            .portal
+            .call_for_fd("Clipboard", "SelectionWrite", (path(sharing), serial))
+            .expect("SelectionWrite after unlock");
+        std::fs::File::from(write_fd)
+            .write_all(b"after unlock")
+            .expect("write selection after unlock");
+        remote
+            .portal
+            .call(
+                "Clipboard",
+                "SelectionWriteDone",
+                (path(sharing), serial, true),
+            )
+            .recv_timeout(PATIENCE)
+            .expect("SelectionWriteDone answer")
+            .expect("SelectionWriteDone succeeds");
+        let pasted = pasting.join().expect("paste joins");
+        assert_eq!(String::from_utf8_lossy(&pasted.stdout), "after unlock");
+    }
+
+    #[test]
+    fn clipboard_is_blocked_while_locked_and_resumes_on_unlock() {
+        let (remote, heard, sharing) = start_clipboard_session();
+
+        let mut copy = remote.portal.session.command("wl-copy");
+        copy.arg("host secret");
+        let _copied = remote.portal.session.client(copy);
+        heard.wait("host selection before lock", |name, message| {
+            owner(name, message, TEXT, false)
+        });
+
+        let locker = meridian_testing::Locker::lock(remote.portal.session.compositor(), 0xC01C28);
+        locker.wait_for(meridian_testing::Locking::Locked);
+        remote.portal.session.compositor().settle();
+        assert_locked_clipboard_denied(&remote, &heard, &sharing);
+
+        let before_unlock = heard.log.snapshot().len();
+        locker.unlock();
+        remote.portal.session.compositor().settle();
+        wait_until("clipboard selection restored after unlock", || {
+            heard.log.snapshot()[before_unlock..]
+                .iter()
+                .any(|(name, message)| owner(name, message, TEXT, false).is_some())
+        });
+        assert_unlocked_clipboard_roundtrip(&remote, &heard, &sharing);
+    }
 }
 
 #[test]

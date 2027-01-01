@@ -4,7 +4,7 @@
 //! one of its own, whose data it is asked for through the portal.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     os::fd::{AsFd, OwnedFd},
     rc::{Rc, Weak},
@@ -81,12 +81,103 @@ const MAX_PENDING_OFFERS: usize = 64;
 // receive EOF instead of blocking indefinitely.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 
+thread_local! {
+    static LOCK_STATE: RefCell<Weak<LockState>> = const { RefCell::new(Weak::new()) };
+}
+
+struct LockState {
+    locked: Cell<bool>,
+    listeners: RefCell<Vec<Weak<RefCell<Inner>>>>,
+    follower: RefCell<Option<meridian_control::Follower>>,
+}
+
+impl LockState {
+    fn shared() -> Rc<Self> {
+        LOCK_STATE.with(|slot| {
+            if let Some(existing) = slot.borrow().upgrade() {
+                existing.ensure_following();
+                return existing;
+            }
+            let state = Rc::new(Self {
+                locked: Cell::new(false),
+                listeners: RefCell::new(Vec::new()),
+                follower: RefCell::new(None),
+            });
+            state.ensure_following();
+            *slot.borrow_mut() = Rc::downgrade(&state);
+            state
+        })
+    }
+
+    #[cfg(test)]
+    fn new_unwatched() -> Rc<Self> {
+        Rc::new(Self {
+            locked: Cell::new(false),
+            listeners: RefCell::new(Vec::new()),
+            follower: RefCell::new(None),
+        })
+    }
+
+    fn ensure_following(self: &Rc<Self>) {
+        if self.follower.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        *self.follower.borrow_mut() = meridian_control::follow(&["lock"], move |event| {
+            if let Some(state) = weak.upgrade() {
+                state.handle_event(event);
+            }
+        });
+    }
+
+    fn is_locked(&self) -> bool {
+        self.locked.get()
+    }
+
+    fn register(&self, listener: Weak<RefCell<Inner>>) {
+        let mut listeners = self.listeners.borrow_mut();
+        listeners.retain(|held| held.strong_count() > 0);
+        listeners.push(listener);
+    }
+
+    fn handle_event(&self, event: &serde_json::Value) {
+        let Some(locked) = parse_lock_event(event) else {
+            return;
+        };
+        self.set_locked(locked);
+    }
+
+    fn set_locked(&self, locked: bool) {
+        if self.locked.replace(locked) == locked {
+            return;
+        }
+        let live: Vec<Rc<RefCell<Inner>>> = {
+            let mut listeners = self.listeners.borrow_mut();
+            listeners.retain(|held| held.strong_count() > 0);
+            listeners.iter().filter_map(Weak::upgrade).collect()
+        };
+        for inner in live {
+            inner.borrow_mut().set_locked(locked);
+        }
+    }
+}
+
+fn parse_lock_event(event: &serde_json::Value) -> Option<bool> {
+    (event["event"].as_str() == Some("lock")).then(|| event["locked"].as_bool())?
+}
+
+fn is_blocked_while_locked(method: &str) -> bool {
+    matches!(method, "SetSelection" | "SelectionWrite" | "SelectionRead")
+}
+
 pub struct Clipboard {
     _registration: Registration,
+    _lock: Rc<LockState>,
 }
 
 impl Clipboard {
     pub fn export(bus: &Bus, sessions: &Rc<Sessions>) -> Result<Self, Refusal> {
+        let lock = LockState::shared();
         let sessions = Rc::clone(sessions);
         let registration = bus.register(
             OBJECT_PATH,
@@ -99,6 +190,7 @@ impl Clipboard {
         )?;
         Ok(Self {
             _registration: registration,
+            _lock: lock,
         })
     }
 }
@@ -114,28 +206,20 @@ fn answer(sessions: &Sessions, call: &Call) -> Result<Return, Refusal> {
         .as_ref()
         .and_then(|started| started.clipboard.as_ref())
         .ok_or_else(|| no_clipboard(&path))?;
-    match method.as_str() {
-        "SetSelection" => call
-            .args::<(OwnedObjectPath, Properties)>()
-            .and_then(|(_, options)| {
-                let mime_types =
-                    options::option::<Vec<String>>(&options, "mime_types").unwrap_or_default();
-                validate_mime_types(&mime_types)?;
-                clipboard.set_selection(&mime_types);
-                Ok(Return::empty())
-            }),
-        "SelectionWrite" => call
-            .args::<(OwnedObjectPath, u32)>()
-            .and_then(|(_, serial)| {
-                clipboard
-                    .take_transfer(serial)
-                    .map(fd_answer)
-                    .ok_or_else(|| {
-                        portal::invalid(format!(
-                            "nothing is waiting for data under serial {serial}"
-                        ))
-                    })
-            }),
+    answer_session(clipboard, &method, call)
+}
+
+fn answer_session(
+    clipboard: &SharedClipboard,
+    method: &str,
+    call: &Call,
+) -> Result<Return, Refusal> {
+    if clipboard.is_locked() && is_blocked_while_locked(method) {
+        return Err(locked_clipboard());
+    }
+    match method {
+        "SetSelection" => set_selection_call(clipboard, call),
+        "SelectionWrite" => selection_write_call(clipboard, call),
         "SelectionWriteDone" => {
             call.args::<(OwnedObjectPath, u32, bool)>()
                 .map(|(_, serial, _)| {
@@ -143,15 +227,35 @@ fn answer(sessions: &Sessions, call: &Call) -> Result<Return, Refusal> {
                     Return::empty()
                 })
         }
-        "SelectionRead" => call
-            .args::<(OwnedObjectPath, String)>()
-            .and_then(|(_, mime_type)| {
-                clipboard.read(&mime_type).map(fd_answer).ok_or_else(|| {
-                    portal::invalid(format!("the clipboard holds nothing as {mime_type}"))
-                })
-            }),
-        method => Err(portal::unknown_method(method)),
+        "SelectionRead" => selection_read_call(clipboard, call),
+        _ => Err(portal::unknown_method(method)),
     }
+}
+
+fn set_selection_call(clipboard: &SharedClipboard, call: &Call) -> Result<Return, Refusal> {
+    let (_, options) = call.args::<(OwnedObjectPath, Properties)>()?;
+    let mime_types = options::option::<Vec<String>>(&options, "mime_types").unwrap_or_default();
+    validate_mime_types(&mime_types)?;
+    clipboard.set_selection(&mime_types);
+    Ok(Return::empty())
+}
+
+fn selection_write_call(clipboard: &SharedClipboard, call: &Call) -> Result<Return, Refusal> {
+    let (_, serial) = call.args::<(OwnedObjectPath, u32)>()?;
+    clipboard
+        .take_transfer(serial)
+        .map(fd_answer)
+        .ok_or_else(|| {
+            portal::invalid(format!("nothing is waiting for data under serial {serial}"))
+        })
+}
+
+fn selection_read_call(clipboard: &SharedClipboard, call: &Call) -> Result<Return, Refusal> {
+    let (_, mime_type) = call.args::<(OwnedObjectPath, String)>()?;
+    clipboard
+        .read(&mime_type)
+        .map(fd_answer)
+        .ok_or_else(|| portal::invalid(format!("the clipboard holds nothing as {mime_type}")))
 }
 
 /// An answer of `fd`, which goes along beside the message.
@@ -161,6 +265,10 @@ pub fn fd_answer(fd: OwnedFd) -> Return {
 
 fn no_clipboard(path: &str) -> Refusal {
     portal::denied(format!("the session at {path} has no clipboard"))
+}
+
+fn locked_clipboard() -> Refusal {
+    portal::denied("the clipboard is unavailable while the session is locked")
 }
 
 enum Event {
@@ -190,12 +298,14 @@ struct Inner {
     sync_needed: bool,
     transfers: HashMap<u32, PendingTransfer>,
     next_serial: u32,
+    locked: bool,
 }
 
 /// The clipboard as a session sees it.
 pub struct SharedClipboard {
     inner: Rc<RefCell<Inner>>,
     task: Option<meridian_loop::Task>,
+    _lock: Rc<LockState>,
 }
 
 impl SharedClipboard {
@@ -204,6 +314,7 @@ impl SharedClipboard {
             wayland.globals.data_control.as_ref()?,
             wayland.globals.seat.as_ref()?,
         );
+        let lock = LockState::shared();
         let (events, mut heard) = futures_channel::mpsc::unbounded();
         let device_events = events.clone();
         let device = manager.get_data_device(
@@ -229,7 +340,9 @@ impl SharedClipboard {
             sync_needed: false,
             transfers: HashMap::new(),
             next_serial: 1,
+            locked: lock.is_locked(),
         }));
+        lock.register(Rc::downgrade(&inner));
         let hearing: Weak<RefCell<Inner>> = Rc::downgrade(&inner);
         let task = meridian_loop::Task::start(async move {
             while let Some(heard) = heard.next().await {
@@ -242,7 +355,12 @@ impl SharedClipboard {
         Some(Self {
             inner,
             task: Some(task),
+            _lock: lock,
         })
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.inner.borrow().locked
     }
 
     /// Offers a selection of the session's in `mime_types`; none clears it.
@@ -253,22 +371,25 @@ impl SharedClipboard {
     /// The end the app writes the data asked for under `serial` into,
     /// handed over once.
     pub fn take_transfer(&self, serial: u32) -> Option<OwnedFd> {
-        self.inner
-            .borrow_mut()
-            .transfers
-            .remove(&serial)
-            .map(|pending| pending.fd)
+        let mut inner = self.inner.borrow_mut();
+        if inner.locked {
+            return None;
+        }
+        inner.transfers.remove(&serial).map(|pending| pending.fd)
     }
 
     /// The app has the write end from `take_transfer`, and closing it is
     /// what ends the transfer; only one it never took is left to close.
     pub fn transfer_done(&self, serial: u32) {
-        self.take_transfer(serial);
+        self.inner.borrow_mut().transfers.remove(&serial);
     }
 
     /// The end the app reads the selection from, if it has `mime_type`.
     pub fn read(&self, mime_type: &str) -> Option<OwnedFd> {
         let inner = self.inner.borrow();
+        if inner.locked {
+            return None;
+        }
         let (offer, types) = inner.selection.as_ref()?;
         if !types.iter().any(|offered| offered == mime_type) {
             return None;
@@ -305,11 +426,38 @@ impl Drop for SharedClipboard {
 }
 
 impl Inner {
+    fn set_locked(&mut self, locked: bool) {
+        if self.locked == locked {
+            return;
+        }
+        self.locked = locked;
+        if locked {
+            self.transfers.clear();
+            self.discard_pending_offers();
+            if let Some((offer, _)) = self.selection.take() {
+                offer.destroy();
+                self.wayland.flush();
+            }
+        } else if self.selection.is_some() && self.settling == 0 {
+            self.announce();
+        }
+    }
+
     fn heard(&mut self, heard: Event) {
-        use ext_data_control_device_v1::Event as Device;
-        use ext_data_control_source_v1::Event as Source;
         match heard {
-            Event::Device(Device::DataOffer { id }) => {
+            Event::Device(event) => self.handle_device_event(event),
+            Event::Source(generation, event) => self.handle_source_event(generation, event),
+            Event::ExpireTransfer(serial) => {
+                self.transfers.remove(&serial);
+            }
+            Event::Settled => self.handle_settled(),
+        }
+    }
+
+    fn handle_device_event(&mut self, event: ext_data_control_device_v1::Event) {
+        use ext_data_control_device_v1::Event as Device;
+        match event {
+            Device::DataOffer { id } => {
                 if let Some(stale) = push_pending_offer(&mut self.pending_offers, id) {
                     self.wayland.offer_types(&stale);
                     if stale.is_alive() {
@@ -318,14 +466,14 @@ impl Inner {
                     }
                 }
             }
-            Event::Device(Device::Selection { id }) => {
+            Device::Selection { id } => {
                 if let Some(offer) = &id {
                     self.pending_offers.retain(|held| held != offer);
                 }
                 self.selection_changed(id);
             }
             // Only the clipboard is shared.
-            Event::Device(Device::PrimarySelection { id: Some(offer) }) => {
+            Device::PrimarySelection { id: Some(offer) } => {
                 self.pending_offers.retain(|held| held != &offer);
                 if self
                     .selection
@@ -336,7 +484,7 @@ impl Inner {
                     offer.destroy();
                 }
             }
-            Event::Device(Device::Finished) => {
+            Device::Finished => {
                 self.transfers.clear();
                 self.discard_pending_offers();
                 if let Some(device) = self.device.take() {
@@ -344,64 +492,67 @@ impl Inner {
                 }
                 self.wayland.flush();
             }
-            Event::Source(generation, Source::Send { mime_type, fd }) => {
-                if self
-                    .source
-                    .as_ref()
-                    .is_some_and(|(current, _)| *current == generation)
-                    && self.transfers.len() < MAX_TRANSFERS
-                {
-                    let serial = self.next_serial;
-                    self.next_serial = self.next_serial.wrapping_add(1).max(1);
-                    let expire = self.hand_on.clone();
-                    let timeout = meridian_loop::after(TRANSFER_TIMEOUT, move || {
-                        let _ = expire.unbounded_send(Event::ExpireTransfer(serial));
-                    });
-                    self.transfers.insert(
-                        serial,
-                        PendingTransfer {
-                            fd,
-                            _timeout: timeout,
-                        },
-                    );
-                    self.bus.emit(
-                        OBJECT_PATH,
-                        NAME,
-                        "SelectionTransfer",
-                        &(self.path(), mime_type, serial),
-                    );
+            _ => {}
+        }
+    }
+
+    fn handle_source_event(&mut self, generation: u64, event: ext_data_control_source_v1::Event) {
+        use ext_data_control_source_v1::Event as Source;
+        let current = self
+            .source
+            .as_ref()
+            .is_some_and(|(current, _)| *current == generation);
+        if !current {
+            return;
+        }
+        match event {
+            Source::Send { mime_type, fd } => {
+                if self.locked || self.transfers.len() >= MAX_TRANSFERS {
+                    return;
                 }
+                let serial = self.next_serial;
+                self.next_serial = self.next_serial.wrapping_add(1).max(1);
+                let expire = self.hand_on.clone();
+                let timeout = meridian_loop::after(TRANSFER_TIMEOUT, move || {
+                    let _ = expire.unbounded_send(Event::ExpireTransfer(serial));
+                });
+                self.transfers.insert(
+                    serial,
+                    PendingTransfer {
+                        fd,
+                        _timeout: timeout,
+                    },
+                );
+                self.bus.emit(
+                    OBJECT_PATH,
+                    NAME,
+                    "SelectionTransfer",
+                    &(self.path(), mime_type, serial),
+                );
             }
-            Event::Source(generation, Source::Cancelled) => {
-                if self
-                    .source
-                    .as_ref()
-                    .is_some_and(|(current, _)| *current == generation)
-                    && let Some((_, source)) = self.source.take()
-                {
+            Source::Cancelled => {
+                if let Some((_, source)) = self.source.take() {
                     self.transfers.clear();
                     source.destroy();
                     self.wayland.flush();
                 }
             }
-            Event::ExpireTransfer(serial) => {
-                self.transfers.remove(&serial);
-            }
-            Event::Settled => {
-                if std::mem::take(&mut self.sync_needed) {
-                    let settled = self.hand_on.clone();
-                    self.wayland.sync(Sink::new(move |_| {
-                        let _ = settled.unbounded_send(Event::Settled);
-                    }));
-                } else {
-                    self.sync_pending = false;
-                    self.settling = self.settling.saturating_sub(1);
-                    if self.settling == 0 {
-                        self.announce();
-                    }
-                }
-            }
             _ => {}
+        }
+    }
+
+    fn handle_settled(&mut self) {
+        if std::mem::take(&mut self.sync_needed) {
+            let settled = self.hand_on.clone();
+            self.wayland.sync(Sink::new(move |_| {
+                let _ = settled.unbounded_send(Event::Settled);
+            }));
+        } else {
+            self.sync_pending = false;
+            self.settling = self.settling.saturating_sub(1);
+            if self.settling == 0 {
+                self.announce();
+            }
         }
     }
 
@@ -428,6 +579,9 @@ impl Inner {
     }
 
     fn announce(&self) {
+        if self.locked {
+            return;
+        }
         let types: Vec<String> = self
             .selection
             .as_ref()
@@ -449,6 +603,9 @@ impl Inner {
     }
 
     fn set_selection(&mut self, mime_types: &[String]) {
+        if self.locked {
+            return;
+        }
         let Some(device) = self.device.clone() else {
             return;
         };
