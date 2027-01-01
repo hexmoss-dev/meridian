@@ -445,3 +445,125 @@ fn disabled_action_pill_item_uses_single_insensitive_dimming() {
     assert!(!enabled.handlers.insensitive());
     assert_eq!(enabled.look.opacity, 1.0);
 }
+
+#[test]
+fn action_pill_clearance_matches_rendered_pill_and_scales_with_context_and_safe_area() {
+    use std::cell::Cell;
+
+    use crate::{App, Body, Context, Page, WidgetLayout, testing::AppDriver};
+
+    struct PillApp {
+        selecting: bool,
+        observed_clearance: Cell<f32>,
+        observed_live: Cell<f32>,
+    }
+
+    impl App for PillApp {
+        type Message = bool;
+
+        fn update(&mut self, selecting: bool) {
+            self.selecting = selecting;
+        }
+
+        fn body(&self, cx: &Context) -> Body<bool> {
+            let live = cx.bottom_clearance();
+            self.observed_live.set(live);
+            let bottom = if self.selecting {
+                Page::action_pill_clearance(cx)
+            } else {
+                live
+            };
+            self.observed_clearance.set(bottom);
+            let list = crate::scroll(crate::Axis::Down, empty().min_size(200.0, 900.0))
+                .scroll_insets(crate::toolbar_height(cx.style().corner_scale), bottom)
+                .expand();
+            let mut page = Page::new(list).title("Tracks").under_toolbar();
+            if self.selecting {
+                page = page.action_pill([super::super::PillAction::new(
+                    "user-trash-symbolic",
+                    "Remove",
+                    Some(false),
+                )]);
+            }
+            Body::page(page)
+        }
+    }
+
+    let standard =
+        super::super::PILL + super::super::PILL_BOTTOM + crate::app_window::BOTTOM_BAR_INSET;
+    assert!((Page::action_pill_clearance_for(0.0) - standard).abs() < 1e-4);
+    assert!((Page::action_pill_clearance_for(18.0) - (standard + 18.0)).abs() < 1e-4);
+    assert!((Page::action_pill_clearance_for(-12.0) - standard).abs() < 1e-4);
+    assert!((Page::action_pill_clearance_for(f32::NAN) - standard).abs() < 1e-4);
+    assert!((Page::action_pill_clearance_for(f32::INFINITY) - standard).abs() < 1e-4);
+
+    // Rendered action_pill sits at [H - (PILL + PILL_BOTTOM) .. H - PILL_BOTTOM],
+    // leaving BOTTOM_BAR_INSET (12 px) breathing room below action_pill_clearance.
+    let pill = super::super::action_pill([super::super::PillAction::new(
+        "user-trash-symbolic",
+        "Delete",
+        Some(()),
+    )]);
+    let page_h = 400.0;
+    let root = crate::draw::drawn(crate::overlay![pill].expand(), 460.0, page_h);
+    let pill_node = &root.children[0];
+    let rendered_footprint = page_h - pill_node.place.y;
+    assert!(
+        (rendered_footprint - (super::super::PILL + super::super::PILL_BOTTOM)).abs() < 0.5,
+        "rendered pill footprint {rendered_footprint} vs {}",
+        super::super::PILL + super::super::PILL_BOTTOM
+    );
+    assert!(
+        (Page::action_pill_clearance_for(0.0)
+            - rendered_footprint
+            - crate::app_window::BOTTOM_BAR_INSET)
+            .abs()
+            < 0.5
+    );
+
+    let default_cx = Context::of(&Style::new(Choices {
+        corner_scale: 1.0,
+        ..Choices::default()
+    }));
+    assert!((Page::action_pill_clearance(&default_cx) - standard).abs() < 1e-4);
+
+    let large_corner_cx = Context::of(&Style::new(Choices {
+        corner_scale: 3.0,
+        ..Choices::default()
+    }));
+    let expected_large_corner =
+        super::super::PILL + super::super::PILL_BOTTOM + crate::app_window::window_inset(3.0);
+    assert!((Page::action_pill_clearance(&large_corner_cx) - expected_large_corner).abs() < 1e-4);
+
+    // Curved-display or taller live bottom_clearance wins without double-counting.
+    let mut curved_cx = Context::of(&Style::new(Choices::default()));
+    curved_cx.window = Some(crate::app::WindowFacts {
+        bottom_clearance: 108.0,
+        ..crate::app::WindowFacts::default()
+    });
+    assert!((Page::action_pill_clearance(&curved_cx) - 108.0).abs() < 1e-4);
+
+    // Live AppDriver check: frame 0 entering selection mode (cx.bottom_clearance == 0)
+    // and settled frame 1 (cx.bottom_clearance == 84) both compute the exact same clearance.
+    let mut driver = AppDriver::with_size(480.0, 500.0, |_| PillApp {
+        selecting: false,
+        observed_clearance: Cell::new(0.0),
+        observed_live: Cell::new(0.0),
+    });
+    assert_eq!(driver.with(|app| app.observed_clearance.get()), 0.0);
+
+    driver.send(true);
+    assert!(
+        (driver.with(|app| app.observed_live.get()) - standard).abs() < 0.5,
+        "live cx.bottom_clearance must settle at {standard}, got {}",
+        driver.with(|app| app.observed_live.get())
+    );
+    assert!(
+        (driver.with(|app| app.observed_clearance.get()) - standard).abs() < 0.5,
+        "Page::action_pill_clearance must stay at {standard} without double counting, got {}",
+        driver.with(|app| app.observed_clearance.get())
+    );
+
+    driver.send(false);
+    assert_eq!(driver.with(|app| app.observed_clearance.get()), 0.0);
+}
