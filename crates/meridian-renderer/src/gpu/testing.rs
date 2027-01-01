@@ -61,13 +61,43 @@ impl Gpu {
     /// # Errors
     /// When neither has Vulkan 1.3, or one refuses a shader.
     pub fn any() -> Result<Self, VulkanError> {
-        let lock = lock();
         let validate = std::env::var_os("MERIDIAN_VULKAN_VALIDATION").is_some();
-        let node = first_render_node().map(|(_, device)| device);
+        Self::open(first_render_node().map(|(_, device)| device), validate)
+    }
+
+    /// As [`Self::any`], always checking shaders with Vulkan validation layers
+    /// and requiring a render node unless `MERIDIAN_TESTS_WITHOUT_GPU` is set.
+    ///
+    /// # Errors
+    /// When neither has Vulkan 1.3, or one refuses a shader.
+    ///
+    /// # Panics
+    /// Where there is no render node and the tests are not told to run
+    /// without one.
+    pub fn validated() -> Result<Self, VulkanError> {
+        Self::open(test_render_node().map(|(_, device)| device), true)
+    }
+
+    fn open(node: Option<u64>, validate: bool) -> Result<Self, VulkanError> {
+        let lock = lock();
         Ok(Self {
             renderer: super::open(node, validate)?,
             _lock: lock,
         })
+    }
+}
+
+impl std::ops::Deref for Gpu {
+    type Target = Renderer;
+
+    fn deref(&self) -> &Self::Target {
+        &self.renderer
+    }
+}
+
+impl std::ops::DerefMut for Gpu {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.renderer
     }
 }
 
@@ -79,7 +109,11 @@ impl Gpu {
 /// Where there is no render node and the tests are not told to run
 /// without one.
 pub fn test_node() -> Option<PathBuf> {
-    let node = first_render_node().map(|(path, _)| path);
+    test_render_node().map(|(path, _)| path)
+}
+
+fn test_render_node() -> Option<(PathBuf, u64)> {
+    let node = first_render_node();
     assert!(
         node.is_some() || std::env::var_os("MERIDIAN_TESTS_WITHOUT_GPU").is_some(),
         "no render node; MERIDIAN_TESTS_WITHOUT_GPU=1 runs the tests in software"

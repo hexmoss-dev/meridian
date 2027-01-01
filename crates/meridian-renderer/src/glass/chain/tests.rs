@@ -1,18 +1,13 @@
-use std::fs::File;
-
 use meridian_vulkan::Region;
 
 use super::*;
+use crate::gpu::testing::Gpu;
 
 const ABGR: u32 = u32::from_le_bytes(*b"AB24");
 const SIZE: (i32, i32) = (397, 261);
 
-fn renderer() -> Renderer {
-    let node = crate::gpu::testing::test_node().map(|path| {
-        let file = File::open(path).expect("the node opens");
-        rustix::fs::fstat(&file).expect("the node stats").st_rdev
-    });
-    gpu::open(node, true).expect("a renderer")
+fn renderer() -> Gpu {
+    Gpu::validated().expect("a renderer")
 }
 
 fn picture(renderer: &mut Renderer, lit: Option<Rect>) -> Texture {
