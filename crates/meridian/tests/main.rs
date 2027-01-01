@@ -51,6 +51,7 @@ mod rotation;
 mod scratchpad;
 mod screen_loupe;
 mod screen_time;
+mod security;
 mod session;
 mod settings;
 mod settings_command;

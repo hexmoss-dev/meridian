@@ -428,7 +428,7 @@ fn serve(
                 |_, socket, state| {
                     loop {
                         match socket.accept() {
-                            Ok(Some(stream)) => state.add_client(stream),
+                            Ok(Some(stream)) => state.add_socket_client(stream),
                             Ok(None) => break,
                             // Left waiting, to be taken once it can.
                             Err(error) => {

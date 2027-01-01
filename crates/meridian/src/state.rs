@@ -241,7 +241,7 @@ pub struct Waits {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor: crate::compositor::ClientCompositor,
-    /// The sandbox it connected from, through a security context.
+    /// The sandbox it connected from, through a security context or peer credentials.
     pub sandbox: Option<crate::control::Sandbox>,
     #[expect(dead_code, reason = "held for its drop, which counts the client out")]
     pub counted: Option<Counted>,
@@ -277,9 +277,23 @@ impl ClientData for ClientState {
 
 impl State {
     pub fn add_client(&mut self, stream: UnixStream) {
+        self.insert_client(stream, None);
+    }
+
+    pub(crate) fn add_socket_client(&mut self, stream: UnixStream) {
+        let sandbox = crate::security::detected_sandbox(&stream);
+        self.insert_client(stream, sandbox);
+    }
+
+    pub(crate) fn insert_client(
+        &mut self,
+        stream: UnixStream,
+        sandbox: Option<crate::control::Sandbox>,
+    ) {
         if let Err(error) = self.display.insert_client(
             stream,
             Arc::new(ClientState {
+                sandbox,
                 counted: Some(Counted::new(&self.clients)),
                 ..ClientState::default()
             }),
