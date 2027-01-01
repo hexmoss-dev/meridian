@@ -253,17 +253,28 @@ impl HlsBackend {
     }
 
     fn fetch_next_segment(&mut self, core: &mut PlaybackCore) -> bool {
-        core.set_buffering(true, self.buffered_until);
+        if !self.stream.is_next_ready() {
+            core.set_buffering(true, self.buffered_until);
+        }
         match self.stream.next_segment() {
             Ok(Some(segment)) => {
                 let end = segment.start + segment.duration;
                 self.buffered_until = self.buffered_until.max(end);
+                if let Some(prefetched) = self.stream.buffered_until() {
+                    self.buffered_until = self.buffered_until.max(prefetched);
+                }
                 core.set_buffering(false, self.buffered_until);
                 if segment.discontinuity {
                     self.reset_decoder(core);
                 }
                 match segment.demux() {
-                    Ok(demuxed) => self.enqueue_demuxed(core, demuxed),
+                    Ok(demuxed) => {
+                        let ok = self.enqueue_demuxed(core, demuxed);
+                        if !ok {
+                            self.stream.cancel_prefetch();
+                        }
+                        ok
+                    }
                     Err(error) => {
                         self.record_hls_error(core, &error);
                         false
@@ -352,8 +363,16 @@ impl HlsBackend {
         self.video_queue.len()
     }
 
-    fn record_hls_error(&self, core: &mut PlaybackCore, error: &HlsError) {
+    #[cfg(test)]
+    pub(super) fn is_audio_next_ready(&self) -> bool {
+        self.audio_stream
+            .as_ref()
+            .is_some_and(HlsStream::is_next_ready)
+    }
+
+    fn record_hls_error(&mut self, core: &mut PlaybackCore, error: &HlsError) {
         tracing::warn!("HLS playback error: {error}");
+        self.stream.cancel_prefetch();
         core.set_buffering(false, self.buffered_until);
         core.set_error(error.to_string());
     }
@@ -430,13 +449,28 @@ impl PlaybackBackend for HlsBackend {
             resync_hls_audio_queue(&mut self.audio_queue, self.audio_stream.as_mut(), wall);
     }
 
+    fn update_buffering(&mut self, core: &mut PlaybackCore) {
+        if let Some(prefetched) = self.stream.buffered_until()
+            && prefetched > self.buffered_until
+        {
+            self.buffered_until = prefetched;
+            let buffering = core.shared.buffering.load(Ordering::Acquire);
+            core.set_buffering(buffering, self.buffered_until);
+        }
+    }
+
     fn pump_audio(&mut self, core: &mut PlaybackCore) {
         if self.audio_queue.is_empty()
             && let Some(audio_stream) = &mut self.audio_stream
         {
-            core.set_buffering(true, self.buffered_until);
+            let waited = !audio_stream.is_next_ready();
+            if waited {
+                core.set_buffering(true, self.buffered_until);
+            }
             let fetched = audio_stream.next_segment();
-            core.set_buffering(false, self.buffered_until);
+            if waited {
+                core.set_buffering(false, self.buffered_until);
+            }
             if let Ok(Some(seg)) = fetched
                 && let Ok(demuxed) = seg.demux()
                 && let Some(audio) = demuxed.audio
@@ -554,6 +588,7 @@ impl PlaybackBackend for HlsBackend {
             }
             Err(error) => {
                 tracing::warn!("HLS variant switch failed: {error}");
+                self.stream.cancel_prefetch();
                 core.set_buffering(false, self.buffered_until);
                 core.set_error(error.to_string());
                 false

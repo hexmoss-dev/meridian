@@ -131,7 +131,7 @@ fn serve_hls_routes(
     (format!("http://{addr}{entry}"), handle)
 }
 
-fn serve_hls_audio_playlist() -> (String, std::thread::JoinHandle<()>) {
+fn serve_hls_audio_playlist() -> GatedHlsServer {
     const PLAYLIST: &[u8] = b"\
 #EXTM3U\n\
 #EXT-X-VERSION:3\n\
@@ -146,13 +146,13 @@ seg2.bin\n\
 #EXTINF:2.0,\n\
 seg3.bin\n\
 #EXT-X-ENDLIST\n";
-    serve_hls_routes("/audio.m3u8", 4, |path| match path {
-        "/audio.m3u8" => PLAYLIST,
-        "/seg0.bin" => b"SEG0",
-        "/seg1.bin" => b"SEG1",
-        "/seg2.bin" => b"SEG2",
-        "/seg3.bin" => b"SEG3",
-        _ => b"",
+    GatedHlsServer::start(|path| match path {
+        "/audio.m3u8" => PLAYLIST.to_vec(),
+        "/seg0.bin" => b"SEG0".to_vec(),
+        "/seg1.bin" => b"SEG1".to_vec(),
+        "/seg2.bin" => b"SEG2".to_vec(),
+        "/seg3.bin" => b"SEG3".to_vec(),
+        _ => Vec::new(),
     })
 }
 
@@ -195,8 +195,9 @@ fn separate_audio_rendition_resync_seeks_stream_and_handles_muxed_queue() {
         vec![Duration::from_secs(3), Duration::from_secs(5)]
     );
 
-    let (url, server) = serve_hls_audio_playlist();
-    let mut stream = HlsStream::open(StreamSource::new(&url)).expect("open audio rendition");
+    let server = serve_hls_audio_playlist();
+    let mut stream = HlsStream::open(StreamSource::new(server.url("/audio.m3u8")))
+        .expect("open audio rendition");
     let seg0 = stream
         .next_segment()
         .expect("seg0 ok")
@@ -236,7 +237,7 @@ fn separate_audio_rendition_resync_seeks_stream_and_handles_muxed_queue() {
         .expect("seg1 present");
     assert_eq!(rewound.start, Duration::from_secs(2));
     assert_eq!(rewound.bytes, b"SEG1");
-    server.join().expect("server thread");
+    drop(stream);
 }
 
 #[test]
@@ -794,18 +795,14 @@ fn minimal_h264_ts_segment() -> Vec<u8> {
 
 #[test]
 fn hls_stops_fetching_segments_when_decoder_open_fails() {
-    use std::{
-        io::{BufRead, BufReader, Write},
-        net::TcpListener,
-        sync::{Arc, Mutex, mpsc},
-    };
+    use std::sync::{Arc, Mutex, mpsc};
 
     use crate::video::{
         stream::hls::HlsBackend,
         worker::{PlaybackCore, PlaybackRunner, SharedState},
     };
 
-    let segment_bytes = minimal_h264_ts_segment();
+    let segment_bytes = Arc::new(minimal_h264_ts_segment());
     let master = b"\
 #EXTM3U\n\
 #EXT-X-VERSION:3\n\
@@ -820,43 +817,31 @@ media.m3u8\n";
 seg0.ts\n\
 #EXTINF:2.0,\n\
 seg1.ts\n\
+#EXTINF:2.0,\n\
+seg2.ts\n\
+#EXTINF:2.0,\n\
+seg3.ts\n\
+#EXTINF:2.0,\n\
+seg4.ts\n\
+#EXTINF:2.0,\n\
+seg5.ts\n\
 #EXT-X-ENDLIST\n";
 
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let addr = listener.local_addr().expect("local addr");
     let requested = Arc::new(Mutex::new(Vec::<String>::new()));
-    let requested_server = Arc::clone(&requested);
-    let server = std::thread::spawn(move || {
-        for stream in listener.incoming().flatten().take(5) {
-            let mut reader = BufReader::new(&stream);
-            let mut req_line = String::new();
-            if reader.read_line(&mut req_line).is_err() {
-                continue;
-            }
-            let path = req_line.split_whitespace().nth(1).unwrap_or("/").to_owned();
-            if path == "/shutdown" {
-                break;
-            }
-            requested_server.lock().expect("lock").push(path.clone());
-            let body: &[u8] = match path.as_str() {
-                "/master.m3u8" => master,
-                "/media.m3u8" => media,
-                "/seg0.ts" | "/seg1.ts" => &segment_bytes,
-                _ => b"",
-            };
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let mut writer = &stream;
-            let _ = writer.write_all(resp.as_bytes());
-            let _ = writer.write_all(body);
+    let requested_srv = Arc::clone(&requested);
+    let server = GatedHlsServer::start(move |path| {
+        requested_srv.lock().expect("lock").push(path.to_owned());
+        match path {
+            "/master.m3u8" => master.to_vec(),
+            "/media.m3u8" => media.to_vec(),
+            p if p.starts_with("/seg") => segment_bytes.as_ref().clone(),
+            _ => Vec::new(),
         }
     });
 
     let _event_loop = meridian_loop::Loop::new().expect("event loop");
-    let stream = HlsStream::open(StreamSource::new(format!("http://{addr}/master.m3u8")))
-        .expect("open HLS playlist");
+    let stream =
+        HlsStream::open(StreamSource::new(server.url("/master.m3u8"))).expect("open HLS playlist");
     let sink = crate::FrameSink::headless();
     let shared = Arc::new(SharedState::new(
         (99_999, 99_999),
@@ -877,11 +862,8 @@ seg1.ts\n\
     let backend = HlsBackend::new(stream, None, Vec::new(), None, Duration::ZERO);
     let mut runner = PlaybackRunner::new(core, backend);
     assert!(runner.decode_next_frame().is_none());
-
-    if let Ok(mut conn) = std::net::TcpStream::connect(addr) {
-        let _ = conn.write_all(b"GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    }
-    server.join().expect("server thread");
+    drop(runner);
+    drop(server);
 
     assert!(
         shared.has_error(),
@@ -893,8 +875,8 @@ seg1.ts\n\
         "segment 0 must be fetched first: {paths:?}"
     );
     assert!(
-        !paths.iter().any(|p| p == "/seg1.ts"),
-        "HLS backend must stop after decoder open failure without fetching segment 1: {paths:?}"
+        !paths.iter().any(|p| p == "/seg4.ts" || p == "/seg5.ts"),
+        "HLS backend must stop after decoder open failure without advancing past initial prefetch: {paths:?}"
     );
 }
 
@@ -1081,4 +1063,323 @@ fn hls_feed_error_on_hardware_requeues_keyframe_for_cpu_fallback() {
         "failing hardware keyframe must remain queued for CPU fallback replay"
     );
     harness.server.join().expect("server thread");
+}
+
+struct GatedHlsServer {
+    base_url: String,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl GatedHlsServer {
+    fn start(route: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Self {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::atomic::AtomicBool,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind gated hls server");
+        let addr = listener.local_addr().expect("local addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let route = Arc::new(route);
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if stop_srv.load(Ordering::Acquire) {
+                    break;
+                }
+                let route_req = Arc::clone(&route);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(&stream);
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).is_err() {
+                        return;
+                    }
+                    let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                    let body = route_req(path);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let mut writer = &stream;
+                    let _ = writer.write_all(resp.as_bytes());
+                    let _ = writer.write_all(&body);
+                });
+            }
+        });
+        Self {
+            base_url: format!("http://{addr}"),
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url)
+    }
+}
+
+impl Drop for GatedHlsServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(addr) = self.base_url.strip_prefix("http://") {
+            let _ = std::net::TcpStream::connect(addr);
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn recording_shared_state(
+    duration: Duration,
+) -> (
+    Arc<crate::video::worker::SharedState>,
+    Arc<std::sync::Mutex<Vec<bool>>>,
+) {
+    use std::sync::{Mutex, OnceLock, Weak};
+
+    let shared_ref: Arc<OnceLock<Weak<crate::video::worker::SharedState>>> =
+        Arc::new(OnceLock::new());
+    let transitions: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let shared_ref_cb = Arc::clone(&shared_ref);
+    let transitions_cb = Arc::clone(&transitions);
+    let shared = Arc::new(crate::video::worker::SharedState::new(
+        (64, 48),
+        duration,
+        Vec::new(),
+        Vec::new(),
+        Some(Box::new(move || {
+            if let Some(state) = shared_ref_cb.get().and_then(Weak::upgrade) {
+                transitions_cb
+                    .lock()
+                    .expect("transitions")
+                    .push(state.buffering.load(Ordering::Acquire));
+            }
+        })),
+    ));
+    let _ = shared_ref.set(Arc::downgrade(&shared));
+    (shared, transitions)
+}
+
+fn spawn_gate_releaser(
+    shared: &Arc<crate::video::worker::SharedState>,
+    gate: &Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+) -> std::thread::JoinHandle<()> {
+    let shared_watch = Arc::clone(shared);
+    let gate_release = Arc::clone(gate);
+    std::thread::spawn(move || {
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait_deadline && !shared_watch.buffering.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (lock, cvar) = &*gate_release;
+        *lock.lock().expect("gate lock") = true;
+        cvar.notify_all();
+    })
+}
+
+fn start_gated_segment_server(
+    playlist_paths: &'static [&'static str],
+    playlist: &'static [u8],
+) -> (
+    GatedHlsServer,
+    Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+) {
+    use std::sync::{Condvar, Mutex};
+
+    let seg_bytes = Arc::new(minimal_h264_ts_segment());
+    let seg2_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let seg2_gate_srv = Arc::clone(&seg2_gate);
+    let server = GatedHlsServer::start(move |path| {
+        if playlist_paths.contains(&path) {
+            return playlist.to_vec();
+        }
+        if path == "/seg2.ts" {
+            let (lock, cvar) = &*seg2_gate_srv;
+            let guard = lock.lock().expect("gate lock");
+            let _guard = cvar
+                .wait_while(guard, |released| !*released)
+                .expect("gate wait");
+        }
+        seg_bytes.as_ref().clone()
+    });
+    (server, seg2_gate)
+}
+
+const THREE_SEGMENT_MEDIA: &[u8] = b"\
+#EXTM3U\n\
+#EXT-X-VERSION:3\n\
+#EXT-X-TARGETDURATION:2\n\
+#EXT-X-MEDIA-SEQUENCE:0\n\
+#EXTINF:2.0,\n\
+seg0.ts\n\
+#EXTINF:2.0,\n\
+seg1.ts\n\
+#EXTINF:2.0,\n\
+seg2.ts\n\
+#EXT-X-ENDLIST\n";
+
+#[test]
+fn hls_backend_skips_buffering_pulse_for_prefetched_segments_and_buffers_on_stall() {
+    use std::sync::{Mutex, mpsc};
+
+    use meridian_media::container::VideoCodec;
+
+    use crate::video::{
+        stream::hls::HlsBackend,
+        worker::{ActiveDecoder, FeedOutcome, PlaybackBackend, PlaybackCore},
+    };
+
+    let (server, seg2_gate) = start_gated_segment_server(&["/index.m3u8"], THREE_SEGMENT_MEDIA);
+    let _event_loop = meridian_loop::Loop::new().expect("event loop");
+    let sink = crate::FrameSink::headless();
+    let stream =
+        HlsStream::open(StreamSource::new(server.url("/index.m3u8"))).expect("open playlist");
+    let (shared, transitions) = recording_shared_state(stream.duration());
+
+    let (_tx, rx) = mpsc::channel();
+    let mut core = PlaybackCore::new(
+        "hls-prefetch-buffering".to_owned(),
+        sink.pusher(),
+        Arc::clone(&shared),
+        rx,
+        1,
+        Duration::ZERO,
+    );
+    let mut backend = HlsBackend::new(stream, None, Vec::new(), None, Duration::ZERO);
+    let fed = Arc::new(Mutex::new(Vec::new()));
+    assert!(backend.ensure_decoder_with(
+        &mut core,
+        VideoCodec::H264,
+        b"idr",
+        move |_, _, _, _, _| {
+            Ok(ActiveDecoder::Hardware(Box::new(StubHwDecoder {
+                fail_feed: false,
+                fed,
+            })))
+        },
+    ));
+
+    // Fetch seg0 and drain its queued packet so the next feed crosses into seg1.
+    assert!(matches!(
+        backend.feed_next_video(&mut core),
+        FeedOutcome::Accepted
+    ));
+    while backend.queued_video_len() > 0 {
+        assert!(matches!(
+            backend.feed_next_video(&mut core),
+            FeedOutcome::Accepted
+        ));
+    }
+
+    // Wait on the real buffered_ms signal from prefetched seg1.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        backend.update_buffering(&mut core);
+        if shared.buffered_ms.load(Ordering::Acquire) >= 4_000 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        shared.buffered_ms.load(Ordering::Acquire) >= 4_000,
+        "prefetched seg1 must advance buffered_ms ahead of consumption"
+    );
+
+    transitions.lock().expect("transitions").clear();
+    assert!(matches!(
+        backend.feed_next_video(&mut core),
+        FeedOutcome::Accepted
+    ));
+    assert_eq!(
+        *transitions.lock().expect("transitions"),
+        Vec::<bool>::new(),
+        "prefetched segment boundary must not pulse set_buffering(true)"
+    );
+
+    // Drain seg1's packets; seg2 is held behind seg2_gate so fetching it genuinely waits.
+    while backend.queued_video_len() > 0 {
+        assert!(matches!(
+            backend.feed_next_video(&mut core),
+            FeedOutcome::Accepted
+        ));
+    }
+    transitions.lock().expect("transitions").clear();
+    let releaser = spawn_gate_releaser(&shared, &seg2_gate);
+    assert!(matches!(
+        backend.feed_next_video(&mut core),
+        FeedOutcome::Accepted
+    ));
+    releaser.join().expect("releaser");
+    assert_eq!(
+        *transitions.lock().expect("transitions"),
+        vec![true, false],
+        "genuinely waiting on network fetch must enter and clear buffering"
+    );
+}
+
+#[test]
+fn hls_backend_audio_rendition_skips_buffering_pulse_when_prefetched() {
+    use std::sync::mpsc;
+
+    use crate::video::{
+        stream::hls::HlsBackend,
+        worker::{PlaybackBackend, PlaybackCore},
+    };
+
+    let (server, seg2_gate) =
+        start_gated_segment_server(&["/video.m3u8", "/audio.m3u8"], THREE_SEGMENT_MEDIA);
+    let _event_loop = meridian_loop::Loop::new().expect("event loop");
+    let sink = crate::FrameSink::headless();
+    let video_stream =
+        HlsStream::open(StreamSource::new(server.url("/video.m3u8"))).expect("open video");
+    let audio_stream =
+        HlsStream::open(StreamSource::new(server.url("/audio.m3u8"))).expect("open audio");
+    let (shared, transitions) = recording_shared_state(video_stream.duration());
+
+    let (_tx, rx) = mpsc::channel();
+    let mut core = PlaybackCore::new(
+        "hls-audio-prefetch-buffering".to_owned(),
+        sink.pusher(),
+        Arc::clone(&shared),
+        rx,
+        1,
+        Duration::ZERO,
+    );
+    let mut backend = HlsBackend::new(
+        video_stream,
+        Some(audio_stream),
+        Vec::new(),
+        None,
+        Duration::ZERO,
+    );
+
+    // First pump fetches audio seg0 and starts background prefetch of seg1.
+    backend.pump_audio(&mut core);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && !backend.is_audio_next_ready() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(backend.is_audio_next_ready(), "audio seg1 must prefetch");
+
+    transitions.lock().expect("transitions").clear();
+    backend.pump_audio(&mut core);
+    assert_eq!(
+        *transitions.lock().expect("transitions"),
+        Vec::<bool>::new(),
+        "prefetched audio rendition segment must not pulse set_buffering(true)"
+    );
+
+    // seg2 is blocked on seg2_gate so pump_audio genuinely waits and sets buffering.
+    transitions.lock().expect("transitions").clear();
+    let releaser = spawn_gate_releaser(&shared, &seg2_gate);
+    backend.pump_audio(&mut core);
+    releaser.join().expect("releaser");
+    assert_eq!(
+        *transitions.lock().expect("transitions"),
+        vec![true, false],
+        "stalled audio rendition fetch must enter and clear buffering"
+    );
 }
