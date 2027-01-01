@@ -959,3 +959,39 @@ fn hidpi_window_screencast_reports_logical_size() {
         )
     );
 }
+
+#[test]
+fn headless_portal_recovers_for_screencast_when_display_appears() {
+    let mut cast = Cast {
+        portal: Portal::launch(
+            Session::builder().pipewire().outputs(1).start(),
+            |session, mut command| {
+                command.env("WAYLAND_DISPLAY", "wayland-late");
+                session.program(command)
+            },
+        ),
+        asked: Cell::new(0),
+    };
+
+    let early = cast.ask(&[("types", value(1u32))]);
+    let refusal = early
+        .answer
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("early Start answered")
+        .expect_err("early Start refused without display");
+    assert!(refusal.to_string().contains("no display"), "{refusal}");
+
+    let runtime = cast.portal.session.directory().join("runtime");
+    std::os::unix::fs::symlink(runtime.join("wayland-0"), runtime.join("wayland-late"))
+        .expect("late wayland socket symlinked");
+
+    let (_sharing, streams) = cast.share(&[("types", value(1u32))]);
+    let [shared] = streams.as_slice() else {
+        panic!("one stream: {streams:?}");
+    };
+    assert_eq!(shared.size, SCREEN);
+    assert!(cast.on_graph(shared.serial));
+
+    cast.portal.session.compositor().quit();
+    assert_eq!(cast.portal.wait().code(), Some(1));
+}

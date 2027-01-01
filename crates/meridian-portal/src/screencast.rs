@@ -8,6 +8,7 @@ use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::{
     clipboard::SharedClipboard,
+    compositor::Compositor,
     options,
     pipewire::PipeWire,
     portal::{self, Bus, OBJECT_PATH, Properties, Refusal, Registration, Response, Return},
@@ -79,7 +80,7 @@ pub struct ScreenCast {
 /// the same way.
 pub struct Recorder {
     pub sessions: Rc<Sessions>,
-    wayland: Option<Rc<Wayland>>,
+    compositor: Rc<Compositor>,
     pipewire: RefCell<Option<Rc<PipeWire>>>,
 }
 
@@ -270,10 +271,10 @@ pub fn persist_mode(options: &Properties) -> u32 {
 }
 
 impl Recorder {
-    pub fn new(sessions: Rc<Sessions>, wayland: Option<Rc<Wayland>>) -> Rc<Self> {
+    pub fn new(sessions: Rc<Sessions>, compositor: Rc<Compositor>) -> Rc<Self> {
         Rc::new(Self {
             sessions,
-            wayland,
+            compositor,
             pipewire: RefCell::default(),
         })
     }
@@ -341,8 +342,9 @@ impl Recorder {
             .filter(|session| session.waiting())
             .ok_or_else(|| not_waiting(&start.session, "to start"))?;
         let wayland = self
-            .wayland
-            .clone()
+            .compositor
+            .ensure_wayland()
+            .await
             .filter(|_| question::can_ask())
             .ok_or_else(|| portal::failed("there is no display to record"))?;
         let mut request = Request::export(bus, &start.handle)?;

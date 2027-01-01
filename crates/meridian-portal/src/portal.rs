@@ -20,6 +20,7 @@ use zbus::{
 use crate::{
     access::Access,
     clipboard::Clipboard,
+    compositor::Compositor,
     global_shortcuts::GlobalShortcuts,
     inhibit::Inhibit,
     input_capture::InputCapture,
@@ -31,7 +32,6 @@ use crate::{
     settings::Settings,
     sharing::Sharing,
     wallpaper::Wallpaper,
-    wayland::Wayland,
 };
 
 pub const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.meridian";
@@ -810,28 +810,24 @@ pub struct Portal {
 }
 
 impl Portal {
-    /// Puts the interfaces up; those that need the compositor refuse every
-    /// call without `wayland`, and the screenshot without `display`.
-    pub fn export(
-        bus: &Bus,
-        wayland: Option<&Rc<Wayland>>,
-        display: Option<&meridian_toolkit::Display>,
-    ) -> Result<Self, Refusal> {
+    /// Puts the interfaces up; interactive interfaces attach to the compositor
+    /// lazily if it was unavailable at startup.
+    pub fn export(bus: &Bus, compositor: &Rc<Compositor>) -> Result<Self, Refusal> {
         let sessions = Sessions::new(bus);
-        let recorder = Recorder::new(Rc::clone(&sessions), wayland.cloned());
+        let recorder = Recorder::new(Rc::clone(&sessions), Rc::clone(compositor));
         Ok(Self {
             _settings: Settings::export(bus)?,
-            _access: Access::export(bus)?,
-            _screenshot: Screenshot::export(bus, display)?,
+            _access: Access::export(bus, compositor)?,
+            _screenshot: Screenshot::export(bus, compositor)?,
             _screen_cast: ScreenCast::export(bus, &recorder)?,
             _remote_desktop: RemoteDesktop::export(bus, &recorder)?,
             _clipboard: Clipboard::export(bus, &sessions)?,
-            _global_shortcuts: GlobalShortcuts::export(bus, wayland)?,
-            _inhibit: Inhibit::export(bus, wayland)?,
-            _input_capture: InputCapture::export(bus, wayland)?,
+            _global_shortcuts: GlobalShortcuts::export(bus, compositor)?,
+            _inhibit: Inhibit::export(bus, compositor)?,
+            _input_capture: InputCapture::export(bus, compositor)?,
             _secret: Secret::export(bus)?,
             _sharing: Sharing::export(bus, &sessions)?,
-            _wallpaper: Wallpaper::export(bus)?,
+            _wallpaper: Wallpaper::export(bus, compositor)?,
         })
     }
 }

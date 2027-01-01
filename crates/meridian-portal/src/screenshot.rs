@@ -16,6 +16,7 @@ use meridian_toolkit::{Display, Pixels};
 use zbus::OwnedObjectPath;
 
 use crate::{
+    compositor::Compositor,
     options,
     portal::{
         self, Bus, ConcurrencyLimit, OBJECT_PATH, Properties, Refusal, Registration, Response,
@@ -67,12 +68,8 @@ struct Camera {
 }
 
 impl Screenshot {
-    pub fn export(bus: &Bus, display: Option<&Display>) -> Result<Self, Refusal> {
-        let camera = display.map(|display| {
-            Rc::new(Camera {
-                display: display.clone(),
-            })
-        });
+    pub fn export(bus: &Bus, compositor: &Rc<Compositor>) -> Result<Self, Refusal> {
+        let compositor = Rc::clone(compositor);
         let limit = ConcurrencyLimit::new(MAX_SCREENSHOT_REQUESTS);
         let registration = bus.register(
             OBJECT_PATH,
@@ -85,11 +82,11 @@ impl Screenshot {
                 };
                 let method = call.member();
                 let asked = call.args::<(OwnedObjectPath, String, String, Properties)>();
-                let camera = camera.clone();
+                let compositor = Rc::clone(&compositor);
                 meridian_loop::spawn(async move {
                     let _guard = guard;
                     let answer = match asked {
-                        Ok(asked) => answer(call.bus(), camera, &method, asked).await,
+                        Ok(asked) => answer(call.bus(), &compositor, &method, asked).await,
                         Err(refused) => Err(refused),
                     };
                     call.reply(answer);
@@ -104,14 +101,17 @@ impl Screenshot {
 
 async fn answer(
     bus: &Bus,
-    camera: Option<Rc<Camera>>,
+    compositor: &Compositor,
     method: &str,
     (handle, app_id, parent_window, options): (OwnedObjectPath, String, String, Properties),
 ) -> Result<Return, Refusal> {
     let (response, results) = match method {
         "Screenshot" => {
-            let camera =
-                camera.ok_or_else(|| portal::failed("there is no display to take a picture of"))?;
+            let display = compositor
+                .ensure_display()
+                .await
+                .ok_or_else(|| portal::failed("there is no display to take a picture of"))?;
+            let camera = Camera { display };
             let mut request = Request::export(bus, handle.as_str())?;
             request
                 .unless_closed(camera.screenshot(&app_id, &parent_window, &options))

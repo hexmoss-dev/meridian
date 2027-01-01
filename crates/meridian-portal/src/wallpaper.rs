@@ -1,10 +1,13 @@
 //! org.freedesktop.impl.portal.Wallpaper: a picture an app hands over shown
 //! as the wallpaper, after the user has seen it when the app asks for that.
 
+use std::rc::Rc;
+
 use meridian_locale::tr;
 use zbus::OwnedObjectPath;
 
 use crate::{
+    compositor::Compositor,
     options,
     portal::{
         self, Bus, ConcurrencyLimit, OBJECT_PATH, Properties, Refusal, Registration, Response,
@@ -36,8 +39,9 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
-    pub fn export(bus: &Bus) -> Result<Self, Refusal> {
+    pub fn export(bus: &Bus, compositor: &Rc<Compositor>) -> Result<Self, Refusal> {
         let limit = ConcurrencyLimit::new(MAX_WALLPAPER_REQUESTS);
+        let compositor = Rc::clone(compositor);
         let registration = bus.register(
             OBJECT_PATH,
             (NAME, INTERFACE),
@@ -48,10 +52,11 @@ impl Wallpaper {
                     Err(refused) => return call.reply(Err(refused)),
                 };
                 let asked = call.args::<(OwnedObjectPath, String, String, String, Properties)>();
+                let compositor = Rc::clone(&compositor);
                 meridian_loop::spawn(async move {
                     let _guard = guard;
                     let answer = match asked {
-                        Ok(asked) => set(call.bus(), asked).await,
+                        Ok(asked) => set(call.bus(), &compositor, asked).await,
                         Err(refused) => Err(refused),
                     };
                     call.reply(answer);
@@ -66,6 +71,7 @@ impl Wallpaper {
 
 async fn set(
     bus: &Bus,
+    compositor: &Compositor,
     (handle, app_id, parent_window, uri, options): (
         OwnedObjectPath,
         String,
@@ -86,7 +92,7 @@ async fn set(
     }
     let mut request = Request::export(bus, handle.as_str())?;
     if options::flag(&options, "show-preview", false) {
-        if !question::can_ask() {
+        if !compositor.ensure_question().await {
             return Err(portal::failed("there is no display to ask on"));
         }
         let text = Text {

@@ -7,7 +7,7 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     io,
-    os::fd::AsFd,
+    os::{fd::AsFd, unix::net::UnixStream},
     rc::{Rc, Weak},
 };
 
@@ -191,8 +191,17 @@ impl std::fmt::Display for Error {
 }
 
 impl Wayland {
-    pub fn connect() -> Result<Rc<Self>, Error> {
+    pub fn connect(on_lost: Rc<dyn Fn()>) -> Result<Rc<Self>, Error> {
         let connection = Connection::connect_to_env().map_err(|_| Error::NoDisplay)?;
+        Self::on(connection, on_lost)
+    }
+
+    pub fn from_socket(stream: UnixStream, on_lost: Rc<dyn Fn()>) -> Result<Rc<Self>, Error> {
+        let connection = Connection::from_socket(stream).map_err(|_| Error::NoDisplay)?;
+        Self::on(connection, on_lost)
+    }
+
+    fn on(connection: Connection, on_lost: Rc<dyn Fn()>) -> Result<Rc<Self>, Error> {
         let (list, mut queue) =
             registry_queue_init::<State>(&connection).map_err(|_| Error::Lost)?;
         let handle = queue.handle();
@@ -241,7 +250,7 @@ impl Wayland {
                 Ok(()) => true,
                 Err(error) => {
                     tracing::warn!("{error}");
-                    meridian_loop::quit();
+                    on_lost();
                     false
                 }
             }

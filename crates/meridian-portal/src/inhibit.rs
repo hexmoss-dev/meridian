@@ -14,6 +14,7 @@ use meridian_loop::bus;
 use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant};
 
 use crate::{
+    compositor::Compositor,
     options,
     portal::{self, Bus, Call, OBJECT_PATH, Refusal, Registration, Return},
     request::Request,
@@ -87,7 +88,7 @@ struct Monitor {
 }
 
 struct State {
-    wayland: Option<Rc<Wayland>>,
+    compositor: Rc<Compositor>,
     holds: RefCell<HashMap<String, Hold>>,
     monitors: RefCell<HashMap<String, Monitor>>,
     shared_watch: RefCell<Option<meridian_loop::Task>>,
@@ -97,9 +98,9 @@ struct State {
 }
 
 impl Inhibit {
-    pub fn export(bus: &Bus, wayland: Option<&Rc<Wayland>>) -> Result<Self, Refusal> {
+    pub fn export(bus: &Bus, compositor: &Rc<Compositor>) -> Result<Self, Refusal> {
         let state = Rc::new(State {
-            wayland: wayland.cloned(),
+            compositor: Rc::clone(compositor),
             holds: RefCell::default(),
             monitors: RefCell::default(),
             shared_watch: RefCell::default(),
@@ -198,11 +199,15 @@ impl State {
         } else {
             truncate_utf8(&app_id, MAX_INHIBIT_TEXT_BYTES)
         };
-        let idle_hold = if flags & FLAG_IDLE != 0 {
-            self.wayland.as_ref().and_then(Wayland::inhibit_idle)
+        let want_idle = flags & FLAG_IDLE != 0;
+        let idle_hold = if want_idle {
+            self.compositor
+                .wayland_now()
+                .and_then(|wayland| Wayland::inhibit_idle(&wayland))
         } else {
             None
         };
+        let late_idle = (want_idle && idle_hold.is_none()).then(|| Rc::clone(&self.compositor));
         let suspend = flags & FLAG_SUSPEND != 0;
         let owner = call.sender();
         call.reply(Ok(Return::empty()));
@@ -210,7 +215,10 @@ impl State {
         let weak = Rc::downgrade(self);
         let key = handle.clone();
         let task = meridian_loop::Task::start(async move {
-            Box::pin(hold_inhibition(request, idle_hold, suspend, who, reason)).await;
+            Box::pin(hold_inhibition(
+                request, idle_hold, late_idle, suspend, who, reason,
+            ))
+            .await;
             if let Some(state) = weak.upgrade() {
                 state.holds.borrow_mut().remove(&key);
             }
@@ -458,12 +466,23 @@ async fn watch_shared_session_state(bus: Bus, state: Weak<State>) {
 
 async fn hold_inhibition(
     mut request: Request,
-    _idle_hold: Option<crate::wayland::IdleHold>,
+    idle_hold: Option<crate::wayland::IdleHold>,
+    late_idle: Option<Rc<Compositor>>,
     suspend: bool,
     who: String,
     reason: String,
 ) {
     let work = async {
+        let _idle_hold = match idle_hold {
+            Some(hold) => Some(hold),
+            None => match late_idle {
+                Some(compositor) => compositor
+                    .ensure_wayland()
+                    .await
+                    .and_then(|wayland| Wayland::inhibit_idle(&wayland)),
+                None => None,
+            },
+        };
         let _sleep_fd = if suspend {
             inhibit_logind_sleep(&who, &reason).await
         } else {

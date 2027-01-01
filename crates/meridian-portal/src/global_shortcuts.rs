@@ -32,6 +32,7 @@ use self::{
     triggers::{Asked, SESSION_RESERVED, accelerators_match, asked_of},
 };
 use crate::{
+    compositor::Compositor,
     portal::{self, Bus, Call, OBJECT_PATH, Properties, Refusal, Registration, Response, Return},
     protocols::shortcuts::meridian_shortcut_v1::MeridianShortcutV1,
     question::{self, Extra, Question, Text},
@@ -287,7 +288,7 @@ pub struct GlobalShortcuts {
 
 struct Shortcuts {
     bus: Bus,
-    wayland: Option<Rc<Wayland>>,
+    compositor: Rc<Compositor>,
     sessions: RefCell<HashMap<String, Rc<AppSession>>>,
     last_configure: Cell<Option<Instant>>,
     sync_running: Cell<bool>,
@@ -296,10 +297,10 @@ struct Shortcuts {
 }
 
 impl GlobalShortcuts {
-    pub fn export(bus: &Bus, wayland: Option<&Rc<Wayland>>) -> Result<Self, Refusal> {
+    pub fn export(bus: &Bus, compositor: &Rc<Compositor>) -> Result<Self, Refusal> {
         let shortcuts = Rc::new_cyclic(|weak| Shortcuts {
             bus: bus.clone(),
-            wayland: wayland.cloned(),
+            compositor: Rc::clone(compositor),
             sessions: RefCell::default(),
             last_configure: Cell::new(None),
             sync_running: Cell::new(false),
@@ -455,7 +456,7 @@ impl Shortcuts {
                     close_session_state(&session.cancel_bind, &session.held);
                     drop(session);
                 }
-                if let Some(wayland) = &shortcuts.wayland {
+                if let Some(wayland) = shortcuts.compositor.wayland_if_connected() {
                     wayland.flush();
                 }
             }
@@ -554,7 +555,7 @@ impl Shortcuts {
         mut asked: Vec<Asked>,
         parent_window: &str,
     ) -> Result<Return, Refusal> {
-        let Some(wayland) = self.wayland.clone() else {
+        let Some(wayland) = self.compositor.ensure_wayland().await else {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         };
         let mut request = Request::export(&self.bus, handle)?;
@@ -663,7 +664,7 @@ impl Shortcuts {
     }
 
     fn follow_kept(&self) {
-        let Some(wayland) = self.wayland.clone() else {
+        let Some(wayland) = self.compositor.wayland_if_connected() else {
             return;
         };
         self.sync_dirty.set(true);
