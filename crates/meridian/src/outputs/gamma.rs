@@ -41,7 +41,7 @@ impl GammaControls {
 
 impl State {
     pub(crate) fn gamma_gone(&mut self, output: &Output) {
-        self.gamma.held.retain(|(control, held)| {
+        self.protocols.gamma.held.retain(|(control, held)| {
             let gone = held == output;
             if gone {
                 control.failed();
@@ -51,10 +51,16 @@ impl State {
     }
 
     fn release_gamma(&mut self, control: &ZwlrGammaControlV1) {
-        let Some(index) = self.gamma.held.iter().position(|(held, _)| held == control) else {
+        let Some(index) = self
+            .protocols
+            .gamma
+            .held
+            .iter()
+            .position(|(held, _)| held == control)
+        else {
             return;
         };
-        let (_, output) = self.gamma.held.remove(index);
+        let (_, output) = self.protocols.gamma.held.remove(index);
         self.backend.set_gamma(&output, None);
     }
 }
@@ -114,14 +120,14 @@ impl Requests<ZwlrGammaControlManagerV1> for Manager {
         };
         let control = data_init.init(id, Control);
         let free = Output::from_resource(&output)
-            .filter(|output| state.enabled(output) && !state.gamma.held(output));
+            .filter(|output| state.enabled(output) && !state.protocols.gamma.held(output));
         let size = free
             .as_ref()
             .and_then(|output| state.backend.gamma_size(output));
         match (free, size) {
             (Some(output), Some(size)) => {
                 control.gamma_size(size as u32);
-                state.gamma.held.push((control, output));
+                state.protocols.gamma.held.push((control, output));
             }
             _ => control.failed(),
         }
@@ -145,6 +151,7 @@ impl Requests<ZwlrGammaControlV1> for Control {
             return;
         };
         let Some(output) = state
+            .protocols
             .gamma
             .held
             .iter()

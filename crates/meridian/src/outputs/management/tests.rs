@@ -50,24 +50,34 @@ fn seamless_mode_discovery_advances_output_management_serial() {
     };
 
     state
+        .protocols
         .output_management
         .publish(vec![(output.clone(), make_described(Vec::new()))]);
-    let before = state.output_management.serial;
+    let before = state.protocols.output_management.serial;
 
     state
+        .protocols
         .output_management
         .publish(vec![(output.clone(), make_described(Vec::new()))]);
-    assert_eq!(state.output_management.serial, before);
+    assert_eq!(state.protocols.output_management.serial, before);
 
     state
+        .protocols
         .output_management
         .publish(vec![(output.clone(), make_described(vec![60_000]))]);
-    assert_eq!(state.output_management.serial, before.wrapping_add(1));
+    assert_eq!(
+        state.protocols.output_management.serial,
+        before.wrapping_add(1)
+    );
 
     state
+        .protocols
         .output_management
         .publish(vec![(output.clone(), make_described(vec![60_000]))]);
-    assert_eq!(state.output_management.serial, before.wrapping_add(1));
+    assert_eq!(
+        state.protocols.output_management.serial,
+        before.wrapping_add(1)
+    );
 }
 
 #[derive(Default)]

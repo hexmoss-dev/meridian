@@ -80,7 +80,8 @@ impl State {
             ("workspace", zbus::Variant::from(number)),
             ("workspaces", zbus::Variant::from(count)),
         ]);
-        self.shell_actions
+        self.runtime
+            .shell_actions
             .activate_with("window-menu", Some(meridian_loop::bus::owned(menu)));
     }
 }

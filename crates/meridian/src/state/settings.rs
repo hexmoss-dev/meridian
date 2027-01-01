@@ -17,7 +17,7 @@ impl State {
         match told {
             SettingsTold::Desktop(desktop) => self.apply_desktop(*desktop),
             SettingsTold::Style(response) => {
-                if let Some(reply) = self.style_replies.pop_front() {
+                if let Some(reply) = self.control_state.style_replies.pop_front() {
                     reply.send(*response);
                 }
             }
@@ -25,14 +25,14 @@ impl State {
     }
 
     pub(crate) fn ask_style(&mut self, ask: crate::control::StyleAsk, reply: Reply) {
-        let Some(settings) = &self.settings else {
+        let Some(settings) = &self.runtime.settings else {
             reply.send(crate::control::Response::error(
                 "this session has no settings to change",
             ));
             return;
         };
         settings.ask_style(ask, true);
-        self.style_replies.push_back(reply);
+        self.control_state.style_replies.push_back(reply);
     }
 
     pub(super) fn follow_settings(&mut self, source: SettingsSource) -> anyhow::Result<()> {
@@ -46,7 +46,7 @@ impl State {
             .map_err(|error| anyhow::anyhow!("listening for settings: {error}"))?;
         let (watcher, read) =
             Watcher::start(source, sender).context("reading the session's settings")?;
-        self.settings = Some(watcher);
+        self.runtime.settings = Some(watcher);
         let num_lock = read.behaviour.num_lock_at_start;
         self.apply_desktop(read);
         self.shell.corner_scale = None;
@@ -61,20 +61,20 @@ impl State {
     pub fn follow_accent(&mut self) {
         let accent = self.shell.desktop.look.accent;
         self.backend.gpu().assets.theme_icons.set_accent(accent);
-        if let Some(session) = &mut self.session {
+        if let Some(session) = &mut self.runtime.session {
             session.follow_accent(accent);
         }
     }
 
     /// Follows settings that changed.
     pub fn apply_desktop(&mut self, mut desktop: Desktop) {
-        if let Some(wallpaper) = &self.own_wallpaper {
+        if let Some(wallpaper) = &self.runtime.own_wallpaper {
             desktop.look.wallpaper.clone_from(wallpaper);
         }
-        if let Some(layout) = &self.own_keyboard_layout {
+        if let Some(layout) = &self.runtime.own_keyboard_layout {
             desktop.input.layout.clone_from(layout);
         }
-        if !self.shortcuts {
+        if !self.runtime.shortcuts {
             desktop.input.shortcuts.clear();
         }
         self.fade_restyle(&desktop.look);
@@ -243,7 +243,7 @@ impl State {
                 }
             }
         }
-        if renamed && let Some(session) = &mut self.session {
+        if renamed && let Some(session) = &mut self.runtime.session {
             session.rename(&named);
         }
     }
@@ -298,22 +298,22 @@ impl State {
                         })
                 });
         self.shell.picture_uri.clone_from(&wanted);
-        if asked != self.wallpaper_asked || needs_repaint {
+        if asked != self.runtime.wallpaper_asked || needs_repaint {
             let mut reading = asked.clone();
             // Shown already as it is wanted: nothing to hand back.
             if !needs_repaint
                 && wanted == self.shell.wallpaper.uri
-                && asked.cover == self.wallpaper_asked.cover
-                && self.wallpaper_asked.shown == wanted
+                && asked.cover == self.runtime.wallpaper_asked.cover
+                && self.runtime.wallpaper_asked.shown == wanted
             {
                 reading.shown = None;
             }
-            self.wallpaper_asked = asked;
+            self.runtime.wallpaper_asked = asked;
             wallpaper::load(
                 reading,
-                self.wallpaper_copies.clone(),
+                self.runtime.wallpaper_copies.clone(),
                 self.backend.gpu().renderer.stager(),
-                self.pictures.clone(),
+                self.runtime.pictures.clone(),
             );
         }
         match wanted {

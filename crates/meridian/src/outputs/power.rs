@@ -88,13 +88,16 @@ impl State {
     }
 
     pub(crate) fn power_gone(&mut self, output: &Output) {
-        self.power.controls.retain(|(control, controlled)| {
-            let gone = controlled == output;
-            if gone {
-                control.failed();
-            }
-            !gone
-        });
+        self.protocols
+            .power
+            .controls
+            .retain(|(control, controlled)| {
+                let gone = controlled == output;
+                if gone {
+                    control.failed();
+                }
+                !gone
+            });
     }
 
     fn tell_power(&self, output: &Output) {
@@ -104,6 +107,7 @@ impl State {
             Mode::Off
         };
         for (control, _) in self
+            .protocols
             .power
             .controls
             .iter()
@@ -157,7 +161,7 @@ impl Requests<ZwlrOutputPowerManagerV1> for Manager {
                     } else {
                         Mode::Off
                     });
-                    state.power.controls.push((control, output));
+                    state.protocols.power.controls.push((control, output));
                 }
                 None => control.failed(),
             }
@@ -192,6 +196,7 @@ impl Requests<ZwlrOutputPowerV1> for Control {
             }
         };
         let Some(output) = state
+            .protocols
             .power
             .controls
             .iter()
@@ -209,6 +214,7 @@ impl Requests<ZwlrOutputPowerV1> for Control {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrOutputPowerV1) {
         state
+            .protocols
             .power
             .controls
             .retain(|(control, _)| control != resource);

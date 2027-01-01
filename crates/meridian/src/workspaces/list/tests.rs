@@ -117,19 +117,19 @@ fn destroying_workspace_group_handle_prunes_dead_group() {
             break;
         }
     }
-    assert_eq!(state.workspace_list.managers.len(), 1);
-    assert_eq!(state.workspace_list.managers[0].groups.len(), 1);
+    assert_eq!(state.protocols.workspace_list.managers.len(), 1);
+    assert_eq!(state.protocols.workspace_list.managers[0].groups.len(), 1);
 
     let _ = destroy_tx.send(());
     for _ in 0..40 {
         let _ = event_loop.dispatch(Some(Duration::from_millis(10)), &mut state);
         let _ = state.display.flush_clients();
-        if state.workspace_list.managers[0].groups.is_empty() {
+        if state.protocols.workspace_list.managers[0].groups.is_empty() {
             break;
         }
     }
     assert!(
-        state.workspace_list.managers[0].groups.is_empty(),
+        state.protocols.workspace_list.managers[0].groups.is_empty(),
         "destroying ExtWorkspaceGroupHandleV1 must prune the dead group from manager.groups"
     );
 

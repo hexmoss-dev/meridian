@@ -212,7 +212,7 @@ impl State {
         }
         // What is under the pointer is found again as windows move under it
         // without it moving.
-        if !self.pointer_away
+        if !self.pointer.pointer_away
             && self
                 .shell
                 .overview

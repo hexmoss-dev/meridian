@@ -204,14 +204,14 @@ pub(crate) struct Pinch {
 
 impl State {
     pub(crate) fn cancel_desktop_gestures(&mut self, time: InputTime) {
-        self.pinch = None;
-        if self.swipe.is_some() {
+        self.pointer.pinch = None;
+        if self.pointer.swipe.is_some() {
             self.swipe_ended(true, time.instant());
         }
     }
 
     pub(crate) fn clear_swipe_hold_on(&mut self, output: &str) {
-        if let Some(swipe) = self.swipe.as_mut() {
+        if let Some(swipe) = self.pointer.swipe.as_mut() {
             swipe.hold.take_if(|hold| hold.output.name() == output);
         }
     }
@@ -233,7 +233,7 @@ impl State {
                 fingers == 3
             }
         };
-        if self.locked() && (self.pinch.is_some() || self.swipe.is_some()) {
+        if self.locked() && (self.pointer.pinch.is_some() || self.pointer.swipe.is_some()) {
             self.cancel_desktop_gestures(time);
             return true;
         }
@@ -241,19 +241,21 @@ impl State {
             Gesture::PinchBegin { fingers: 3 }
                 if !stream && !self.locked() && !self.desktop_out_of_reach() =>
             {
-                self.pinch = Some(Pinch::default());
+                self.pointer.pinch = Some(Pinch::default());
             }
-            Gesture::PinchUpdate { scale, .. } if self.pinch.is_some() => self.pinched(scale),
-            Gesture::PinchEnd { .. } if self.pinch.is_some() => self.pinch = None,
+            Gesture::PinchUpdate { scale, .. } if self.pointer.pinch.is_some() => {
+                self.pinched(scale);
+            }
+            Gesture::PinchEnd { .. } if self.pointer.pinch.is_some() => self.pointer.pinch = None,
             Gesture::SwipeBegin { fingers }
                 if matches_swipe(fingers) && !self.locked() && !self.desktop_out_of_reach() =>
             {
-                self.swipe = Some(Swipe::default());
+                self.pointer.swipe = Some(Swipe::default());
             }
-            Gesture::SwipeUpdate { delta } if self.swipe.is_some() => {
+            Gesture::SwipeUpdate { delta } if self.pointer.swipe.is_some() => {
                 self.swipe_moved(delta, time.instant());
             }
-            Gesture::SwipeEnd { cancelled } if self.swipe.is_some() => {
+            Gesture::SwipeEnd { cancelled } if self.pointer.swipe.is_some() => {
                 self.swipe_ended(cancelled, time.instant());
             }
             _ => return false,
@@ -270,7 +272,7 @@ impl State {
             return;
         };
         let (output, on_screen) =
-            if let Some(pinch) = self.pinch.as_mut().filter(|pinch| !pinch.done) {
+            if let Some(pinch) = self.pointer.pinch.as_mut().filter(|pinch| !pinch.done) {
                 pinch.done = true;
                 (pinch.output.clone(), pinch.on_screen)
             } else {
@@ -296,7 +298,7 @@ impl State {
 
     fn swipe_moved(&mut self, delta: Point<f64, Logical>, seen: Instant) {
         let overview = self.overview_active();
-        let Some(swipe) = self.swipe.as_mut() else {
+        let Some(swipe) = self.pointer.swipe.as_mut() else {
             return;
         };
         swipe.total += delta;
@@ -331,7 +333,7 @@ impl State {
                 (along, total.x - decided.x)
             }
         };
-        let (decided, swipe_output) = match self.swipe.as_ref() {
+        let (decided, swipe_output) = match self.pointer.swipe.as_ref() {
             Some(swipe) => (swipe.decided, swipe.output.clone()),
             None => return,
         };
@@ -347,7 +349,7 @@ impl State {
     }
 
     fn swipe_overview(&mut self, along: Along, total: Point<f64, Logical>, seen: Instant) {
-        let base = if let Some(base) = self.swipe.as_ref().and_then(|swipe| swipe.base) {
+        let base = if let Some(base) = self.pointer.swipe.as_ref().and_then(|swipe| swipe.base) {
             base
         } else {
             let at = if along == Along::Opening && !self.overview_active() {
@@ -359,12 +361,12 @@ impl State {
                     .as_ref()
                     .map_or(fallback, |overview| overview.progress(Instant::now()))
             };
-            if let Some(swipe) = self.swipe.as_mut() {
+            if let Some(swipe) = self.pointer.swipe.as_mut() {
                 swipe.base = Some(at);
             }
             at
         };
-        let Some(swipe) = self.swipe.as_mut() else {
+        let Some(swipe) = self.pointer.swipe.as_mut() else {
             return;
         };
         let travel = swipe.travel;
@@ -396,6 +398,7 @@ impl State {
         let now = Instant::now();
         let reduced = self.shell.desktop.animations.reduced;
         let output = self
+            .pointer
             .swipe
             .as_ref()
             .and_then(|swipe| swipe.output.clone())
@@ -409,7 +412,7 @@ impl State {
                 return;
             };
             let (last, active) = (row.count().saturating_sub(1), row.active_index());
-            let Some(swipe) = self.swipe.as_mut() else {
+            let Some(swipe) = self.pointer.swipe.as_mut() else {
                 return;
             };
             let hold = swipe.hold.get_or_insert_with(|| {
@@ -430,14 +433,14 @@ impl State {
     }
 
     pub(crate) fn swipe_home(&mut self, seen: Instant) -> bool {
-        let Some((output, felt)) = self.swipe.as_ref().and_then(|swipe| {
+        let Some((output, felt)) = self.pointer.swipe.as_ref().and_then(|swipe| {
             let speed = swipe.progress.speed(seen) * swipe.travel;
             (swipe.along == Some(Along::Opening) && speed >= HOME_FLICK_SPEED)
                 .then(|| (swipe.output.clone(), swipe.felt))
         }) else {
             return false;
         };
-        self.swipe = None;
+        self.pointer.swipe = None;
         self.overview_let_go(false, 0.0);
         if !felt {
             self.feel(crate::haptics::Feel::Edge);
@@ -448,7 +451,7 @@ impl State {
 
     fn swipe_ended(&mut self, cancelled: bool, seen: Instant) {
         let now = Instant::now();
-        let Some(swipe) = self.swipe.take() else {
+        let Some(swipe) = self.pointer.swipe.take() else {
             return;
         };
         match swipe.along {
@@ -514,7 +517,7 @@ impl State {
         if self.locked() || self.desktop_out_of_reach() {
             return false;
         }
-        self.swipe = Some(Swipe {
+        self.pointer.swipe = Some(Swipe {
             on_screen: true,
             output,
             ..Swipe::default()
@@ -531,7 +534,7 @@ impl State {
         if self.locked() || self.desktop_out_of_reach() {
             return false;
         }
-        self.swipe = Some(Swipe {
+        self.pointer.swipe = Some(Swipe {
             along: Some(along),
             travel: OVERVIEW_TRAVEL,
             on_screen: true,
@@ -543,14 +546,14 @@ impl State {
 
     pub(crate) fn swipe_update_on_screen(&mut self, delta: Point<f64, Logical>, time: InputTime) {
         self.seat_used();
-        if self.swipe.is_some() {
+        if self.pointer.swipe.is_some() {
             self.swipe_moved(delta, time.instant());
         }
     }
 
     pub(crate) fn swipe_end_on_screen(&mut self, cancelled: bool, time: InputTime) {
         self.seat_used();
-        if self.swipe.is_some() {
+        if self.pointer.swipe.is_some() {
             self.swipe_ended(cancelled, time.instant());
         }
     }
@@ -566,7 +569,7 @@ impl State {
         {
             return;
         }
-        self.pinch = Some(Pinch {
+        self.pointer.pinch = Some(Pinch {
             done: false,
             on_screen: true,
             output,
@@ -575,14 +578,14 @@ impl State {
 
     pub(crate) fn pinch_update_on_screen(&mut self, scale: f64) {
         self.seat_used();
-        if self.pinch.is_some() {
+        if self.pointer.pinch.is_some() {
             self.pinched(scale);
         }
     }
 
     pub(crate) fn pinch_end_on_screen(&mut self) {
         self.seat_used();
-        self.pinch = None;
+        self.pointer.pinch = None;
     }
 
     pub(crate) fn gesture(&mut self, gesture: Gesture, time: InputTime) {

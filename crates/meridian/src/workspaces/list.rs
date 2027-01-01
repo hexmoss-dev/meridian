@@ -292,7 +292,9 @@ impl State {
                     .collect(),
             })
             .collect();
-        self.workspace_list.publish(&listings, &self.shell.outputs);
+        self.protocols
+            .workspace_list
+            .publish(&listings, &self.shell.outputs);
     }
 }
 
@@ -309,7 +311,7 @@ impl Binds<ExtWorkspaceManagerV1> for ManagerGlobal {
         data_init: &mut DataInit<'_, State>,
     ) {
         let resource = data_init.init(resource, ManagerData);
-        state.workspace_list.managers.push(Manager {
+        state.protocols.workspace_list.managers.push(Manager {
             resource,
             groups: Vec::new(),
             handles: Vec::new(),
@@ -339,6 +341,7 @@ impl Requests<ExtWorkspaceManagerV1> for ManagerData {
         match request {
             ext_workspace_manager_v1::Request::Commit => {
                 let asked = state
+                    .protocols
                     .workspace_list
                     .manager_mut(resource)
                     .and_then(|manager| manager.asked.take());
@@ -358,6 +361,7 @@ impl Requests<ExtWorkspaceManagerV1> for ManagerData {
             }
             ext_workspace_manager_v1::Request::Stop => {
                 state
+                    .protocols
                     .workspace_list
                     .managers
                     .retain(|manager| manager.resource != *resource);
@@ -369,6 +373,7 @@ impl Requests<ExtWorkspaceManagerV1> for ManagerData {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtWorkspaceManagerV1) {
         state
+            .protocols
             .workspace_list
             .managers
             .retain(|manager| manager.resource != *resource);
@@ -396,7 +401,7 @@ impl Requests<ExtWorkspaceGroupHandleV1> for GroupData {
         _client: ClientId,
         resource: &ExtWorkspaceGroupHandleV1,
     ) {
-        for manager in &mut state.workspace_list.managers {
+        for manager in &mut state.protocols.workspace_list.managers {
             manager.groups.retain(|group| group.resource != *resource);
         }
     }
@@ -416,19 +421,25 @@ impl Requests<ExtWorkspaceHandleV1> for HandleData {
         _data_init: &mut DataInit<'_, State>,
     ) {
         if let ext_workspace_handle_v1::Request::Activate = request
-            && let Some(manager) = state.workspace_list.managers.iter_mut().find(|manager| {
-                manager
-                    .handles
-                    .iter()
-                    .any(|handle| handle.resource == *resource)
-            })
+            && let Some(manager) =
+                state
+                    .protocols
+                    .workspace_list
+                    .managers
+                    .iter_mut()
+                    .find(|manager| {
+                        manager
+                            .handles
+                            .iter()
+                            .any(|handle| handle.resource == *resource)
+                    })
         {
             manager.asked = Some(self.0);
         }
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtWorkspaceHandleV1) {
-        for manager in &mut state.workspace_list.managers {
+        for manager in &mut state.protocols.workspace_list.managers {
             manager
                 .handles
                 .retain(|handle| handle.resource != *resource);

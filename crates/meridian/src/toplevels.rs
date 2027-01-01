@@ -126,6 +126,7 @@ impl State {
         let can_gate = self.shell.outputs.len() <= u64::BITS as usize;
         if can_gate
             && self
+                .protocols
                 .toplevels
                 .gate
                 .matches(output_bindings, self.published_keys())
@@ -134,11 +135,12 @@ impl State {
         }
         if can_gate {
             let keys: Vec<PublishedKey> = self.published_keys().collect();
-            self.toplevels
+            self.protocols
+                .toplevels
                 .gate
                 .record(output_bindings, keys.into_iter());
         } else {
-            self.toplevels.gate.published_once = false;
+            self.protocols.toplevels.gate.published_once = false;
         }
         // A stream's window represents another machine's display, so docks
         // and window pickers omit it from app lists.
@@ -146,7 +148,7 @@ impl State {
             .listed_windows()
             .map(|window| (window.id, self.toplevel(window)))
             .collect();
-        self.toplevels.publish(&toplevels);
+        self.protocols.toplevels.publish(&toplevels);
     }
 
     fn listed_windows(&self) -> impl Iterator<Item = &Window> {

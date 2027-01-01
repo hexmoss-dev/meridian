@@ -603,7 +603,7 @@ fn hidden_minimized_fifo_window_paces_at_hidden_pace_while_visible_lowers_each_f
 
     harness.state.set_minimized(hidden_id, true);
     harness.state.frame();
-    harness.state.hidden_told = Instant::now();
+    harness.state.pacing.hidden_told = Instant::now();
 
     let visible_before = harness
         .state
@@ -659,7 +659,7 @@ fn hidden_minimized_fifo_window_paces_at_hidden_pace_while_visible_lowers_each_f
         "tell_hidden must schedule wake in the future"
     );
 
-    harness.state.hidden_told = Instant::now()
+    harness.state.pacing.hidden_told = Instant::now()
         .checked_sub(HIDDEN_PACE + Duration::from_millis(10))
         .expect("past hidden pace");
     harness.state.frame();
@@ -696,7 +696,7 @@ fn unseen_session_paces_fifo_updates_at_hidden_pace() {
         headless.set_away(true);
     }
     harness.state.frame();
-    harness.state.hidden_told = Instant::now();
+    harness.state.pacing.hidden_told = Instant::now();
 
     let before = harness.state.shell.window(win_id).expect("window").commits;
     harness.queue_pair(0);
@@ -716,7 +716,7 @@ fn unseen_session_paces_fifo_updates_at_hidden_pace() {
         "tell_unseen must schedule wake in the future"
     );
 
-    harness.state.hidden_told = Instant::now()
+    harness.state.pacing.hidden_told = Instant::now()
         .checked_sub(HIDDEN_PACE + Duration::from_millis(10))
         .expect("past hidden pace");
     harness.state.frame();
@@ -751,18 +751,18 @@ fn arm_timed_wake_records_immediate_due_wake_for_same_tick_release() {
     let now = Instant::now();
     state.arm_timed_wake(Some(now));
     assert_eq!(
-        state.timed_wake,
+        state.pacing.timed_wake,
         Some(now),
         "immediately due timed commit must arm timed_wake so tick releases it in the same turn"
     );
 
     let later = now + Duration::from_millis(5);
     state.arm_timed_wake(Some(later));
-    assert_eq!(state.timed_wake, Some(now));
+    assert_eq!(state.pacing.timed_wake, Some(now));
 
     let earlier = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
     state.arm_timed_wake(Some(earlier));
-    assert_eq!(state.timed_wake, Some(earlier));
+    assert_eq!(state.pacing.timed_wake, Some(earlier));
 }
 
 fn attach_pacing_client(
@@ -849,14 +849,14 @@ fn timed_wake_callback_time_and_multi_output_not_before_behave_as_scheduled() {
     let now = Instant::now();
     let future = now + Duration::from_secs(10);
     state.set_timed_wake(Some(future));
-    assert_eq!(state.timed_wake, Some(future));
+    assert_eq!(state.pacing.timed_wake, Some(future));
     state.set_timed_wake(None);
-    assert_eq!(state.timed_wake, None);
+    assert_eq!(state.pacing.timed_wake, None);
 
     state.clear_scheduled_frame();
     let past = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
     state.come_back_for_timed(Some(past));
-    assert_eq!(state.timed_wake, None);
+    assert_eq!(state.pacing.timed_wake, None);
     assert!(state.frame_queued());
 
     let clock_before = clock::now();
@@ -888,7 +888,7 @@ fn awaits_frame_and_surface_output_distinguish_each_wait_source_and_output() {
     if let crate::backend::Backend::Headless(headless) = &mut state.backend {
         headless.set_away(true);
     }
-    state.hidden_told = Instant::now();
+    state.pacing.hidden_told = Instant::now();
     let s0 = state.shell.windows[0].wl_surface().clone();
     let s1 = state.shell.windows[1].wl_surface().clone();
     let s2 = state.shell.windows[2].wl_surface().clone();
@@ -944,7 +944,7 @@ fn lower_fifo_roots_and_release_due_updates_handle_multiple_clients_and_empty_un
         &rx_a,
         FifoClientCmd::SetBarrierOnly(0),
     );
-    state.unfinished.clear();
+    state.pacing.unfinished.clear();
     let release = state.lower_fifo_roots(std::slice::from_ref(&surf_a));
     assert!(release.signalled && !release.applied);
     send_pacing_cmd(
@@ -972,7 +972,7 @@ fn lower_fifo_roots_and_release_due_updates_handle_multiple_clients_and_empty_un
         &rx_b,
         FifoClientCmd::QueuePair(0),
     );
-    state.unfinished.clear();
+    state.pacing.unfinished.clear();
     assert!(state.release_due_updates(std::slice::from_ref(&output)));
     assert_eq!(state.shell.window(win_a).unwrap().commits, before_a + 2);
     assert_eq!(state.shell.window(win_b).unwrap().commits, before_b + 2);
@@ -1008,12 +1008,12 @@ fn commit_timing_queues_caps_per_surface_and_releases_multiple_clients_when_due(
         &rx_b,
         FifoClientCmd::QueueTimed { index: 0, due },
     );
-    assert_eq!(state.timed.len(), 2);
+    assert_eq!(state.pacing.timed.len(), 2);
     assert_eq!(pending_counter(&surf_a).load(Ordering::Relaxed), 1);
 
     let early = state.release_timed_updates(Instant::now());
     assert!(!early.signalled && !early.applied && early.wake.is_some());
-    assert_eq!(state.timed.len(), 2);
+    assert_eq!(state.pacing.timed.len(), 2);
 
     for extra in 1..=MAX_TIMED_PER_SURFACE {
         let cmd = FifoClientCmd::QueueTimed {
@@ -1027,11 +1027,11 @@ fn commit_timing_queues_caps_per_surface_and_releases_multiple_clients_when_due(
         MAX_TIMED_PER_SURFACE
     );
 
-    for entry in &mut state.timed {
+    for entry in &mut state.pacing.timed {
         entry.due = Duration::ZERO;
     }
     let released = state.release_timed_updates(Instant::now());
-    assert!(released.signalled && released.applied && state.timed.is_empty());
+    assert!(released.signalled && released.applied && state.pacing.timed.is_empty());
     assert!(state.shell.window(win_a).unwrap().commits > before_a);
     assert_eq!(state.shell.window(win_b).unwrap().commits, before_b + 1);
 

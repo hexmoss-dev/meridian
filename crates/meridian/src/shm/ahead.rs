@@ -205,7 +205,7 @@ struct ToRead {
 impl State {
     pub(crate) fn read_buffers_ahead(surface: &WlSurface) {
         add_pre_commit_hook(surface, |state, surface| {
-            let (Some(reader), Some(client)) = (&state.shm_reader, surface.client()) else {
+            let (Some(reader), Some(client)) = (&state.runtime.shm_reader, surface.client()) else {
                 return;
             };
             let Some((ahead, reading)) = with_states(surface, ahead_of) else {

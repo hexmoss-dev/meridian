@@ -55,7 +55,7 @@ impl Instance {
                         state.open_x11();
                     }
                     if let Some(path) = &config.control_socket {
-                        state.control = Some(
+                        state.control_state.control = Some(
                             ControlSocket::listen(path, &event_loop.handle())
                                 .with_context(|| format!("listening on {}", path.display()))?,
                         );
@@ -75,9 +75,12 @@ impl Instance {
                             Event::Msg(Message::Connect(stream)) => state.add_client(stream),
                             Event::Msg(Message::Desktop(desktop)) => state.apply_desktop(*desktop),
                             Event::Msg(Message::Subscribe(kinds, events)) => {
-                                state.subscribers.push(Subscriber::new(kinds, move |event| {
-                                    events.send(event.clone()).is_ok()
-                                }));
+                                state
+                                    .control_state
+                                    .subscribers
+                                    .push(Subscriber::new(kinds, move |event| {
+                                        events.send(event.clone()).is_ok()
+                                    }));
                             }
                             Event::Closed => state.stop(),
                         })
@@ -86,9 +89,13 @@ impl Instance {
                 };
                 match setup() {
                     Ok((mut event_loop, mut state, sender)) => {
-                        let x11 = state.x11_display.as_ref().map(|display: &X11Display| {
-                            (display.name(), display.authority().to_owned())
-                        });
+                        let x11 = state
+                            .runtime
+                            .x11_display
+                            .as_ref()
+                            .map(|display: &X11Display| {
+                                (display.name(), display.authority().to_owned())
+                            });
                         let _ = started.send(Ok((sender, x11)));
                         let ran = state.run(&mut event_loop);
                         state.remember_window_sizes();

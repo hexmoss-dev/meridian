@@ -163,7 +163,7 @@ impl State {
     pub(crate) fn tty_refresh_policy(&mut self) {
         #[cfg(test)]
         {
-            self.refresh_policy_checks += 1;
+            self.pacing.refresh_policy_checks += 1;
         }
         self.apply_tty_refresh_policy(Instant::now(), false);
     }

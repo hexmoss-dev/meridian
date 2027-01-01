@@ -288,7 +288,7 @@ impl State {
     pub(crate) fn reconsider_light(&mut self) {
         let settings = self.shell.desktop.auto_brightness;
         let wanted = settings.enabled && self.lit_by_light() && self.in_front();
-        let light = &mut self.sensors.light;
+        let light = &mut self.touch.sensors.light;
         if light.unechoed == Some(settings.offset) {
             light.unechoed = None;
         }
@@ -296,7 +296,7 @@ impl State {
             light.easing.offset = settings.offset;
         }
         light.easing.lowest = settings.lowest;
-        let Some(asked) = &self.sensors.asked else {
+        let Some(asked) = &self.touch.sensors.asked else {
             return;
         };
         if std::mem::replace(&mut light.claimed, wanted) != wanted {
@@ -317,22 +317,23 @@ impl State {
         debug!("{told:?}");
         let now = Instant::now();
         match told {
-            LightEvent::Light(Some(lux)) if self.sensors.light.claimed => {
-                self.sensors.light.easing.read(lux, now);
+            LightEvent::Light(Some(lux)) if self.touch.sensors.light.claimed => {
+                self.touch.sensors.light.easing.read(lux, now);
             }
-            LightEvent::Light(_) => self.sensors.light.easing.lost(),
+            LightEvent::Light(_) => self.touch.sensors.light.easing.lost(),
             LightEvent::SetByHand { times, level } => {
                 // Another session's backlight is no word on this one's.
-                if times != std::mem::replace(&mut self.sensors.light.times_set_by_hand, times)
+                if times
+                    != std::mem::replace(&mut self.touch.sensors.light.times_set_by_hand, times)
                     && self.in_front()
                 {
-                    self.sensors.light.easing.set_by_hand(level, now);
+                    self.touch.sensors.light.easing.set_by_hand(level, now);
                     self.keep_moved_offset();
                 }
                 return;
             }
             LightEvent::TimesSetByHand(times) => {
-                self.sensors.light.times_set_by_hand = times;
+                self.touch.sensors.light.times_set_by_hand = times;
                 return;
             }
         }
@@ -341,69 +342,69 @@ impl State {
 
     fn ease_light(&mut self) {
         self.step_light();
-        let Some(wait) = self.sensors.light.easing.next_step() else {
+        let Some(wait) = self.touch.sensors.light.easing.next_step() else {
             return;
         };
-        if self.sensors.light.ease.is_some() {
+        if self.touch.sensors.light.ease.is_some() {
             return;
         }
         let token = self.loop_handle.insert_source(
             Timer::from_duration(wait),
             |_, (), state: &mut State| {
                 state.step_light();
-                if let Some(wait) = state.sensors.light.easing.next_step() {
+                if let Some(wait) = state.touch.sensors.light.easing.next_step() {
                     TimeoutAction::ToDuration(wait)
                 } else {
-                    state.sensors.light.ease = None;
+                    state.touch.sensors.light.ease = None;
                     TimeoutAction::Drop
                 }
             },
         );
         match token {
-            Ok(token) => self.sensors.light.ease = Some(token),
+            Ok(token) => self.touch.sensors.light.ease = Some(token),
             Err(error) => warn!("the brightness cannot ease: {error}"),
         }
     }
 
     fn step_light(&mut self) {
-        if let Some(level) = self.sensors.light.easing.step(Instant::now()) {
+        if let Some(level) = self.touch.sensors.light.easing.step(Instant::now()) {
             self.set_brightness(level);
         }
         self.keep_moved_offset();
     }
 
     fn set_brightness(&self, level: f64) {
-        let times_set_by_hand = self.sensors.light.times_set_by_hand;
-        if let Some(asked) = &self.sensors.asked {
+        let times_set_by_hand = self.touch.sensors.light.times_set_by_hand;
+        if let Some(asked) = &self.touch.sensors.asked {
             let _ = asked.try_send(Asked::Brightness(level, times_set_by_hand));
         }
     }
 
     fn keep_moved_offset(&mut self) {
-        let Some(offset) = self.sensors.light.easing.moved_offset.take() else {
+        let Some(offset) = self.touch.sensors.light.easing.moved_offset.take() else {
             return;
         };
-        self.sensors.light.unechoed = Some(offset);
-        if let Some(keep) = self.sensors.light.keep.take() {
+        self.touch.sensors.light.unechoed = Some(offset);
+        if let Some(keep) = self.touch.sensors.light.keep.take() {
             self.loop_handle.remove(keep);
         }
         let token = self.loop_handle.insert_source(
             Timer::from_duration(KEEP_AFTER),
             |_, (), state: &mut State| {
-                state.sensors.light.keep = None;
-                let offset = state.sensors.light.easing.offset;
-                if let Some(settings) = &state.settings {
+                state.touch.sensors.light.keep = None;
+                let offset = state.touch.sensors.light.easing.offset;
+                if let Some(settings) = &state.runtime.settings {
                     settings.keep_brightness_offset(offset);
                 }
                 // Back where the settings have it, they will not say so.
                 if (state.shell.desktop.auto_brightness.offset - offset).abs() < f64::EPSILON {
-                    state.sensors.light.unechoed = None;
+                    state.touch.sensors.light.unechoed = None;
                 }
                 TimeoutAction::Drop
             },
         );
         match token {
-            Ok(token) => self.sensors.light.keep = Some(token),
+            Ok(token) => self.touch.sensors.light.keep = Some(token),
             Err(error) => warn!("the brightness offset cannot be kept: {error}"),
         }
     }

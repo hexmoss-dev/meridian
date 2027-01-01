@@ -32,27 +32,27 @@ fn pointer_count_toggles_seat_capability_on_zero_boundary() {
         ..Config::default()
     };
     let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
-    assert_eq!(state.pointers, 1);
+    assert_eq!(state.pointer.pointers, 1);
     assert!(state.seat.has_pointer);
 
     state.add_pointer();
-    assert_eq!(state.pointers, 2);
+    assert_eq!(state.pointer.pointers, 2);
     assert!(state.seat.has_pointer);
 
     state.remove_pointer();
-    assert_eq!(state.pointers, 1);
+    assert_eq!(state.pointer.pointers, 1);
     assert!(state.seat.has_pointer);
 
     state.remove_pointer();
-    assert_eq!(state.pointers, 0);
+    assert_eq!(state.pointer.pointers, 0);
     assert!(!state.seat.has_pointer);
 
     state.remove_pointer();
-    assert_eq!(state.pointers, 0);
+    assert_eq!(state.pointer.pointers, 0);
     assert!(!state.seat.has_pointer);
 
     state.add_pointer();
-    assert_eq!(state.pointers, 1);
+    assert_eq!(state.pointer.pointers, 1);
     assert!(state.seat.has_pointer);
 }
 

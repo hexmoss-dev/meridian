@@ -83,7 +83,7 @@ pub fn touched_on(
 impl State {
     pub(super) fn initial_orientation_told(&mut self, orientation: Orientation) {
         debug!("the device starts {orientation:?}");
-        self.sensors.rotation.orientation = Some(orientation);
+        self.touch.sensors.rotation.orientation = Some(orientation);
         if self.shell.desktop.behaviour.rotation_locked {
             return;
         }
@@ -96,7 +96,7 @@ impl State {
 
     pub(super) fn orientation_told(&mut self, orientation: Option<Orientation>) {
         debug!("the device is {orientation:?}");
-        let before = std::mem::replace(&mut self.sensors.rotation.orientation, orientation);
+        let before = std::mem::replace(&mut self.touch.sensors.rotation.orientation, orientation);
         self.reconsider_rotation();
         if self.shell.desktop.behaviour.rotation_locked
             && let (Some(before), Some(orientation)) = (before, orientation)
@@ -141,10 +141,10 @@ impl State {
     }
 
     fn claim_accelerometer(&mut self, wanted: bool) {
-        let Some(asked) = &self.sensors.asked else {
+        let Some(asked) = &self.touch.sensors.asked else {
             return;
         };
-        if std::mem::replace(&mut self.sensors.rotation.claimed, wanted) != wanted {
+        if std::mem::replace(&mut self.touch.sensors.rotation.claimed, wanted) != wanted {
             let _ = asked.try_send(Asked::AccelerometerWanted(wanted));
         }
     }
@@ -154,7 +154,7 @@ impl State {
         if !held {
             self.shell.rotate_button.withdraw();
         }
-        let (false, Some(orientation)) = (held, self.sensors.rotation.orientation) else {
+        let (false, Some(orientation)) = (held, self.touch.sensors.rotation.orientation) else {
             return;
         };
         let Some(output) = self.turning_output() else {

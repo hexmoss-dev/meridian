@@ -57,7 +57,7 @@ impl State {
             reply.send(too_long(timeout));
             return;
         };
-        self.waits.idle.push((now, until, reply));
+        self.control_state.waits.idle.push((now, until, reply));
     }
 
     pub(crate) fn handle_request(&mut self, request: Request, reply: Reply) {
@@ -214,7 +214,11 @@ impl State {
         match found {
             Some(window) => reply.send(Response::Window(self.window_info(window))),
             None => match Instant::now().checked_add(timeout) {
-                Some(until) => self.waits.windows.push((pattern, until, reply)),
+                Some(until) => self
+                    .control_state
+                    .waits
+                    .windows
+                    .push((pattern, until, reply)),
                 None => reply.send(too_long(timeout)),
             },
         }
@@ -239,6 +243,7 @@ impl State {
 
     fn unplug(&mut self, name: &str) -> Response {
         let Some(output) = self
+            .protocols
             .heads
             .iter()
             .find(|head| head.output.name() == name)
@@ -296,7 +301,7 @@ impl State {
     }
 
     pub(crate) fn notify(&mut self, change: WindowChange, id: WindowId) {
-        if self.subscribers.is_empty() {
+        if self.control_state.subscribers.is_empty() {
             return;
         }
         let Some(window) = self.shell.window(id).map(|window| self.window_info(window)) else {
@@ -306,17 +311,18 @@ impl State {
             change,
             window: Box::new(window),
         };
-        self.subscribers
+        self.control_state
+            .subscribers
             .retain_mut(|subscriber| subscriber.tell(&event));
     }
 
     pub(crate) fn note_commit(&mut self) {
-        self.waits.last_commit = Some(Instant::now());
+        self.control_state.waits.last_commit = Some(Instant::now());
     }
 
     pub(crate) fn resolve_waits(&mut self) {
         let now = Instant::now();
-        let windows = std::mem::take(&mut self.waits.windows);
+        let windows = std::mem::take(&mut self.control_state.waits.windows);
         for (pattern, deadline, reply) in windows {
             if reply.abandoned() {
                 continue;
@@ -331,14 +337,17 @@ impl State {
             } else if now >= deadline {
                 reply.send(Response::error("timed out"));
             } else {
-                self.waits.windows.push((pattern, deadline, reply));
+                self.control_state
+                    .waits
+                    .windows
+                    .push((pattern, deadline, reply));
             }
         }
         // Quiet from the request on, so a change it follows has had its commit,
         // and still, with the windows shown at the sizes last asked of them;
         // what goes on until its client ends it, as a blinking caret, does
         // not keep it waiting.
-        let idle = std::mem::take(&mut self.waits.idle);
+        let idle = std::mem::take(&mut self.control_state.waits.idle);
         let settling = self.shell.settling();
         let catching_up = self
             .shell
@@ -352,7 +361,11 @@ impl State {
             if reply.abandoned() {
                 continue;
             }
-            let since = self.waits.last_commit.map_or(asked, |last| last.max(asked));
+            let since = self
+                .control_state
+                .waits
+                .last_commit
+                .map_or(asked, |last| last.max(asked));
             if now.duration_since(since) >= QUIET
                 && !settling
                 && !catching_up
@@ -363,7 +376,7 @@ impl State {
             } else if now >= deadline {
                 reply.send(Response::error("timed out"));
             } else {
-                self.waits.idle.push((asked, deadline, reply));
+                self.control_state.waits.idle.push((asked, deadline, reply));
             }
         }
     }
@@ -532,6 +545,7 @@ impl State {
             WindowMatch::Title(title) => in_focus_order(&|window| title.is_match(&window.title())),
             WindowMatch::Pid(pid) => in_focus_order(&|window| self.pid_of(window) == *pid),
             WindowMatch::Identifier(identifier) => self
+                .protocols
                 .toplevels
                 .window_by_identifier(identifier)
                 .into_iter()
@@ -614,17 +628,18 @@ impl State {
 
     pub(crate) fn tell_keyboard_layout(&mut self) {
         let now = self.keyboard_layouts_now();
-        if self.told_layout.as_ref() == Some(&now) {
+        if self.control_state.told_layout.as_ref() == Some(&now) {
             return;
         }
-        self.told_layout = Some(now.clone());
+        self.control_state.told_layout = Some(now.clone());
         let (layouts, active) = now;
         let event = Event::KeyboardLayout {
             short: self.shell.desktop.input.layout.short_names(&layouts),
             layouts,
             active,
         };
-        self.subscribers
+        self.control_state
+            .subscribers
             .retain_mut(|subscriber| subscriber.tell(&event));
     }
 
@@ -641,7 +656,8 @@ impl State {
         let primary = self.primary_output();
         let pointer = Some(self.seat.pointer.current_location());
         let under_pointer = pointer.and_then(|at| self.output_at(at));
-        self.heads
+        self.protocols
+            .heads
             .iter()
             .map(|head| {
                 let output = &head.output;
@@ -680,7 +696,7 @@ impl State {
                             )
                         }),
                     warmth: self.shell.warmth.shown.round() as u32,
-                    app_gamma: self.gamma.held(output),
+                    app_gamma: self.protocols.gamma.held(output),
                     refresh: output.current_mode().map(|mode| mode.refresh),
                     active_refresh: self.backend.active_refresh(output),
                     seamless_modes: self.backend.seamless_modes(output),
@@ -696,6 +712,7 @@ impl State {
             }
             Shot::Drawn(name) => {
                 let output = self
+                    .protocols
                     .heads
                     .iter()
                     .find(|head| head.output.name() == name)
@@ -714,6 +731,7 @@ impl State {
             }
             Shot::Screen => (self.shell.outputs.first().cloned(), None),
             Shot::Output(name) => match self
+                .protocols
                 .heads
                 .iter()
                 .find(|head| head.output.name() == name)
@@ -828,7 +846,7 @@ impl State {
 
     fn inject_pointer(&mut self, action: PointerAction) {
         let time = InputTime::now();
-        if self.stream_session.is_some() {
+        if self.runtime.stream_session.is_some() {
             self.inject_pc_pointer(action, time);
             return;
         }

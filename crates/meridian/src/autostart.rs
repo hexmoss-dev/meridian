@@ -186,7 +186,7 @@ impl State {
             return Response::Done;
         }
         let now = Instant::now();
-        self.autostart.register(
+        self.runtime.autostart.register(
             PendingEntry {
                 mode,
                 app_id,
@@ -206,7 +206,9 @@ impl State {
         pid: Option<u32>,
         scope: Option<String>,
     ) -> Response {
-        self.autostart.attach(app_id, pid, scope, Instant::now());
+        self.runtime
+            .autostart
+            .attach(app_id, pid, scope, Instant::now());
         self.reconcile_hidden_windows(false);
         Response::Done
     }
@@ -219,7 +221,7 @@ impl State {
                 app_id,
                 scope,
             } => {
-                self.autostart.upsert_tray(TrayItem {
+                self.runtime.autostart.upsert_tray(TrayItem {
                     key,
                     pid,
                     app_id,
@@ -228,11 +230,11 @@ impl State {
                 false
             }
             TrayItemUpdate::Remove(key) => {
-                self.autostart.remove_tray(&key);
+                self.runtime.autostart.remove_tray(&key);
                 true
             }
             TrayItemUpdate::Clear => {
-                self.autostart.clear_tray();
+                self.runtime.autostart.clear_tray();
                 true
             }
         };
@@ -248,8 +250,11 @@ impl State {
         if app_id.is_empty() || self.locked() {
             return false;
         }
-        self.autostart.cancel_pending(app_id, Instant::now());
+        self.runtime
+            .autostart
+            .cancel_pending(app_id, Instant::now());
         let target = self
+            .runtime
             .autostart
             .hidden
             .iter()
@@ -263,7 +268,7 @@ impl State {
     }
 
     pub(crate) fn take_autostart_on_map(&mut self, id: WindowId) -> Option<StartupWindowMode> {
-        if self.autostart.pending.is_empty() {
+        if self.runtime.autostart.pending.is_empty() {
             return None;
         }
         let win_app_id = self.shell.window(id)?.app_id();
@@ -273,7 +278,7 @@ impl State {
             .and_then(|window| self.app_pid(window))
             .and_then(|pid| u32::try_from(pid).ok());
         let win_scope = win_pid.and_then(meridian_desktop::access::scope_unit);
-        let matched = self.autostart.take_match(
+        let matched = self.runtime.autostart.take_match(
             &win_app_id,
             win_pid,
             win_scope.as_deref(),
@@ -303,8 +308,12 @@ impl State {
             scope: win_scope.or(matched.scope),
             fallback_timer: None,
         };
-        if !self.autostart.has_matching_tray(&hidden, win_app_id) {
-            let grace = self.autostart.tray_grace;
+        if !self
+            .runtime
+            .autostart
+            .has_matching_tray(&hidden, win_app_id)
+        {
+            let grace = self.runtime.autostart.tray_grace;
             hidden.fallback_timer = self
                 .loop_handle
                 .insert_source(Timer::from_duration(grace), move |_, (), state| {
@@ -313,12 +322,12 @@ impl State {
                 })
                 .ok();
         }
-        self.autostart.hidden.push(hidden);
+        self.runtime.autostart.hidden.push(hidden);
     }
 
     pub(crate) fn forget_hidden_window(&mut self, id: WindowId) {
         let mut removed = Vec::new();
-        self.autostart.hidden.retain_mut(|hidden| {
+        self.runtime.autostart.hidden.retain_mut(|hidden| {
             if hidden.window == id {
                 if let Some(token) = hidden.fallback_timer.take() {
                     removed.push(token);
@@ -338,6 +347,7 @@ impl State {
 
     fn tray_grace_expired(&mut self, id: WindowId) {
         let Some(at) = self
+            .runtime
             .autostart
             .hidden
             .iter()
@@ -345,19 +355,20 @@ impl State {
         else {
             return;
         };
-        self.autostart.hidden[at].fallback_timer = None;
+        self.runtime.autostart.hidden[at].fallback_timer = None;
         let win_app_id = self
             .shell
             .window(id)
             .map(crate::window::Window::app_id)
             .unwrap_or_default();
         if self
+            .runtime
             .autostart
-            .has_matching_tray(&self.autostart.hidden[at], &win_app_id)
+            .has_matching_tray(&self.runtime.autostart.hidden[at], &win_app_id)
         {
             return;
         }
-        self.autostart.hidden.remove(at);
+        self.runtime.autostart.hidden.remove(at);
         self.fallback_hidden_to_minimized(id);
     }
 
@@ -365,23 +376,28 @@ impl State {
         let mut timers_to_cancel = Vec::new();
         let mut fallbacks = Vec::new();
         let mut index = 0;
-        while index < self.autostart.hidden.len() {
-            let id = self.autostart.hidden[index].window;
+        while index < self.runtime.autostart.hidden.len() {
+            let id = self.runtime.autostart.hidden[index].window;
             let win_app_id = self
                 .shell
                 .window(id)
                 .map(crate::window::Window::app_id)
                 .unwrap_or_default();
             let has_tray = self
+                .runtime
                 .autostart
-                .has_matching_tray(&self.autostart.hidden[index], &win_app_id);
+                .has_matching_tray(&self.runtime.autostart.hidden[index], &win_app_id);
             if has_tray {
-                if let Some(token) = self.autostart.hidden[index].fallback_timer.take() {
+                if let Some(token) = self.runtime.autostart.hidden[index].fallback_timer.take() {
                     timers_to_cancel.push(token);
                 }
                 index += 1;
-            } else if fallback_missing && self.autostart.hidden[index].fallback_timer.is_none() {
-                self.autostart.hidden.remove(index);
+            } else if fallback_missing
+                && self.runtime.autostart.hidden[index]
+                    .fallback_timer
+                    .is_none()
+            {
+                self.runtime.autostart.hidden.remove(index);
                 fallbacks.push(id);
             } else {
                 index += 1;

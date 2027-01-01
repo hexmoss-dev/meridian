@@ -68,7 +68,7 @@ impl State {
 
     fn begin_pick(&mut self, pick: Pick, reply: Option<Reply>) {
         self.shell.pick = Some((pick, reply));
-        self.pointer_away = false;
+        self.pointer.pointer_away = false;
         self.shell.cursor.set_away(false);
         self.shell.cursor.used(Instant::now());
         self.shell.cursor.hold(Some(CursorIcon::Crosshair));

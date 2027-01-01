@@ -134,7 +134,7 @@ impl State {
         info!(name = output.name(), "output added");
         // A window on another compositor is shown as that one paces it.
         let nested = matches!(self.backend, Backend::Nested(_));
-        self.heads.push(Head {
+        self.protocols.heads.push(Head {
             output: output.clone(),
             variable_refresh_rate: nested,
             refresh_following: nested,
@@ -194,7 +194,7 @@ impl State {
         if let Some(fade) = self.shell.theme_fade.as_mut() {
             fade.pictures.retain(|picture| picture.output != *output);
         }
-        self.heads.retain(|head| head.output != *output);
+        self.protocols.heads.retain(|head| head.output != *output);
         self.stream_monitor_unplugged(output);
         info!(name = output.name(), "output removed");
         self.restore_layout();
@@ -207,6 +207,7 @@ impl State {
             return;
         }
         let connected: Vec<Identity> = self
+            .protocols
             .heads
             .iter()
             .map(|head| identity(&head.output))
@@ -215,6 +216,7 @@ impl State {
             return;
         };
         let mut settings: Vec<(Output, Setting)> = self
+            .protocols
             .heads
             .iter()
             .filter_map(|head| {
@@ -238,6 +240,7 @@ impl State {
 
     pub(crate) fn restore_hdr(&mut self) {
         let connected: Vec<Identity> = self
+            .protocols
             .heads
             .iter()
             .map(|head| identity(&head.output))
@@ -248,7 +251,12 @@ impl State {
         if !self.backend.showing() {
             return;
         }
-        let outputs: Vec<Output> = self.heads.iter().map(|head| head.output.clone()).collect();
+        let outputs: Vec<Output> = self
+            .protocols
+            .heads
+            .iter()
+            .map(|head| head.output.clone())
+            .collect();
         for output in outputs {
             let Some(kept) = kept_in(&layout, &identity(&output)) else {
                 continue;
@@ -296,10 +304,15 @@ impl State {
     /// for the link to it, which another session may have left otherwise.
     /// The login screen leaves the link as it finds it.
     pub(crate) fn restore_ten_bit(&mut self) {
-        if !self.sets_depth || !self.backend.showing() {
+        if !self.runtime.sets_depth || !self.backend.showing() {
             return;
         }
-        let outputs: Vec<Output> = self.heads.iter().map(|head| head.output.clone()).collect();
+        let outputs: Vec<Output> = self
+            .protocols
+            .heads
+            .iter()
+            .map(|head| head.output.clone())
+            .collect();
         for output in outputs {
             let Some(on) = self.backend.ten_bit(&output) else {
                 continue;
@@ -322,6 +335,7 @@ impl State {
     /// The display kept as the primary one, while it is in the layout.
     pub fn primary_output(&self) -> Option<Output> {
         let connected: Vec<Identity> = self
+            .protocols
             .heads
             .iter()
             .map(|head| identity(&head.output))
@@ -387,7 +401,11 @@ impl State {
                         change.position,
                     );
                     if let Some(wanted) = change.variable_refresh_rate
-                        && let Some(head) = self.heads.iter_mut().find(|head| head.output == output)
+                        && let Some(head) = self
+                            .protocols
+                            .heads
+                            .iter_mut()
+                            .find(|head| head.output == output)
                     {
                         head.variable_refresh_rate = wanted;
                     }
@@ -409,7 +427,12 @@ impl State {
     ) -> Result<(), ConfigureError> {
         for (output, setting) in settings {
             let name = output.name();
-            if !self.heads.iter().any(|head| head.output == *output) {
+            if !self
+                .protocols
+                .heads
+                .iter()
+                .any(|head| head.output == *output)
+            {
                 return Err(ConfigureError::Gone(name));
             }
             let Setting::Enabled(change) = setting else {
@@ -507,8 +530,8 @@ impl State {
     pub(crate) fn follow_refresh_rates(&mut self, now: Instant) -> Option<Instant> {
         let always = self.shell.desktop.variable_refresh_rate_always;
         let mut again: Option<Instant> = None;
-        for index in 0..self.heads.len() {
-            let head = &self.heads[index];
+        for index in 0..self.protocols.heads.len() {
+            let head = &self.protocols.heads[index];
             let output = head.output.clone();
             let still_at = self
                 .shell
@@ -527,14 +550,14 @@ impl State {
             let actual_vrr = self.backend.variable_refresh_rate(&output);
             let awaits_frame = self.backend.awaits_frame_on(&output);
             let (changed, queue_followup) = update_refresh_following(
-                &mut self.heads[index].refresh_following,
+                &mut self.protocols.heads[index].refresh_following,
                 actual_vrr,
                 on,
                 awaits_frame,
                 |enable| self.backend.use_variable_refresh_rate(&output, enable),
             );
             if changed {
-                let following = self.heads[index].refresh_following;
+                let following = self.protocols.heads[index].refresh_following;
                 info!(name = output.name(), following, "refresh rate");
             }
             if queue_followup {
@@ -545,7 +568,7 @@ impl State {
     }
 
     pub(crate) fn sync_refresh_following(&mut self) {
-        for head in &mut self.heads {
+        for head in &mut self.protocols.heads {
             if let Some(following) = self.backend.variable_refresh_rate(&head.output)
                 && head.refresh_following != following
             {
@@ -556,7 +579,8 @@ impl State {
     }
 
     pub(crate) fn follows_refresh(&self, output: &Output) -> bool {
-        self.heads
+        self.protocols
+            .heads
             .iter()
             .any(|head| head.output == *output && head.refresh_following)
     }
@@ -573,7 +597,12 @@ impl State {
             self.shell.outputs.push(output.clone());
             self.workspaces_attach(output);
         }
-        if self.heads.iter().any(|head| head.output == *output) {
+        if self
+            .protocols
+            .heads
+            .iter()
+            .any(|head| head.output == *output)
+        {
             wl_output::advertise(&self.display, output);
         }
         self.reconsider_accelerometer();

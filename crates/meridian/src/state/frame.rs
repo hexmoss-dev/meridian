@@ -36,14 +36,14 @@ impl State {
 
     fn next_frame_due(&self, now: Instant) -> Instant {
         self.frame_due(now)
-            .unwrap_or(self.last_frame + self.refresh())
+            .unwrap_or(self.pacing.last_frame + self.refresh())
     }
 
     pub(crate) fn queue_frame(&mut self) {
         let now = Instant::now();
         let due = self.next_frame_due(now);
         self.frame_at(due);
-        self.frame_asked = Some(self.frame_asked.map_or(now, |asked| asked.min(now)));
+        self.pacing.frame_asked = Some(self.pacing.frame_asked.map_or(now, |asked| asked.min(now)));
     }
 
     pub(crate) fn queue_refresh_frame(&mut self) {
@@ -67,26 +67,26 @@ impl State {
 
     pub(crate) fn frame_at(&mut self, at: Instant) {
         self.wake_frame_at(at);
-        self.frame_asked = Some(self.frame_asked.map_or(at, |asked| asked.min(at)));
+        self.pacing.frame_asked = Some(self.pacing.frame_asked.map_or(at, |asked| asked.min(at)));
     }
 
     pub(crate) fn wake_frame_at(&mut self, at: Instant) {
-        self.next_frame = Some(self.next_frame.map_or(at, |due| due.min(at)));
+        self.pacing.next_frame = Some(self.pacing.next_frame.map_or(at, |due| due.min(at)));
     }
 
     pub(crate) fn frame_queued(&self) -> bool {
-        frame_asked_by(self.frame_asked, Instant::now())
+        frame_asked_by(self.pacing.frame_asked, Instant::now())
     }
 
     #[cfg(test)]
     pub(crate) fn clear_scheduled_frame(&mut self) {
-        self.frame_asked = None;
-        self.next_frame = None;
+        self.pacing.frame_asked = None;
+        self.pacing.next_frame = None;
     }
 
     #[cfg(test)]
     pub(crate) fn next_frame_due_at(&self) -> Option<Instant> {
-        self.next_frame
+        self.pacing.next_frame
     }
 
     pub(crate) fn refresh(&self) -> Duration {
@@ -111,16 +111,16 @@ impl State {
             || self.shell.performance.panel.is_some()
             || self.shell.cursor.animated()
             || self.backend.gpu().renderer.running()
-            || self.dock.has_unwatched_pending_previews()
-            || !self.waits.windows.is_empty()
-            || !self.waits.idle.is_empty()
+            || self.protocols.dock.has_unwatched_pending_previews()
+            || !self.control_state.waits.windows.is_empty()
+            || !self.control_state.waits.idle.is_empty()
     }
 
     fn take_while_still(&mut self) {
         if self.still() && self.take_unfinished() {
             self.backend.waits_on_clients();
         }
-        self.pointer_drawn = self.shell.pointer;
+        self.pacing.pointer_drawn = self.shell.pointer;
     }
 
     pub(crate) fn cursor_leads(&self) -> bool {
@@ -132,7 +132,7 @@ impl State {
     }
 
     pub(super) fn pointer_drawn_in_scene(&self) -> bool {
-        if self.shell.pointer == self.pointer_drawn {
+        if self.shell.pointer == self.pacing.pointer_drawn {
             return false;
         }
         if self.shell.screen_loupe.active() {
@@ -148,7 +148,9 @@ impl State {
             self.output_of(point)
                 .is_some_and(|output| self.backend.cursor_on_plane(output))
         };
-        !(self.cursor_leads() && on_plane(self.shell.pointer) && on_plane(self.pointer_drawn))
+        !(self.cursor_leads()
+            && on_plane(self.shell.pointer)
+            && on_plane(self.pacing.pointer_drawn))
     }
 
     fn still(&self) -> bool {
@@ -190,19 +192,19 @@ impl State {
 
     pub(crate) fn frame(&mut self) {
         if self.backend.gpu().renderer.device_lost() && !self.recover_gpu() {
-            self.next_frame = None;
-            self.frame_asked = None;
+            self.pacing.next_frame = None;
+            self.pacing.frame_asked = None;
             return;
         }
         let mut asked = Asked {
-            first: self.frame_asked.take(),
-            due: self.next_frame.take(),
+            first: self.pacing.frame_asked.take(),
+            due: self.pacing.next_frame.take(),
             not_before: Vec::new(),
         };
         let had_asked = asked.first.is_some();
         let now = self.prepare_frame();
         let timing = self.release_timed_updates(now).wake;
-        let pointer_moved = self.shell.pointer != self.pointer_drawn;
+        let pointer_moved = self.shell.pointer != self.pacing.pointer_drawn;
         let cursor_only = self.cursor_only_expected();
         self.take_while_still();
         let (later, again): (Vec<Output>, Vec<Option<Instant>>) = self
@@ -216,7 +218,7 @@ impl State {
             .into_iter()
             .unzip();
         asked.not_before =
-            active_timed_not_before(&mut self.timed_not_before, now, &later, |output| {
+            active_timed_not_before(&mut self.pacing.timed_not_before, now, &later, |output| {
                 self.backend.awaits_frame_on(output)
             });
         let offered_not_before: Vec<Output> = asked
@@ -232,7 +234,7 @@ impl State {
         let changed = self.render_frame(now, asked, pointer_moved, &later);
         self.release_painted_wallpaper();
         prune_timed_not_before(
-            &mut self.timed_not_before,
+            &mut self.pacing.timed_not_before,
             now,
             &offered_not_before,
             |output| self.backend.awaits_frame_on(output),
@@ -249,7 +251,7 @@ impl State {
         // Before the toplevels, so a dock has the picture of a window
         // minimized before its handle says so.
         self.publish_dock();
-        if !self.dock.has_pending_previews() {
+        if !self.protocols.dock.has_pending_previews() {
             self.publish_toplevels();
         }
         self.publish_app_menus();
@@ -267,9 +269,9 @@ impl State {
             self.wake_frame_at(idle);
         }
         if self.any_output_needs_frosted() {
-            self.idle_warming.arm(now);
+            self.pacing.idle_warming.arm(now);
         } else if had_asked || !changed.is_empty() {
-            self.idle_warming.defer(now);
+            self.pacing.idle_warming.defer(now);
         }
         self.rest_still_pointer(now);
     }
@@ -282,7 +284,7 @@ impl State {
         let now = Instant::now();
         self.sync_suspended(now);
         self.sync_startup_cursor(now);
-        self.last_frame = advance_frame_grid(self.last_frame, now, self.refresh());
+        self.pacing.last_frame = advance_frame_grid(self.pacing.last_frame, now, self.refresh());
         let scale = self
             .shell
             .outputs
@@ -437,12 +439,12 @@ impl State {
             .cloned()
             .collect();
         let next = if showing {
-            let mut hidden = std::mem::take(&mut self.out_of_sight);
+            let mut hidden = std::mem::take(&mut self.pacing.out_of_sight);
             hidden.clear();
             self.tell_drawn(live, &taking, &mut hidden);
             self.tell_x11_menus_drawn(&taking);
             let next = self.tell_hidden(&hidden);
-            self.out_of_sight = hidden;
+            self.pacing.out_of_sight = hidden;
             next
         } else {
             self.tell_unseen()
@@ -455,15 +457,18 @@ impl State {
     }
 
     pub(crate) fn frame_early(&mut self, input: bool) {
-        if self.early_frame || !self.backend.refreshes() {
+        if self.pacing.early_frame || !self.backend.refreshes() {
             return;
         }
-        self.early_frame = true;
+        self.pacing.early_frame = true;
         self.loop_handle.insert_idle(move |state| {
-            state.early_frame = false;
+            state.pacing.early_frame = false;
             let due = !input || {
                 state.queue_frame();
-                state.next_frame.is_some_and(|due| due <= Instant::now())
+                state
+                    .pacing
+                    .next_frame
+                    .is_some_and(|due| due <= Instant::now())
             };
             let draws = state.shell.performance.draws(Instant::now());
             if state.backend.takes_frame(draws) && due {

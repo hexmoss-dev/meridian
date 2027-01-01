@@ -19,13 +19,13 @@ fn seamless_discovery_reapplies_refresh_policy() {
     };
     let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
     state.shell.desktop.idle_refresh_step_down = false;
-    let baseline = state.refresh_policy_checks;
+    let baseline = state.pacing.refresh_policy_checks;
 
     state.finish_shown_refresh(Instant::now(), false, false);
-    assert_eq!(state.refresh_policy_checks, baseline);
+    assert_eq!(state.pacing.refresh_policy_checks, baseline);
 
     state.finish_shown_refresh(Instant::now(), false, true);
-    assert_eq!(state.refresh_policy_checks, baseline + 1);
+    assert_eq!(state.pacing.refresh_policy_checks, baseline + 1);
 }
 
 #[test]

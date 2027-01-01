@@ -34,7 +34,8 @@ pub fn create_global(display: &DisplayHandle) {
 
 impl State {
     pub(crate) fn carry_with(&mut self, source: &WlDataSource) {
-        self.carried = self
+        self.pointer.carried = self
+            .pointer
             .toplevel_drags
             .iter()
             .find(|drag| {
@@ -45,7 +46,7 @@ impl State {
     }
 
     fn carried(&self) -> Option<(WindowId, Point<i32, Logical>)> {
-        let dragging = self.carried.as_ref()?.data::<Dragging>()?;
+        let dragging = self.pointer.carried.as_ref()?.data::<Dragging>()?;
         let (toplevel, offset) = dragging
             .attached
             .lock()
@@ -124,7 +125,7 @@ impl Requests<XdgToplevelDragManagerV1> for Manager {
         else {
             return;
         };
-        let taken = state.toplevel_drags.iter().any(|drag| {
+        let taken = state.pointer.toplevel_drags.iter().any(|drag| {
             drag.data::<Dragging>()
                 .is_some_and(|dragging| dragging.source == data_source)
         });
@@ -147,7 +148,7 @@ impl Requests<XdgToplevelDragManagerV1> for Manager {
             );
             return;
         }
-        state.toplevel_drags.push(drag);
+        state.pointer.toplevel_drags.push(drag);
     }
 }
 
@@ -183,7 +184,9 @@ impl Requests<XdgToplevelDragV1> for Dragging {
                 }
                 *attached = Some((toplevel, (x_offset, y_offset).into()));
             }
-            xdg_toplevel_drag_v1::Request::Destroy if state.carried.as_ref() == Some(resource) => {
+            xdg_toplevel_drag_v1::Request::Destroy
+                if state.pointer.carried.as_ref() == Some(resource) =>
+            {
                 resource.post_error(
                     xdg_toplevel_drag_v1::Error::OngoingDrag,
                     "the drag has not ended",
@@ -194,9 +197,9 @@ impl Requests<XdgToplevelDragV1> for Dragging {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &XdgToplevelDragV1) {
-        state.toplevel_drags.retain(|drag| drag != resource);
-        if state.carried.as_ref() == Some(resource) {
-            state.carried = None;
+        state.pointer.toplevel_drags.retain(|drag| drag != resource);
+        if state.pointer.carried.as_ref() == Some(resource) {
+            state.pointer.carried = None;
         }
     }
 }

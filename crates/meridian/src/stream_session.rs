@@ -88,13 +88,14 @@ impl State {
     /// When the display cannot be made.
     pub(crate) fn take_session(&mut self, wanted: Wanted) -> anyhow::Result<Output> {
         self.open_lock_for_stream();
-        if let Some(session) = &self.stream_session {
+        if let Some(session) = &self.runtime.stream_session {
             let display = session.display.clone();
             self.fit_stream_display(&display, wanted)?;
             self.set_lit(&display, true);
             return Ok(display);
         }
         let monitors: Vec<(Output, Change)> = self
+            .protocols
             .heads
             .iter()
             .filter(|head| self.enabled(&head.output))
@@ -107,7 +108,7 @@ impl State {
             Some(DISPLAY_NAME),
         )?;
         self.shell.stream_display = Some(display.clone());
-        self.stream_session = Some(StreamSession {
+        self.runtime.stream_session = Some(StreamSession {
             display: display.clone(),
             monitors: monitors.clone(),
             homes,
@@ -182,7 +183,7 @@ impl State {
     }
 
     pub(crate) fn stream_monitor_plugged(&mut self, output: &Output) -> bool {
-        let Some(session) = &mut self.stream_session else {
+        let Some(session) = &mut self.runtime.stream_session else {
             return false;
         };
         session.monitors.push((output.clone(), Change::default()));
@@ -190,7 +191,7 @@ impl State {
     }
 
     pub(crate) fn stream_monitor_unplugged(&mut self, output: &Output) {
-        let Some(session) = &mut self.stream_session else {
+        let Some(session) = &mut self.runtime.stream_session else {
             return;
         };
         session.monitors.retain(|(monitor, _)| monitor != output);
@@ -242,12 +243,12 @@ impl State {
     /// windows, and lights the monitors with the lock on them. Someone is at the
     /// PC all the same, so idle ends and displays turned dark come back.
     pub(crate) fn input_at_pc(&mut self) {
-        if self.stream_session.is_none() {
+        if self.runtime.stream_session.is_none() {
             return;
         }
         self.seat_used();
         let now = Instant::now();
-        let Some(session) = &mut self.stream_session else {
+        let Some(session) = &mut self.runtime.stream_session else {
             return;
         };
         let asleep = session.awake_until.replace(now + AWAKE).is_none();
@@ -265,13 +266,18 @@ impl State {
     }
 
     pub(crate) fn light_monitors(&mut self) {
-        let Some(session) = &self.stream_session else {
+        let Some(session) = &self.runtime.stream_session else {
             return;
         };
         let monitors: Vec<(Output, Change)> = session
             .monitors
             .iter()
-            .filter(|(monitor, _)| self.heads.iter().any(|head| head.output == *monitor))
+            .filter(|(monitor, _)| {
+                self.protocols
+                    .heads
+                    .iter()
+                    .any(|head| head.output == *monitor)
+            })
             .cloned()
             .collect();
         let right = output_area(&session.display);
@@ -306,6 +312,7 @@ impl State {
             .loop_handle
             .insert_source(Timer::from_duration(after), |at, (), state| {
                 let until = state
+                    .runtime
                     .stream_session
                     .as_ref()
                     .and_then(|session| session.awake_until);
@@ -325,14 +332,19 @@ impl State {
 
     fn pc_rests(&mut self) {
         self.clear_pc_input();
-        let Some(session) = &mut self.stream_session else {
+        let Some(session) = &mut self.runtime.stream_session else {
             return;
         };
         session.awake_until = None;
         let settings: Vec<(Output, Setting)> = session
             .monitors
             .iter()
-            .filter(|(monitor, _)| self.heads.iter().any(|head| head.output == *monitor))
+            .filter(|(monitor, _)| {
+                self.protocols
+                    .heads
+                    .iter()
+                    .any(|head| head.output == *monitor)
+            })
             .map(|(monitor, _)| (monitor.clone(), Setting::Disabled))
             .collect();
         if !settings.is_empty()
@@ -363,7 +375,7 @@ impl State {
             .as_ref()
             .is_some_and(|locked| !locked.monitors_only());
         if locked_whole {
-            if let Some(session) = &mut self.stream_session {
+            if let Some(session) = &mut self.runtime.stream_session {
                 session.last_key_at_pc = true;
             }
             return false;
@@ -371,7 +383,7 @@ impl State {
         let Some(surface) = self.lock_on_monitors() else {
             return true;
         };
-        let Some(session) = &mut self.stream_session else {
+        let Some(session) = &mut self.runtime.stream_session else {
             return true;
         };
         let keys = session
@@ -384,13 +396,13 @@ impl State {
     }
 
     pub(crate) fn key_from_stream(&mut self) {
-        if let Some(session) = &mut self.stream_session {
+        if let Some(session) = &mut self.runtime.stream_session {
             session.last_key_at_pc = false;
         }
     }
 
     pub(crate) fn unlocked_with_stream(&mut self, monitors_only: bool) {
-        let Some(session) = &self.stream_session else {
+        let Some(session) = &self.runtime.stream_session else {
             return;
         };
         if monitors_only || session.last_key_at_pc {
@@ -404,7 +416,7 @@ impl State {
 
     fn clear_pc_input(&mut self) {
         self.shell.pc_pointer = None;
-        if let Some(session) = &mut self.stream_session {
+        if let Some(session) = &mut self.runtime.stream_session {
             session.touch_finger = None;
             if let Some(mut keys) = session.keys.take() {
                 self.seat.keyboard.leave_aside(&mut keys);
@@ -453,7 +465,7 @@ impl State {
     }
 
     pub(crate) fn sync_pc_pointer(&mut self) {
-        if self.stream_session.is_none() || self.lock_on_monitors().is_none() {
+        if self.runtime.stream_session.is_none() || self.lock_on_monitors().is_none() {
             return;
         }
         self.init_pc_pointer();
@@ -464,7 +476,7 @@ impl State {
         if let Some((surface, _)) = &under {
             self.leave_pointer_if_client(surface);
         }
-        if let Some(session) = &mut self.stream_session {
+        if let Some(session) = &mut self.runtime.stream_session {
             self.seat
                 .pointer
                 .motion_aside(&mut session.pointer, under, location, InputTime::now());
@@ -472,7 +484,7 @@ impl State {
     }
 
     pub(crate) fn leave_pc_pointer_if_client(&mut self, surface: &WlSurface) {
-        let Some(session) = &mut self.stream_session else {
+        let Some(session) = &mut self.runtime.stream_session else {
             return;
         };
         if session
@@ -485,13 +497,14 @@ impl State {
     }
 
     pub(crate) fn pc_pointer_cursor_allowed(&self, object: &impl Resource, serial: Serial) -> bool {
-        self.stream_session
+        self.runtime
+            .stream_session
             .as_ref()
             .is_some_and(|session| session.pointer.cursor_allowed(object, serial))
     }
 
     pub(crate) fn pc_pointer_enter_for(&self, wl_pointer: &WlPointer) -> Option<PcPointerEnter> {
-        let session = self.stream_session.as_ref()?;
+        let session = self.runtime.stream_session.as_ref()?;
         let pc = self.shell.pc_pointer.as_ref()?;
         let serial = session.pointer.last_enter()?;
         let (surface, origin) = self.monitor_lock_surface_under(pc.location)?;
@@ -574,7 +587,7 @@ impl State {
         if let Some((surface, _)) = &under {
             self.leave_pointer_if_client(surface);
         }
-        if let Some(session) = &mut self.stream_session {
+        if let Some(session) = &mut self.runtime.stream_session {
             self.seat
                 .pointer
                 .motion_aside(&mut session.pointer, under, location, time);
@@ -588,7 +601,7 @@ impl State {
             return;
         }
         self.sync_pc_pointer();
-        if let Some(session) = &mut self.stream_session {
+        if let Some(session) = &mut self.runtime.stream_session {
             session.last_key_at_pc = true;
         }
         if state == ButtonState::Pressed
@@ -597,7 +610,7 @@ impl State {
         {
             self.press_lock(location);
         }
-        if let Some(session) = &mut self.stream_session {
+        if let Some(session) = &mut self.runtime.stream_session {
             self.seat.pointer.button_aside(
                 &mut session.pointer,
                 button,
@@ -615,7 +628,7 @@ impl State {
             return;
         }
         self.sync_pc_pointer();
-        if let Some(session) = &self.stream_session {
+        if let Some(session) = &self.runtime.stream_session {
             self.seat.pointer.axis_aside(&session.pointer, frame);
         }
     }
@@ -625,7 +638,7 @@ impl State {
         if self.lock_on_monitors().is_none() {
             return;
         }
-        let Some(session) = &mut self.stream_session else {
+        let Some(session) = &mut self.runtime.stream_session else {
             return;
         };
         if session.touch_finger.is_some() {
@@ -639,6 +652,7 @@ impl State {
     pub(crate) fn pc_touch_moved(&mut self, finger: u32, normalized: (f64, f64), time: InputTime) {
         self.input_at_pc();
         if self
+            .runtime
             .stream_session
             .as_ref()
             .is_some_and(|session| session.touch_finger == Some(finger))
@@ -650,6 +664,7 @@ impl State {
     pub(crate) fn pc_touch_up(&mut self, finger: u32, time: InputTime) {
         self.input_at_pc();
         let active = self
+            .runtime
             .stream_session
             .as_mut()
             .and_then(|session| session.touch_finger.take_if(|id| *id == finger))
@@ -665,14 +680,19 @@ impl State {
 
     pub(crate) fn hand_session_back(&mut self) {
         self.clear_pc_input();
-        let Some(session) = self.stream_session.take() else {
+        let Some(session) = self.runtime.stream_session.take() else {
             return;
         };
         self.shell.stream_display = None;
         let settings: Vec<(Output, Setting)> = session
             .monitors
             .iter()
-            .filter(|(monitor, _)| self.heads.iter().any(|head| head.output == *monitor))
+            .filter(|(monitor, _)| {
+                self.protocols
+                    .heads
+                    .iter()
+                    .any(|head| head.output == *monitor)
+            })
             .map(|(monitor, change)| (monitor.clone(), Setting::Enabled(change.clone())))
             .collect();
         if !settings.is_empty()
@@ -744,6 +764,7 @@ fn as_it_is(state: &State, output: &Output) -> Change {
         transform: Some(output.current_transform()),
         scale: Some(output.current_scale()),
         variable_refresh_rate: state
+            .protocols
             .heads
             .iter()
             .find(|head| head.output == *output)

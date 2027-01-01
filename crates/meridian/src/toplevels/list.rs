@@ -156,12 +156,12 @@ impl Binds<ExtForeignToplevelListV1> for ListGlobal {
         data_init: &mut DataInit<'_, State>,
     ) {
         let list = data_init.init(resource, ListData);
-        let toplevels = &mut state.toplevels.list;
+        let toplevels = &mut state.protocols.toplevels.list;
         for listed in &mut toplevels.listed {
             listed.announce(display, &list);
         }
         toplevels.lists.push(list);
-        state.toplevels.mark_subscribers_changed();
+        state.protocols.toplevels.mark_subscribers_changed();
     }
 
     fn can_view(&self, client: &Client) -> bool {
@@ -183,7 +183,7 @@ impl Requests<ExtForeignToplevelListV1> for ListData {
         _data_init: &mut DataInit<'_, State>,
     ) {
         if let ext_foreign_toplevel_list_v1::Request::Stop = request {
-            let lists = &mut state.toplevels.list.lists;
+            let lists = &mut state.protocols.toplevels.list.lists;
             if lists.contains(resource) {
                 lists.retain(|list| list != resource);
                 resource.finished();
@@ -192,7 +192,12 @@ impl Requests<ExtForeignToplevelListV1> for ListData {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtForeignToplevelListV1) {
-        state.toplevels.list.lists.retain(|list| list != resource);
+        state
+            .protocols
+            .toplevels
+            .list
+            .lists
+            .retain(|list| list != resource);
     }
 }
 
@@ -217,7 +222,7 @@ impl Requests<ExtForeignToplevelHandleV1> for Handle {
         _client: ClientId,
         resource: &ExtForeignToplevelHandleV1,
     ) {
-        for listed in &mut state.toplevels.list.listed {
+        for listed in &mut state.protocols.toplevels.list.listed {
             listed.handles.retain(|handle| handle != resource);
         }
     }

@@ -366,7 +366,7 @@ impl State {
         target: Option<Target>,
         kind: Kind,
     ) {
-        if self.captures.sessions.len() >= MAX_CAPTURE_SESSIONS {
+        if self.protocols.captures.sessions.len() >= MAX_CAPTURE_SESSIONS {
             warn!(
                 limit = MAX_CAPTURE_SESSIONS,
                 "capture session limit reached"
@@ -388,7 +388,7 @@ impl State {
         };
         let told = constraints(size, self.backend.gpu());
         tell(&resource, &told);
-        self.captures.sessions.push(Session {
+        self.protocols.captures.sessions.push(Session {
             resource,
             target,
             kind,
@@ -402,23 +402,27 @@ impl State {
     }
 
     fn stop_sessions(&mut self, ends: impl Fn(&Session) -> bool) {
-        self.captures.stop(ends);
+        self.protocols.captures.stop(ends);
         self.sync_captured_windows();
-        if self.captures.sessions.is_empty() {
+        if self.protocols.captures.sessions.is_empty() {
             self.backend.gpu_mut().clear_capture_targets();
         }
     }
 
     fn resize_session(&mut self, index: usize, size: Size<i32, BufferCoords>) {
         let (resource, old_size) = {
-            let session = &mut self.captures.sessions[index];
+            let session = &mut self.protocols.captures.sessions[index];
             let Some(old) = session.resize_to(size) else {
                 return;
             };
             (session.resource.clone(), old)
         };
-        self.captures.in_flight.cancel_resized(&resource, size);
+        self.protocols
+            .captures
+            .in_flight
+            .cancel_resized(&resource, size);
         if !self
+            .protocols
             .captures
             .sessions
             .iter()
@@ -436,7 +440,7 @@ impl State {
 
     fn sync_captured_windows(&mut self) {
         self.shell.captured_windows.clear();
-        for session in &self.captures.sessions {
+        for session in &self.protocols.captures.sessions {
             if matches!(session.kind, Kind::Picture { .. })
                 && let Target::Window(id) = session.target
                 && !self.shell.captured_windows.contains(&id)
@@ -451,7 +455,7 @@ impl State {
         resource: ExtImageCopyCaptureCursorSessionV1,
         target: Option<Target>,
     ) {
-        if self.captures.cursors.len() >= MAX_CURSOR_SESSIONS {
+        if self.protocols.captures.cursors.len() >= MAX_CURSOR_SESSIONS {
             warn!(
                 limit = MAX_CURSOR_SESSIONS,
                 "cursor capture session limit reached"
@@ -459,7 +463,7 @@ impl State {
             return;
         }
         if let Some(target) = target.filter(|target| self.exists(target)) {
-            self.captures.cursors.push(Cursor {
+            self.protocols.captures.cursors.push(Cursor {
                 resource,
                 target,
                 at: None,
@@ -473,7 +477,8 @@ impl State {
         &self,
         resource: &ExtImageCopyCaptureCursorSessionV1,
     ) -> Option<Target> {
-        self.captures
+        self.protocols
+            .captures
             .cursors
             .iter()
             .find(|cursor| cursor.resource == *resource)
@@ -481,7 +486,8 @@ impl State {
     }
 
     pub(crate) fn cursor_unfollowed(&mut self, resource: &ExtImageCopyCaptureCursorSessionV1) {
-        self.captures
+        self.protocols
+            .captures
             .cursors
             .retain(|cursor| cursor.resource != *resource);
         self.stop_sessions(|session| matches!(&session.kind, Kind::Cursor(of) if of == resource));
@@ -489,23 +495,27 @@ impl State {
 
     pub(crate) fn capture(&mut self, session: &ExtImageCopyCaptureSessionV1, asked: Asked) {
         if let Some(waiting) = self.fill_frame(session.clone(), asked) {
-            self.captures.waiting.borrow_mut().push(waiting);
+            self.protocols.captures.waiting.borrow_mut().push(waiting);
         }
     }
 
     pub(crate) fn frame_dropped(&mut self, frame: &ExtImageCopyCaptureFrameV1) {
-        self.captures
+        self.protocols
+            .captures
             .waiting
             .borrow_mut()
             .retain(|(_, asked)| asked.frame() != frame);
-        self.captures.in_flight.cancel_frame(frame);
+        self.protocols.captures.in_flight.cancel_frame(frame);
     }
 
     fn exists(&self, target: &Target) -> bool {
         match target {
-            Target::Output(output) => output
-                .upgrade()
-                .is_some_and(|output| self.heads.iter().any(|head| head.output == output)),
+            Target::Output(output) => output.upgrade().is_some_and(|output| {
+                self.protocols
+                    .heads
+                    .iter()
+                    .any(|head| head.output == output)
+            }),
             Target::Window(id) => self.shell.window(*id).is_some_and(|window| window.mapped),
         }
     }
@@ -541,10 +551,11 @@ impl State {
         if !self.backend.showing() {
             return;
         }
-        let waiting = std::mem::take(&mut *self.captures.waiting.borrow_mut());
+        let waiting = std::mem::take(&mut *self.protocols.captures.waiting.borrow_mut());
         let mut kept_waiting = Vec::new();
         for (session, asked) in waiting {
             let Some(index) = self
+                .protocols
                 .captures
                 .sessions
                 .iter()
@@ -554,7 +565,7 @@ impl State {
                 continue;
             };
             let (target, kind) = {
-                let kept = &self.captures.sessions[index];
+                let kept = &self.protocols.captures.sessions[index];
                 (kept.target.clone(), kept.kind.clone())
             };
             let (Kind::Picture { cursor }, Target::Output(weak)) = (kind, target) else {
@@ -579,12 +590,16 @@ impl State {
             }
         }
         if !kept_waiting.is_empty() {
-            self.captures.waiting.borrow_mut().extend(kept_waiting);
+            self.protocols
+                .captures
+                .waiting
+                .borrow_mut()
+                .extend(kept_waiting);
         }
     }
 
     pub(crate) fn outputs_drawn(&mut self, changed: &[Output]) {
-        for session in &mut self.captures.sessions {
+        for session in &mut self.protocols.captures.sessions {
             if let Target::Output(output) = &session.target
                 && output.upgrade().is_some_and(|output| {
                     changed.contains(&output) && !self.backend.has_ahead_on(&output)
@@ -594,10 +609,10 @@ impl State {
             }
         }
         self.follow_cursor();
-        let waiting = std::mem::take(&mut *self.captures.waiting.borrow_mut());
+        let waiting = std::mem::take(&mut *self.protocols.captures.waiting.borrow_mut());
         for (session, asked) in waiting {
             if let Some(waiting) = self.fill_frame(session, asked) {
-                self.captures.waiting.borrow_mut().push(waiting);
+                self.protocols.captures.waiting.borrow_mut().push(waiting);
             }
         }
     }
@@ -608,6 +623,7 @@ impl State {
         asked: Asked,
     ) -> Option<(ExtImageCopyCaptureSessionV1, Asked)> {
         let Some(index) = self
+            .protocols
             .captures
             .sessions
             .iter()
@@ -617,7 +633,7 @@ impl State {
             return None;
         };
         let (target, kind) = {
-            let kept = &self.captures.sessions[index];
+            let kept = &self.protocols.captures.sessions[index];
             (kept.target.clone(), kept.kind.clone())
         };
         match (kind, target) {
@@ -647,7 +663,7 @@ impl State {
             asked.fail(FailureReason::Unknown);
             return None;
         }
-        let kept = &mut self.captures.sessions[index];
+        let kept = &mut self.protocols.captures.sessions[index];
         if !fits(&asked.buffer, &kept.told) {
             asked.fail(FailureReason::BufferConstraints);
             return None;
@@ -656,8 +672,8 @@ impl State {
         let seen = kept.seen(geometry);
         let buffer = asked.buffer.clone();
         let (waiting, in_flight, handle) = (
-            self.captures.waiting.clone(),
-            self.captures.in_flight.clone(),
+            self.protocols.captures.waiting.clone(),
+            self.protocols.captures.in_flight.clone(),
             self.loop_handle.clone(),
         );
         let done = Box::new(move |drawn: Result<Option<Drawn>, &str>| match drawn {
@@ -695,7 +711,7 @@ impl State {
             asked.fail(FailureReason::Unknown);
             return None;
         }
-        let kept = &mut self.captures.sessions[index];
+        let kept = &mut self.protocols.captures.sessions[index];
         if !fits(&asked.buffer, &kept.told) {
             asked.fail(FailureReason::BufferConstraints);
             return None;
@@ -736,7 +752,7 @@ impl State {
             asked.fail(FailureReason::Stopped);
             return None;
         };
-        let kept = &mut self.captures.sessions[index];
+        let kept = &mut self.protocols.captures.sessions[index];
         if !fits(&asked.buffer, &kept.told) {
             asked.fail(FailureReason::BufferConstraints);
             return None;
@@ -782,9 +798,13 @@ impl State {
     ) -> Option<(ExtImageCopyCaptureSessionV1, Asked)> {
         match result {
             Ok(Some(drawn)) => {
-                self.captures
-                    .in_flight
-                    .deliver(session, asked, drawn, geometry, &self.loop_handle);
+                self.protocols.captures.in_flight.deliver(
+                    session,
+                    asked,
+                    drawn,
+                    geometry,
+                    &self.loop_handle,
+                );
                 None
             }
             Ok(None) => Some((session, asked)),
@@ -828,7 +848,7 @@ impl State {
             asked.fail(FailureReason::Unknown);
             return None;
         }
-        let kept = &mut self.captures.sessions[index];
+        let kept = &mut self.protocols.captures.sessions[index];
         if !fits(&asked.buffer, &kept.told) {
             asked.fail(FailureReason::BufferConstraints);
             return None;
@@ -870,13 +890,13 @@ impl State {
     }
 
     fn follow_cursor(&mut self) {
-        if self.captures.cursors.is_empty() {
+        if self.protocols.captures.cursors.is_empty() {
             return;
         }
         let now = Instant::now();
-        for index in 0..self.captures.cursors.len() {
+        for index in 0..self.protocols.captures.cursors.len() {
             let is_stream_display = matches!(
-                &self.captures.cursors[index].target,
+                &self.protocols.captures.cursors[index].target,
                 Target::Output(output)
                     if self.shell.stream_display.is_some()
                         && output.upgrade() == self.shell.stream_display
@@ -886,7 +906,7 @@ impl State {
                 origin,
                 scale,
                 area,
-            }) = self.source_place(&self.captures.cursors[index].target)
+            }) = self.source_place(&self.protocols.captures.cursors[index].target)
             else {
                 continue;
             };
@@ -896,7 +916,7 @@ impl State {
                     .filter(|_| !hidden);
             let Captures {
                 sessions, cursors, ..
-            } = &mut self.captures;
+            } = &mut self.protocols.captures;
             let cursor = &mut cursors[index];
             let Some(CursorImage { area: image, .. }) = image else {
                 cursor.place(None);
@@ -925,6 +945,7 @@ impl State {
 
     pub(crate) fn captures_changed(&mut self) {
         let gone: Vec<ExtImageCopyCaptureSessionV1> = self
+            .protocols
             .captures
             .sessions
             .iter()
@@ -933,16 +954,19 @@ impl State {
             .collect();
         self.stop_sessions(|session| gone.contains(&session.resource));
         let followed: Vec<bool> = self
+            .protocols
             .captures
             .cursors
             .iter()
             .map(|cursor| self.exists(&cursor.target))
             .collect();
         let mut followed = followed.into_iter();
-        self.captures
+        self.protocols
+            .captures
             .cursors
             .retain(|_| followed.next().unwrap_or(false));
         let sizes: Vec<Option<Size<i32, BufferCoords>>> = self
+            .protocols
             .captures
             .sessions
             .iter()
@@ -961,7 +985,8 @@ impl State {
     }
 
     pub(crate) fn captured_outputs(&self) -> Vec<(Output, bool)> {
-        self.captures
+        self.protocols
+            .captures
             .sessions
             .iter()
             .filter_map(|session| match (&session.kind, &session.target) {
@@ -974,7 +999,7 @@ impl State {
     }
 
     pub(crate) fn captured(&self, id: WindowId) -> bool {
-        self.captures.sessions.iter().any(|session| {
+        self.protocols.captures.sessions.iter().any(|session| {
             matches!(session.kind, Kind::Picture { .. })
                 && matches!(session.target, Target::Window(captured) if captured == id)
         })

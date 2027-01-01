@@ -254,7 +254,7 @@ impl State {
         app_id: Option<String>,
         now: Instant,
     ) -> LaunchId {
-        let (id, stale) = self.startup_cursor.begin(Some(token), app_id, now);
+        let (id, stale) = self.runtime.startup_cursor.begin(Some(token), app_id, now);
         self.remove_startup_watches(stale);
         self.sync_startup_cursor(now);
         id
@@ -265,14 +265,14 @@ impl State {
         app_id: Option<String>,
         now: Instant,
     ) -> LaunchId {
-        let (id, stale) = self.startup_cursor.begin(None, app_id, now);
+        let (id, stale) = self.runtime.startup_cursor.begin(None, app_id, now);
         self.remove_startup_watches(stale);
         self.sync_startup_cursor(now);
         id
     }
 
     pub(crate) fn complete_activation_launch(&mut self, token: &str, now: Instant) {
-        let stale = self.startup_cursor.complete_by_token(token, now);
+        let stale = self.runtime.startup_cursor.complete_by_token(token, now);
         self.remove_startup_watches(stale);
         self.sync_startup_cursor(now);
     }
@@ -283,13 +283,16 @@ impl State {
             .window(id)
             .map(crate::window::Window::app_id)
             .unwrap_or_default();
-        let stale = self.startup_cursor.complete_on_map(&window_app_id, now);
+        let stale = self
+            .runtime
+            .startup_cursor
+            .complete_on_map(&window_app_id, now);
         self.remove_startup_watches(stale);
         self.sync_startup_cursor(now);
     }
 
     pub(crate) fn complete_startup_launch_by_id(&mut self, id: LaunchId, now: Instant) {
-        let stale = self.startup_cursor.complete_by_id(id, true, now);
+        let stale = self.runtime.startup_cursor.complete_by_id(id, true, now);
         self.remove_startup_watches(stale);
         self.sync_startup_cursor(now);
     }
@@ -310,9 +313,10 @@ impl State {
     }
 
     pub(crate) fn sync_startup_cursor(&mut self, now: Instant) {
-        let stale = self.startup_cursor.prune_expired(now);
+        let stale = self.runtime.startup_cursor.prune_expired(now);
         self.remove_startup_watches(stale);
-        let active = !self.startup_cursor_suppressed() && self.startup_cursor.should_show(now);
+        let active =
+            !self.startup_cursor_suppressed() && self.runtime.startup_cursor.should_show(now);
         if self.shell.cursor.set_startup(active) {
             self.queue_frame();
         }
@@ -322,14 +326,14 @@ impl State {
     fn handle_launch_event(&mut self, event: LaunchEvent) {
         let now = Instant::now();
         match event {
-            LaunchEvent::Named { id, app_id } => self.startup_cursor.set_app_id(id, app_id),
+            LaunchEvent::Named { id, app_id } => self.runtime.startup_cursor.set_app_id(id, app_id),
             LaunchEvent::Failed { id } => self.complete_startup_launch_by_id(id, now),
             LaunchEvent::Started { id, ended } => self.attach_launch_exit_watch(id, ended),
         }
     }
 
     fn attach_launch_exit_watch(&mut self, id: LaunchId, ended: OwnedFd) {
-        if !self.startup_cursor.contains(id) {
+        if !self.runtime.startup_cursor.contains(id) {
             return;
         }
         let source = Generic::new(ended, Interest::READ, Mode::OneShot);
@@ -337,13 +341,13 @@ impl State {
             .loop_handle
             .insert_source(source, move |_, _, state: &mut State| {
                 let now = Instant::now();
-                let stale = state.startup_cursor.complete_by_id(id, false, now);
+                let stale = state.runtime.startup_cursor.complete_by_id(id, false, now);
                 state.remove_startup_watches(stale);
                 state.sync_startup_cursor(now);
                 Ok(PostAction::Remove)
             }) {
             Ok(token) => {
-                if let Some(previous) = self.startup_cursor.set_exit_watch(id, token) {
+                if let Some(previous) = self.runtime.startup_cursor.set_exit_watch(id, token) {
                     self.loop_handle.remove(previous);
                 }
             }
@@ -352,16 +356,16 @@ impl State {
     }
 
     fn on_startup_cursor_timer(&mut self, now: Instant) {
-        self.startup_cursor.timer = None;
+        self.runtime.startup_cursor.timer = None;
         self.sync_startup_cursor(now);
     }
 
     fn reschedule_startup_cursor_timer(&mut self, now: Instant) {
-        let wanted = self.startup_cursor.next_deadline(now);
-        if self.startup_cursor.timer.map(|(at, _)| at) == wanted {
+        let wanted = self.runtime.startup_cursor.next_deadline(now);
+        if self.runtime.startup_cursor.timer.map(|(at, _)| at) == wanted {
             return;
         }
-        if let Some((_, token)) = self.startup_cursor.timer.take() {
+        if let Some((_, token)) = self.runtime.startup_cursor.timer.take() {
             self.loop_handle.remove(token);
         }
         let Some(deadline) = wanted else {
@@ -374,7 +378,7 @@ impl State {
                 TimeoutAction::Drop
             },
         ) {
-            Ok(token) => self.startup_cursor.timer = Some((deadline, token)),
+            Ok(token) => self.runtime.startup_cursor.timer = Some((deadline, token)),
             Err(error) => tracing::warn!("cannot schedule startup cursor timer: {error}"),
         }
     }

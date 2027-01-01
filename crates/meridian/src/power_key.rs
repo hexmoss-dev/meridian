@@ -116,10 +116,10 @@ fn ask(bus: &Connection, button: PowerButton) -> bool {
 impl State {
     pub(crate) fn power_button(&mut self) {
         let handheld = self.shell.desktop.behaviour.handheld;
-        if handheld && self.idle.pressed_in_the_dark {
+        if handheld && self.protocols.idle.pressed_in_the_dark {
             return;
         }
-        match &self.power_key {
+        match &self.keys.power_key {
             Some(_) if handheld => self.darken(),
             Some(power_key) => {
                 let _ = power_key
@@ -127,14 +127,17 @@ impl State {
                     .send(self.shell.desktop.behaviour.power_button);
             }
             None if handheld && self.locked() => self.darken(),
-            None => self.shell_actions.activate(ShellAction::PowerButton.name()),
+            None => self
+                .runtime
+                .shell_actions
+                .activate(ShellAction::PowerButton.name()),
         }
     }
 
     pub(crate) fn power_waits(&self) -> bool {
         self.shell.desktop.behaviour.handheld
-            && self.power_key.is_none()
-            && !self.idle.pressed_in_the_dark
+            && self.keys.power_key.is_none()
+            && !self.protocols.idle.pressed_in_the_dark
     }
 
     pub(crate) fn power_pressed(&mut self, code: Keycode) {
@@ -156,21 +159,28 @@ impl State {
             waiting,
             menu_opened: false,
         };
-        if let Some(waiting) = self.power_held.replace(held).and_then(|held| held.waiting) {
+        if let Some(waiting) = self
+            .keys
+            .power_held
+            .replace(held)
+            .and_then(|held| held.waiting)
+        {
             self.loop_handle.remove(waiting);
         }
     }
 
     fn power_held_long(&mut self) {
-        if let Some(held) = &mut self.power_held {
+        if let Some(held) = &mut self.keys.power_held {
             held.waiting = None;
             held.menu_opened = true;
-            self.shell_actions.activate(ShellAction::PowerMenu.name());
+            self.runtime
+                .shell_actions
+                .activate(ShellAction::PowerMenu.name());
         }
     }
 
     pub(crate) fn power_released(&mut self, code: Keycode) {
-        let Some(held) = self.power_held.take_if(|held| held.code == code) else {
+        let Some(held) = self.keys.power_held.take_if(|held| held.code == code) else {
             return;
         };
         if let Some(waiting) = held.waiting {
@@ -182,27 +192,35 @@ impl State {
     }
 
     pub(crate) fn suspend_key(&mut self) {
-        match &self.power_key {
+        match &self.keys.power_key {
             Some(power_key) => {
                 let _ = power_key.presses.send(PowerButton::Suspend);
             }
-            None => self.shell_actions.activate(ShellAction::SuspendKey.name()),
+            None => self
+                .runtime
+                .shell_actions
+                .activate(ShellAction::SuspendKey.name()),
         }
     }
 
     pub(crate) fn lid_close_action(&mut self) {
         match self.shell.desktop.behaviour.lid_close {
-            LidClose::Suspend => match &self.power_key {
+            LidClose::Suspend => match &self.keys.power_key {
                 Some(power_key) => {
                     let _ = power_key.presses.send(PowerButton::Suspend);
                 }
-                None => self.shell_actions.activate(ShellAction::LidClose.name()),
+                None => self
+                    .runtime
+                    .shell_actions
+                    .activate(ShellAction::LidClose.name()),
             },
             LidClose::Lock => {
-                if self.power_key.is_some() {
+                if self.keys.power_key.is_some() {
                     self.darken();
                 } else {
-                    self.shell_actions.activate(ShellAction::LidClose.name());
+                    self.runtime
+                        .shell_actions
+                        .activate(ShellAction::LidClose.name());
                 }
             }
             LidClose::Nothing => {}

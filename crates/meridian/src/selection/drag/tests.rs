@@ -354,6 +354,7 @@ fn touch_drag_uses_live_coordinates_keeps_home_and_blocks_second_finger_pointer(
     );
     assert_eq!(
         drag.state
+            .protocols
             .selections
             .drags
             .holding
@@ -383,7 +384,9 @@ fn cancelling_sibling_or_drag_slot_clears_touch_drag_and_client_fingers() {
         let _keep_loop = &mut drag.event_loop;
         assert!(!cancelled, "drag setup failed for slot {cancel_slot}");
         assert!(drag.state.seat.touch.grab().is_some());
-        assert!(drag.state.touches.contains_key(&0) && drag.state.touches.contains_key(&1));
+        assert!(
+            drag.state.touch.touches.contains_key(&0) && drag.state.touch.touches.contains_key(&1)
+        );
 
         drag.state.touch_cancelled(cancel_slot);
         assert!(
@@ -394,7 +397,7 @@ fn cancelling_sibling_or_drag_slot_clears_touch_drag_and_client_fingers() {
             !drag.state.seat.touch.has_fingers(),
             "client fingers leaked after cancelling slot {cancel_slot}"
         );
-        assert!(drag.state.touches.is_empty());
+        assert!(drag.state.touch.touches.is_empty());
 
         let _ = drag.done_tx.send(());
         drag.handle.join().expect("client thread");
@@ -1048,6 +1051,7 @@ fn run_ask_drop_scenario(action: AskAction) -> AskOutcome {
 
     // Hold Ask (Ctrl+Shift) on the active session right before drop.
     let session_id = state
+        .protocols
         .selections
         .drags
         .holding
@@ -1055,6 +1059,7 @@ fn run_ask_drop_scenario(action: AskAction) -> AskOutcome {
         .expect("holding")
         .session;
     state
+        .protocols
         .selections
         .drags
         .session(session_id)

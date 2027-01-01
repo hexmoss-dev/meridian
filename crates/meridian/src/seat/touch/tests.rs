@@ -237,8 +237,9 @@ fn cancelling_sibling_slot_preserves_window_grab() {
     let place = |x, y| Point::from((x, y));
     let hit_a1: SurfaceHit = (surf_a1.clone(), (0.0, 0.0).into());
     let hit_a2: SurfaceHit = (surf_a2.clone(), (0.0, 0.0).into());
-    state.finger_places.insert(0, place(100.0, 100.0));
+    state.touch.finger_places.insert(0, place(100.0, 100.0));
     state
+        .touch
         .touches
         .insert(0, Finger::Surface(hit_a1.clone(), place(100.0, 100.0)));
     state.touch_down_on(0, hit_a1, place(100.0, 100.0), now);
@@ -252,20 +253,21 @@ fn cancelling_sibling_slot_preserves_window_grab() {
             by_touch: true,
         }),
     );
-    state.finger_places.insert(1, place(200.0, 100.0));
+    state.touch.finger_places.insert(1, place(200.0, 100.0));
     state
+        .touch
         .touches
         .insert(1, Finger::Surface(hit_a2.clone(), place(200.0, 100.0)));
     state.touch_down_on(1, hit_a2, place(200.0, 100.0), now);
 
     state.touch_cancelled(1);
     assert_eq!(state.seat.touch.window_slot(), Some(0));
-    assert!(state.touches.contains_key(&0));
-    assert!(!state.touches.contains_key(&1));
+    assert!(state.touch.touches.contains_key(&0));
+    assert!(!state.touch.touches.contains_key(&1));
 
     state.touch_cancelled(0);
     assert!(state.seat.touch.window_slot().is_none());
-    assert!(!state.touches.contains_key(&0));
+    assert!(!state.touch.touches.contains_key(&0));
 
     let _ = finish_touch_client(
         &mut event_loop,
@@ -281,13 +283,15 @@ fn flush_touch_segment_emits_frame_on_reused_slot_boundary() {
     let hit: SurfaceHit = (surface.clone(), (0.0, 0.0).into());
     let now = InputTime::now();
 
-    state.finger_places.insert(0, (100.0, 100.0).into());
+    state.touch.finger_places.insert(0, (100.0, 100.0).into());
     state
+        .touch
         .touches
         .insert(0, Finger::Surface(hit.clone(), (100.0, 100.0).into()));
     state.touch_down_on(0, hit.clone(), (100.0, 100.0).into(), now);
-    state.finger_places.insert(1, (200.0, 100.0).into());
+    state.touch.finger_places.insert(1, (200.0, 100.0).into());
     state
+        .touch
         .touches
         .insert(1, Finger::Surface(hit.clone(), (200.0, 100.0).into()));
     state.touch_down_on(1, hit, (200.0, 100.0).into(), now);

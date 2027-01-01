@@ -38,7 +38,7 @@ impl State {
     pub(crate) fn process_input(&mut self, event: Event) {
         // A stream has the session: local input wakes the monitors and reaches
         // only the lock screen shown on them, never the streamed desktop.
-        if self.stream_session.is_some() {
+        if self.runtime.stream_session.is_some() {
             match event {
                 Event::Pointer(event) => {
                     self.pc_pointer_input(event);
@@ -283,7 +283,7 @@ impl State {
 
 impl State {
     pub(crate) fn device_added(&mut self, device: &Device) {
-        self.devices.push((
+        self.touch.devices.push((
             device.sysname().to_owned(),
             crate::requests::device_info(device),
         ));
@@ -299,7 +299,7 @@ impl State {
     }
 
     pub(crate) fn device_removed(&mut self, device: &Device) {
-        self.devices.retain(|(id, _)| id != device.sysname());
+        self.touch.devices.retain(|(id, _)| id != device.sysname());
         if device.has_capability(DeviceCapability::Pointer) {
             self.remove_pointer();
         }

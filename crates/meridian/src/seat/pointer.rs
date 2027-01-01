@@ -267,7 +267,7 @@ fn stamp(wl_pointer: &WlPointer, time: InputTime) {
 
 impl State {
     pub(crate) fn pointer_under(&self) -> Option<SurfaceHit> {
-        if self.input_capture.taken() || self.pointer_away {
+        if self.protocols.input_capture.taken() || self.pointer.pointer_away {
             None
         } else {
             self.surface_under(self.seat.pointer.location)
@@ -549,8 +549,8 @@ impl State {
     }
 
     pub(crate) fn withdraw_pointer_press(&mut self, time: InputTime) {
-        self.pressed_button = None;
-        self.closing_press = None;
+        self.pointer.pressed_button = None;
+        self.pointer.closing_press = None;
         self.overview_press_withdrawn();
         self.seat
             .pointer
@@ -650,7 +650,7 @@ impl State {
             self.set_cursor_image(CursorImage::Named(CursorIcon::Default));
         }
         if let Some(left) = left {
-            self.client_scrolling = false;
+            self.pointer.client_scrolling = false;
             self.constraint_left(&left);
         }
     }

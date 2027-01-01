@@ -398,14 +398,14 @@ impl Manager {
         handle: u32,
         asked: Asked,
     ) {
-        if let Some(face) = state.fonts.open(&asked) {
+        if let Some(face) = state.runtime.fonts.open(&asked) {
             self.0.get().borrow_mut().set_font(handle, face);
             return;
         }
         self.0.get().borrow_mut().read_font(handle);
         let resources = Arc::clone(&self.0);
         let told = object.clone();
-        let read = state.fonts.read(
+        let read = state.runtime.fonts.read(
             asked,
             Box::new(move |state, opened| {
                 if told.is_alive() {

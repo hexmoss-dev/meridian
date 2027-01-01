@@ -186,16 +186,17 @@ impl State {
         from: Point<f64, Logical>,
         to: Point<f64, Logical>,
     ) -> bool {
-        if self.input_capture.taken()
+        if self.protocols.input_capture.taken()
             || self.locked()
             || self.seat.pointer.is_grabbed()
             || !self.seat.pointer.pressed().is_empty()
-            || self.pressed_button.is_some()
+            || self.pointer.pressed_button.is_some()
             || self.overview_pressed()
         {
             return false;
         }
         let crossed = self
+            .protocols
             .input_capture
             .sessions
             .iter()
@@ -210,13 +211,13 @@ impl State {
         let Some((session, barrier)) = crossed else {
             return false;
         };
-        let capture = &mut self.input_capture;
+        let capture = &mut self.protocols.input_capture;
         capture.last_activation = capture.last_activation.wrapping_add(1).max(1);
         let activation = capture.last_activation;
         capture.active = Some((session, activation));
         let at = self.shell.pointer;
         let modifiers = self.capture_modifier_state();
-        if let Some(session) = self.input_capture.sessions.get(&session) {
+        if let Some(session) = self.protocols.input_capture.sessions.get(&session) {
             for receiver in &session.receivers {
                 for device in &receiver.devices {
                     device.start_emulating(activation);
@@ -233,13 +234,13 @@ impl State {
     }
 
     pub(crate) fn give_input_back(&mut self, at: Option<Point<f64, Logical>>) {
-        let Some((session, activation)) = self.input_capture.active.take() else {
+        let Some((session, activation)) = self.protocols.input_capture.active.take() else {
             return;
         };
-        let keys = std::mem::take(&mut self.input_capture.keys);
-        let buttons = std::mem::take(&mut self.input_capture.buttons);
+        let keys = std::mem::take(&mut self.protocols.input_capture.keys);
+        let buttons = std::mem::take(&mut self.protocols.input_capture.buttons);
         let now = InputTime::now().micros();
-        if let Some(session) = self.input_capture.sessions.get(&session) {
+        if let Some(session) = self.protocols.input_capture.sessions.get(&session) {
             for receiver in &session.receivers {
                 for device in &receiver.devices {
                     let mut sent = false;
@@ -267,7 +268,7 @@ impl State {
             self.shell.pointer = self.clamp_to_layout(at);
         }
         let pointer = self.shell.pointer;
-        if let Some(session) = self.input_capture.sessions.get(&session) {
+        if let Some(session) = self.protocols.input_capture.sessions.get(&session) {
             session
                 .resource
                 .deactivated(activation, pointer.x, pointer.y);
@@ -279,7 +280,7 @@ impl State {
 
     pub(crate) fn input_capture_outputs_changed(&mut self) {
         self.give_input_back(None);
-        for session in self.input_capture.sessions.values_mut() {
+        for session in self.protocols.input_capture.sessions.values_mut() {
             session.barriers.clear();
             if session.resource.version() >= 2 {
                 session.resource.zones_changed();
@@ -301,11 +302,11 @@ impl State {
     }
 
     pub(crate) fn input_capture_send_modifiers(&self) {
-        let Some((session, _)) = self.input_capture.active else {
+        let Some((session, _)) = self.protocols.input_capture.active else {
             return;
         };
         let modifiers = self.capture_modifier_state();
-        if let Some(session) = self.input_capture.sessions.get(&session) {
+        if let Some(session) = self.protocols.input_capture.sessions.get(&session) {
             for receiver in &session.receivers {
                 send_receiver_modifiers(receiver, modifiers);
                 flush(receiver);
@@ -315,9 +316,9 @@ impl State {
 
     pub(crate) fn input_capture_keymap_changed(&mut self) {
         let keymap = keymap(self);
-        let active = self.input_capture.active;
+        let active = self.protocols.input_capture.active;
         let modifiers = self.capture_modifier_state();
-        for (&session_id, session) in &mut self.input_capture.sessions {
+        for (&session_id, session) in &mut self.protocols.input_capture.sessions {
             let activation = active
                 .filter(|(active_id, _)| *active_id == session_id)
                 .map(|(_, activation)| activation);
@@ -371,7 +372,7 @@ impl State {
     }
 
     pub(crate) fn capture_button(&mut self, button: u32, pressed: bool, time: InputTime) -> bool {
-        let capture = &mut self.input_capture;
+        let capture = &mut self.protocols.input_capture;
         let ours = if pressed {
             capture.taken() && capture.buttons.insert(button)
         } else {
@@ -410,7 +411,7 @@ impl State {
     }
 
     pub(crate) fn capture_key(&mut self, key: u32, pressed: bool, time: InputTime) {
-        let capture = &mut self.input_capture;
+        let capture = &mut self.protocols.input_capture;
         let ours = if pressed {
             capture.taken() && capture.keys.insert(key)
         } else {
@@ -431,10 +432,10 @@ impl State {
     }
 
     fn send_captured(&self, time: InputTime, send: impl Fn(&Device) -> Option<()>) -> bool {
-        let Some((session, _)) = self.input_capture.active else {
+        let Some((session, _)) = self.protocols.input_capture.active else {
             return false;
         };
-        if let Some(session) = self.input_capture.sessions.get(&session) {
+        if let Some(session) = self.protocols.input_capture.sessions.get(&session) {
             for receiver in &session.receivers {
                 for device in &receiver.devices {
                     if send(device).is_some() {
@@ -453,7 +454,9 @@ impl State {
         resource: &MeridianInputCaptureSessionV1,
         asked: Asked,
     ) {
-        let Some(session) = session.and_then(|id| self.input_capture.sessions.get_mut(&id)) else {
+        let Some(session) =
+            session.and_then(|id| self.protocols.input_capture.sessions.get_mut(&id))
+        else {
             resource.barrier_refused(asked.0);
             return;
         };
@@ -473,6 +476,7 @@ impl State {
 
     fn commit_barriers(&mut self, id: SessionId) {
         if self
+            .protocols
             .input_capture
             .active
             .is_some_and(|(active, _)| active == id)
@@ -481,7 +485,7 @@ impl State {
         }
         let outputs: Vec<Rectangle<i32, Logical>> =
             self.shell.outputs.iter().map(output_area).collect();
-        let Some(session) = self.input_capture.sessions.get_mut(&id) else {
+        let Some(session) = self.protocols.input_capture.sessions.get_mut(&id) else {
             return;
         };
         session.enabled = false;
@@ -498,25 +502,26 @@ impl State {
 
     fn disable_capture(&mut self, id: SessionId) {
         if self
+            .protocols
             .input_capture
             .active
             .is_some_and(|(active, _)| active == id)
         {
             self.give_input_back(None);
         }
-        if let Some(session) = self.input_capture.sessions.get_mut(&id) {
+        if let Some(session) = self.protocols.input_capture.sessions.get_mut(&id) {
             session.enabled = false;
         }
     }
 
     fn release_capture(&mut self, id: SessionId, activation: u32, at: Option<Point<f64, Logical>>) {
-        if self.input_capture.active == Some((id, activation)) {
+        if self.protocols.input_capture.active == Some((id, activation)) {
             self.give_input_back(at);
         }
     }
 
     fn prune_dead_receivers(&mut self) {
-        for held in self.input_capture.sessions.values_mut() {
+        for held in self.protocols.input_capture.sessions.values_mut() {
             held.receivers
                 .retain(|receiver| receiver.alive.load(Ordering::Relaxed));
         }
@@ -533,12 +538,13 @@ impl State {
             return;
         };
         let total_receivers: usize = self
+            .protocols
             .input_capture
             .sessions
             .values()
             .map(|held| held.receivers.len())
             .sum();
-        let Some(held) = self.input_capture.sessions.get(&session) else {
+        let Some(held) = self.protocols.input_capture.sessions.get(&session) else {
             resource.failed();
             return;
         };
@@ -551,15 +557,15 @@ impl State {
             resource.failed();
             return;
         }
-        self.input_capture.next += 1;
-        let id = self.input_capture.next;
+        self.protocols.input_capture.next += 1;
+        let id = self.protocols.input_capture.next;
         let Some(opened) = open_connection(&self.loop_handle, move |event, connection, state| {
             state.receiver_event(session, id, connection, event)
         }) else {
             resource.failed();
             return;
         };
-        if let Some(held) = self.input_capture.sessions.get_mut(&session) {
+        if let Some(held) = self.protocols.input_capture.sessions.get_mut(&session) {
             held.receivers.push(Receiver {
                 id,
                 token: opened.token,
@@ -599,6 +605,7 @@ impl State {
             return PostAction::Continue;
         }
         let empty = self
+            .protocols
             .input_capture
             .sessions
             .get_mut(&session)
@@ -609,6 +616,7 @@ impl State {
             });
         if empty
             && self
+                .protocols
                 .input_capture
                 .active
                 .is_some_and(|(active, _)| active == session)
@@ -626,7 +634,7 @@ impl State {
             );
             return false;
         }
-        let Some(held) = self.input_capture.sessions.get_mut(&session) else {
+        let Some(held) = self.protocols.input_capture.sessions.get_mut(&session) else {
             return false;
         };
         let mut offered = BitFlags::empty();
@@ -648,12 +656,14 @@ impl State {
     fn receiver_bound(&mut self, session: SessionId, id: u64, bound: BitFlags<DeviceCapability>) {
         let keymap = keymap(self);
         let active = self
+            .protocols
             .input_capture
             .active
             .filter(|(active, _)| *active == session)
             .map(|(_, activation)| activation);
         let modifiers = self.capture_modifier_state();
         let Some(receiver) = self
+            .protocols
             .input_capture
             .sessions
             .get_mut(&session)
@@ -698,13 +708,14 @@ impl State {
 
     fn end_capture_session(&mut self, id: SessionId) {
         if self
+            .protocols
             .input_capture
             .active
             .is_some_and(|(active, _)| active == id)
         {
             self.give_input_back(None);
         }
-        if let Some(session) = self.input_capture.sessions.remove(&id) {
+        if let Some(session) = self.protocols.input_capture.sessions.remove(&id) {
             for receiver in session.receivers {
                 for device in &receiver.devices {
                     device.remove();
@@ -775,7 +786,7 @@ impl Requests<MeridianInputCaptureV1> for Manager {
         data_init: &mut DataInit<'_, State>,
     ) {
         if let meridian_input_capture_v1::Request::CreateSession { id, capabilities } = request {
-            if state.input_capture.sessions.len() >= MAX_SESSIONS {
+            if state.protocols.input_capture.sessions.len() >= MAX_SESSIONS {
                 tracing::warn!(limit = MAX_SESSIONS, "input capture session limit reached");
                 data_init.init(id, SessionSlot(None));
                 return;
@@ -784,10 +795,10 @@ impl Requests<MeridianInputCaptureV1> for Manager {
                 WEnum::Value(capabilities) => capabilities,
                 WEnum::Unknown(bits) => Capability::from_bits_truncate(bits),
             };
-            state.input_capture.next += 1;
-            let session = SessionId(state.input_capture.next);
+            state.protocols.input_capture.next += 1;
+            let session = SessionId(state.protocols.input_capture.next);
             let resource = data_init.init(id, SessionSlot(Some(session)));
-            state.input_capture.sessions.insert(
+            state.protocols.input_capture.sessions.insert(
                 session,
                 Session {
                     resource,
@@ -832,7 +843,7 @@ impl Requests<MeridianInputCaptureSessionV1> for SessionSlot {
             },
             Request::Enable => {
                 if let Some(id) = self.0
-                    && let Some(session) = state.input_capture.sessions.get_mut(&id)
+                    && let Some(session) = state.protocols.input_capture.sessions.get_mut(&id)
                 {
                     session.enabled = true;
                 }

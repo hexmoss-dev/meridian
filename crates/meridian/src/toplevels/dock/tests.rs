@@ -108,7 +108,7 @@ fn minimize_without_dock_icon_subscribers_skips_cpu_preview_readback() {
             .is_some_and(|window| window.mapped)
     });
 
-    assert!(state.dock.icons.is_empty());
+    assert!(state.protocols.dock.icons.is_empty());
     let id = state.shell.windows[0].id;
     state.set_minimized(id, true);
     state.frame();
@@ -479,7 +479,7 @@ fn publish_dock_delivers_glass_lamp_preview_before_minimized_handle_and_prunes_p
 
     state.queue_frame();
     turn_until(&mut state, &mut event_loop, |state| {
-        !state.dock.icons.is_empty()
+        !state.protocols.dock.icons.is_empty()
     });
 
     let frame = state.shell.window(green_id).expect("green window").frame();
@@ -534,16 +534,16 @@ fn publish_dock_delivers_glass_lamp_preview_before_minimized_handle_and_prunes_p
         sidebar_alpha, 0xFF,
         "punched-out behind_window pane must composite opaque in dock preview"
     );
-    assert!(!state.dock.has_pending_previews());
+    assert!(!state.protocols.dock.has_pending_previews());
 
     let readback = state
         .start_preview_readback(green_id, (64, 64).into())
         .expect("started readback");
     state.queue_pending_preview(green_id, 99, readback);
-    assert!(state.dock.has_pending_previews());
+    assert!(state.protocols.dock.has_pending_previews());
     state.take_preview(green_id);
     assert!(
-        !state.dock.has_pending_previews(),
+        !state.protocols.dock.has_pending_previews(),
         "take_preview must prune stale pending readbacks for that window"
     );
 
@@ -570,7 +570,7 @@ fn pending_preview_does_not_schedule_frame_polling_and_wakes_on_sync_file() {
 
     state.queue_frame();
     turn_until(&mut state, &mut event_loop, |state| {
-        !state.dock.icons.is_empty()
+        !state.protocols.dock.icons.is_empty()
     });
     // Drain any initial animations/frames so only a pending preview could keep
     // frames running.
@@ -587,14 +587,14 @@ fn pending_preview_does_not_schedule_frame_polling_and_wakes_on_sync_file() {
         return;
     }
     state.queue_pending_preview(green_id, minimizations, readback);
-    assert!(state.dock.has_pending_previews());
+    assert!(state.protocols.dock.has_pending_previews());
     assert!(
-        !state.dock.has_unwatched_pending_previews(),
+        !state.protocols.dock.has_unwatched_pending_previews(),
         "pending preview with sync_file must register a calloop watch"
     );
     // Once the GPU work completes and cleanup clears `running`, a watched
     // pending preview alone must not force keeps_moving() to schedule frames.
-    while !state.dock.pending_previews[0]
+    while !state.protocols.dock.pending_previews[0]
         .readback
         .ready()
         .expect("ready")
@@ -643,31 +643,43 @@ fn pending_preview_does_not_schedule_frame_polling_and_wakes_on_sync_file() {
         preview_pos < minimized_pos,
         "Preview must arrive before Minimized, saw {log:?}"
     );
-    assert!(!state.dock.has_pending_previews());
+    assert!(!state.protocols.dock.has_pending_previews());
 
+    assert_unwatched_fallback_keeps_moving(&mut state, green_id, minimizations + 1);
+
+    drop((state, event_loop));
+    dock_thread.join().expect("dock client");
+}
+
+fn assert_unwatched_fallback_keeps_moving(
+    state: &mut crate::state::State,
+    window: crate::window::WindowId,
+    minimizations: u64,
+) {
     // An unwatched pending preview (fallback when sync_file is unavailable) must
     // still keep keeps_moving() true so polling drains it.
     let fallback = state
-        .start_preview_readback(green_id, (64, 64).into())
+        .start_preview_readback(window, (64, 64).into())
         .expect("fallback readback");
     while !fallback.ready().expect("ready") {
         std::thread::yield_now();
     }
     state.backend.gpu_mut().renderer.cleanup();
-    state.dock.pending_previews.push(super::PendingPreview {
-        id: 999,
-        window: green_id,
-        minimizations: minimizations + 1,
-        readback: fallback,
-        watch: None,
-    });
-    assert!(state.dock.has_unwatched_pending_previews());
+    state
+        .protocols
+        .dock
+        .pending_previews
+        .push(super::PendingPreview {
+            id: 999,
+            window,
+            minimizations,
+            readback: fallback,
+            watch: None,
+        });
+    assert!(state.protocols.dock.has_unwatched_pending_previews());
     assert!(state.keeps_moving());
-    state.take_preview(green_id);
-    assert!(!state.dock.has_pending_previews());
-
-    drop((state, event_loop));
-    dock_thread.join().expect("dock client");
+    state.take_preview(window);
+    assert!(!state.protocols.dock.has_pending_previews());
 }
 
 mod panel_popup_dodge {

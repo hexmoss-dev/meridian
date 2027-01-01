@@ -196,23 +196,23 @@ fn surface_inhibitors_are_capped_per_client_and_globally() {
     });
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.inhibitors.len(), INHIBITORS_PER_CLIENT);
+    assert_eq!(state.protocols.idle.inhibitors.len(), INHIBITORS_PER_CLIENT);
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.inhibitors.len(), INHIBITORS_PER_CLIENT);
+    assert_eq!(state.protocols.idle.inhibitors.len(), INHIBITORS_PER_CLIENT);
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.inhibitors.len(), INHIBITORS_PER_CLIENT);
+    assert_eq!(state.protocols.idle.inhibitors.len(), INHIBITORS_PER_CLIENT);
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.inhibitors.len(), TOTAL_INHIBITORS);
+    assert_eq!(state.protocols.idle.inhibitors.len(), TOTAL_INHIBITORS);
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.inhibitors.len(), TOTAL_INHIBITORS);
+    assert_eq!(state.protocols.idle.inhibitors.len(), TOTAL_INHIBITORS);
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }
@@ -256,25 +256,37 @@ fn global_inhibitors_are_capped_and_inert_destroy_does_not_extend_idle() {
     });
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.global_inhibitors.len(), GLOBAL_INHIBITORS);
-    state.idle.held = None;
+    assert_eq!(
+        state.protocols.idle.global_inhibitors.len(),
+        GLOBAL_INHIBITORS
+    );
+    state.protocols.idle.held = None;
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.global_inhibitors.len(), GLOBAL_INHIBITORS);
+    assert_eq!(
+        state.protocols.idle.global_inhibitors.len(),
+        GLOBAL_INHIBITORS
+    );
     assert!(
-        state.idle.held.is_none(),
+        state.protocols.idle.held.is_none(),
         "destroying a rejected global inhibitor must not extend idle"
     );
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.global_inhibitors.len(), GLOBAL_INHIBITORS - 1);
-    assert!(state.idle.held.is_some());
+    assert_eq!(
+        state.protocols.idle.global_inhibitors.len(),
+        GLOBAL_INHIBITORS - 1
+    );
+    assert!(state.protocols.idle.held.is_some());
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.global_inhibitors.len(), GLOBAL_INHIBITORS);
+    assert_eq!(
+        state.protocols.idle.global_inhibitors.len(),
+        GLOBAL_INHIBITORS
+    );
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }
@@ -321,15 +333,15 @@ fn idle_notifications_are_capped() {
     });
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.notifications.len(), NOTIFICATIONS);
+    assert_eq!(state.protocols.idle.notifications.len(), NOTIFICATIONS);
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.notifications.len(), NOTIFICATIONS);
+    assert_eq!(state.protocols.idle.notifications.len(), NOTIFICATIONS);
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.idle.notifications.len(), NOTIFICATIONS);
+    assert_eq!(state.protocols.idle.notifications.len(), NOTIFICATIONS);
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }

@@ -66,7 +66,7 @@ fn vt_pause_cancels_active_move_and_resize_grabs_and_clears_pressed() {
         Serial::next(),
         (400.0, 200.0).into(),
     );
-    state.pressed_button = Some((id, WindowButton::Close));
+    state.pointer.pressed_button = Some((id, WindowButton::Close));
     state.shell.snapping = Some(Snapping::new(
         id,
         output.clone(),
@@ -92,7 +92,7 @@ fn vt_pause_cancels_active_move_and_resize_grabs_and_clears_pressed() {
     assert!(state.seat.pointer.grab().is_none());
     assert_eq!(state.seat.pointer.pressed(), &[] as &[u32]);
     assert!(!state.seat.touch.holds_window());
-    assert!(state.pressed_button.is_none());
+    assert!(state.pointer.pressed_button.is_none());
     assert!(state.shell.snapping.is_none());
     assert!(state.shell.snap_layouts.is_none());
     assert_eq!(
@@ -380,16 +380,16 @@ fn vt_pause_releases_held_keys_modifiers_repeat_and_constraints() {
     let time = InputTime::now();
     state.key(ctrl, KeyState::Pressed, time, KeyOrigin::Local);
     state.key(key_a, KeyState::Pressed, time, KeyOrigin::Local);
-    state.taken_keys.insert(Keycode::new(99));
-    state.super_tap = SuperTap::Alone;
-    state.workspace_scroll = 1.5;
+    state.keys.taken_keys.insert(Keycode::new(99));
+    state.keys.super_tap = SuperTap::Alone;
+    state.pointer.workspace_scroll = 1.5;
     let repeat_token = state
         .loop_handle
         .insert_source(Timer::from_duration(Duration::from_secs(60)), |_, (), _| {
             TimeoutAction::Drop
         })
         .expect("repeat timer");
-    state.shell_actions.repeat = Some(repeat_token);
+    state.runtime.shell_actions.repeat = Some(repeat_token);
     assert!(state.seat.keyboard.modifier_state().ctrl);
 
     state.pause_session_input();
@@ -412,10 +412,10 @@ fn vt_pause_releases_held_keys_modifiers_repeat_and_constraints() {
         "Ctrl modifier must be cleared on VT pause"
     );
     assert_eq!(state.seat.keyboard.modifier_state().serialized.depressed, 0);
-    assert!(state.taken_keys.is_empty());
-    assert!(state.shell_actions.repeat.is_none());
-    assert_eq!(state.super_tap, SuperTap::Up);
-    assert!(state.workspace_scroll.abs() < f64::EPSILON);
+    assert!(state.keys.taken_keys.is_empty());
+    assert!(state.runtime.shell_actions.repeat.is_none());
+    assert_eq!(state.keys.super_tap, SuperTap::Up);
+    assert!(state.pointer.workspace_scroll.abs() < f64::EPSILON);
     assert!(
         client_keys
             .iter()
@@ -444,8 +444,8 @@ fn lock_cancels_shell_action_repeat_and_super_tap() {
             TimeoutAction::Drop
         })
         .expect("repeat timer");
-    state.shell_actions.repeat = Some(repeat_token);
-    state.super_tap = SuperTap::Alone;
+    state.runtime.shell_actions.repeat = Some(repeat_token);
+    state.keys.super_tap = SuperTap::Alone;
 
     let (server_end, client_end) = UnixStream::pair().expect("socket pair");
     state
@@ -469,10 +469,10 @@ fn lock_cancels_shell_action_repeat_and_super_tap() {
 
     assert!(state.locked());
     assert!(
-        state.shell_actions.repeat.is_none(),
+        state.runtime.shell_actions.repeat.is_none(),
         "State::lock must cancel repeating shell action timer"
     );
-    assert_eq!(state.super_tap, SuperTap::Up);
+    assert_eq!(state.keys.super_tap, SuperTap::Up);
 }
 
 #[test]
@@ -503,7 +503,7 @@ fn vt_pause_and_overview_cancel_active_client_and_desktop_gestures() {
     state.gesture(Gesture::SwipeBegin { fingers: 4 }, time);
     assert!(state.seat.gestures.has_active_gesture());
     state.gesture(Gesture::PinchBegin { fingers: 3 }, time);
-    assert!(state.pinch.is_some());
+    assert!(state.pointer.pinch.is_some());
 
     state.pause_session_input();
     assert!(
@@ -511,16 +511,16 @@ fn vt_pause_and_overview_cancel_active_client_and_desktop_gestures() {
         "VT pause must cancel active client pointer gesture"
     );
     assert!(
-        state.pinch.is_none(),
+        state.pointer.pinch.is_none(),
         "VT pause must cancel active desktop pinch gesture"
     );
 
     // Desktop 3-finger swipe active, then VT pause.
     state.gesture(Gesture::SwipeBegin { fingers: 3 }, time);
-    assert!(state.swipe.is_some());
+    assert!(state.pointer.swipe.is_some());
     state.pause_session_input();
     assert!(
-        state.swipe.is_none(),
+        state.pointer.swipe.is_none(),
         "VT pause must cancel active desktop swipe gesture"
     );
 

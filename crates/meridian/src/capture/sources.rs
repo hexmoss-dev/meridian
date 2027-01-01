@@ -110,6 +110,7 @@ impl Requests<ExtForeignToplevelImageCaptureSourceManagerV1> for Managers {
         } = request
         {
             let target = state
+                .protocols
                 .toplevels
                 .window_of(&toplevel_handle)
                 .map(Target::Window);

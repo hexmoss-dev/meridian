@@ -38,22 +38,22 @@ impl State {
             .map(|output| output.name())
             .unwrap_or_default();
         self.close_overview(None);
-        self.shell_actions.search_handoff = Some(Instant::now());
+        self.runtime.shell_actions.search_handoff = Some(Instant::now());
         let text = initial.map(String::from).unwrap_or_default();
-        self.shell_actions.activate_with(
+        self.runtime.shell_actions.activate_with(
             "search-open",
             Some(meridian_loop::bus::owned((output, text))),
         );
     }
 
     pub(crate) fn search_handoff_active(&mut self) -> bool {
-        let Some(since) = self.shell_actions.search_handoff else {
+        let Some(since) = self.runtime.shell_actions.search_handoff else {
             return false;
         };
         if since.elapsed() < SEARCH_HANDOFF_TIMEOUT {
             true
         } else {
-            self.shell_actions.search_handoff = None;
+            self.runtime.shell_actions.search_handoff = None;
             false
         }
     }
@@ -75,7 +75,8 @@ impl State {
             return false;
         };
         let key_variant = meridian_loop::bus::owned(key.as_str());
-        self.shell_actions
+        self.runtime
+            .shell_actions
             .activate_with("search-key", Some(key_variant.clone()));
         match key.as_str() {
             "Escape" | "Return" => self.clear_search_handoff(),
@@ -86,8 +87,8 @@ impl State {
     }
 
     pub(crate) fn clear_search_handoff(&mut self) {
-        if self.shell_actions.search_handoff.take().is_some()
-            && let Some(repeat) = self.shell_actions.repeat.take()
+        if self.runtime.shell_actions.search_handoff.take().is_some()
+            && let Some(repeat) = self.runtime.shell_actions.repeat.take()
         {
             self.loop_handle.remove(repeat);
         }

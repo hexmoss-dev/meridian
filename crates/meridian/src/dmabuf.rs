@@ -645,7 +645,7 @@ impl Requests<ZwpLinuxBufferParamsV1> for Params {
                         let created = client
                             .create_resource::<WlBuffer, _, State>(display, 1, gpu_buffer)
                             .ok()?;
-                        state.dmabuf_imports.track(&dmabuf);
+                        state.pacing.dmabuf_imports.track(&dmabuf);
                         Some(created)
                     });
                     match buffer {
@@ -669,7 +669,7 @@ impl Requests<ZwpLinuxBufferParamsV1> for Params {
                     if let Some(gpu_buffer) = validate_gpu_buffer(state, dmabuf) {
                         let dmabuf = gpu_buffer.dmabuf.clone();
                         data_init.init(buffer_id, gpu_buffer);
-                        state.dmabuf_imports.track(&dmabuf);
+                        state.pacing.dmabuf_imports.track(&dmabuf);
                     } else {
                         data_init.init(buffer_id, Refused);
                         resource

@@ -50,12 +50,12 @@ impl State {
             since: time.instant(),
             strayed: false,
         };
-        self.dark_taps.fingers.insert(id, down);
+        self.touch.dark_taps.fingers.insert(id, down);
         true
     }
 
     pub(crate) fn dark_touch_moved(&mut self, id: u32, at: Point<f64, Logical>) -> bool {
-        let Some(down) = self.dark_taps.fingers.get_mut(&id) else {
+        let Some(down) = self.touch.dark_taps.fingers.get_mut(&id) else {
             return false;
         };
         down.strayed |= (at.x - down.from.x).hypot(at.y - down.from.y) > NEAR;
@@ -63,13 +63,13 @@ impl State {
     }
 
     pub(crate) fn dark_touch_up(&mut self, id: u32, time: InputTime) -> bool {
-        let Some(down) = self.dark_taps.fingers.remove(&id) else {
+        let Some(down) = self.touch.dark_taps.fingers.remove(&id) else {
             return false;
         };
         let lifted = time.instant();
-        let tapped = std::mem::take(&mut self.dark_taps.tapped);
+        let tapped = std::mem::take(&mut self.touch.dark_taps.tapped);
         let tap = !down.strayed
-            && self.dark_taps.fingers.is_empty()
+            && self.touch.dark_taps.fingers.is_empty()
             && lifted.saturating_duration_since(down.since) < TAP_LONGEST;
         if !tap {
             return true;
@@ -81,23 +81,23 @@ impl State {
                 && (at.x - down.from.x).hypot(at.y - down.from.y) <= REACH
         });
         if !again {
-            self.dark_taps.tapped = Some((down.from, lifted));
+            self.touch.dark_taps.tapped = Some((down.from, lifted));
         } else if self.shell.desktop.behaviour.double_tap_to_wake && self.displays_dark() {
-            self.waking.clear_wake();
+            self.keys.waking.clear_wake();
             self.wake_unless_near();
         }
         true
     }
 
     pub(crate) fn dark_touch_cancelled(&mut self, id: u32) -> bool {
-        self.dark_taps.fingers.remove(&id).is_some()
+        self.touch.dark_taps.fingers.remove(&id).is_some()
     }
 
     pub(crate) fn darkness_changed(&mut self) {
-        self.dark_taps = DarkTaps::default();
+        self.touch.dark_taps = DarkTaps::default();
         if self.displays_dark() {
             self.cancel_touches();
-            self.touch_gesture = None;
+            self.touch.touch_gesture = None;
             self.cancel_pen();
         }
     }

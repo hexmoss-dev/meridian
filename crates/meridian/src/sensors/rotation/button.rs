@@ -85,7 +85,7 @@ impl State {
             transform,
             until,
         });
-        self.timed_wake = Some(self.timed_wake.map_or(until, |at| at.min(until)));
+        self.pacing.timed_wake = Some(self.pacing.timed_wake.map_or(until, |at| at.min(until)));
         self.queue_frame();
     }
 

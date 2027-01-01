@@ -146,10 +146,15 @@ impl Fonts {
         handle
             .insert_source(read, |event, (), state| {
                 if let channel::Event::Msg(read) = event {
-                    state.fonts.finish_read();
-                    for (asked, then) in state.fonts.waiting.remove(&read.path).unwrap_or_default()
+                    state.runtime.fonts.finish_read();
+                    for (asked, then) in state
+                        .runtime
+                        .fonts
+                        .waiting
+                        .remove(&read.path)
+                        .unwrap_or_default()
                     {
-                        let opened = state.fonts.face(asked, read.file.clone());
+                        let opened = state.runtime.fonts.face(asked, read.file.clone());
                         then(state, opened);
                     }
                 }

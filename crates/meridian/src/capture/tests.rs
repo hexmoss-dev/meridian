@@ -379,14 +379,17 @@ fn spawn_shm_capture_buffer(
     });
 
     turn_until(state, event_loop, |state| {
-        !state.captures.sessions.is_empty()
+        !state.protocols.captures.sessions.is_empty()
     });
-    state.captures.sessions[0].changed = false;
+    state.protocols.captures.sessions[0].changed = false;
     turn_until(state, event_loop, |state| {
-        !state.captures.waiting.borrow().is_empty()
+        !state.protocols.captures.waiting.borrow().is_empty()
     });
     let shm_file = file_rx.recv().expect("shm file");
-    let buffer = state.captures.waiting.borrow()[0].1.buffer.clone();
+    let buffer = state.protocols.captures.waiting.borrow()[0]
+        .1
+        .buffer
+        .clone();
     (shm_file, buffer, stop_tx, client)
 }
 
@@ -805,21 +808,33 @@ fn capture_sessions_stop_past_limit() {
     });
 
     let (done, stopped) = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.captures.sessions.len(), MAX_CAPTURE_SESSIONS);
+    assert_eq!(
+        state.protocols.captures.sessions.len(),
+        MAX_CAPTURE_SESSIONS
+    );
     assert_eq!((done, stopped), (MAX_CAPTURE_SESSIONS, 0));
     go_tx.send(()).expect("continue to overflow");
 
     let (done, stopped) = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.captures.sessions.len(), MAX_CAPTURE_SESSIONS);
+    assert_eq!(
+        state.protocols.captures.sessions.len(),
+        MAX_CAPTURE_SESSIONS
+    );
     assert_eq!((done, stopped), (MAX_CAPTURE_SESSIONS, 1));
     go_tx.send(()).expect("continue to destroy");
 
     let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.captures.sessions.len(), MAX_CAPTURE_SESSIONS - 1);
+    assert_eq!(
+        state.protocols.captures.sessions.len(),
+        MAX_CAPTURE_SESSIONS - 1
+    );
     go_tx.send(()).expect("continue to recover");
 
     let (done, stopped) = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.captures.sessions.len(), MAX_CAPTURE_SESSIONS);
+    assert_eq!(
+        state.protocols.captures.sessions.len(),
+        MAX_CAPTURE_SESSIONS
+    );
     assert_eq!((done, stopped), (MAX_CAPTURE_SESSIONS + 1, 1));
     let _ = go_tx.send(());
     client.join().expect("client thread");
@@ -875,22 +890,25 @@ fn cursor_sessions_reject_past_limit() {
     });
 
     let stopped = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.captures.cursors.len(), MAX_CURSOR_SESSIONS);
+    assert_eq!(state.protocols.captures.cursors.len(), MAX_CURSOR_SESSIONS);
     assert_eq!(stopped, 0);
     go_tx.send(()).expect("continue to overflow");
 
     let stopped = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.captures.cursors.len(), MAX_CURSOR_SESSIONS);
-    assert!(state.captures.sessions.is_empty());
+    assert_eq!(state.protocols.captures.cursors.len(), MAX_CURSOR_SESSIONS);
+    assert!(state.protocols.captures.sessions.is_empty());
     assert_eq!(stopped, 1);
     go_tx.send(()).expect("continue to destroy");
 
     let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.captures.cursors.len(), MAX_CURSOR_SESSIONS - 1);
+    assert_eq!(
+        state.protocols.captures.cursors.len(),
+        MAX_CURSOR_SESSIONS - 1
+    );
     go_tx.send(()).expect("continue to recover");
 
     let stopped = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.captures.cursors.len(), MAX_CURSOR_SESSIONS);
+    assert_eq!(state.protocols.captures.cursors.len(), MAX_CURSOR_SESSIONS);
     assert_eq!(stopped, 1);
     let _ = go_tx.send(());
     client.join().expect("client thread");
@@ -1017,7 +1035,7 @@ impl WaitingCaptureHarness {
         let ready = recv_turn(&mut state, &mut event_loop, &step_rx);
         assert_eq!(ready, 1);
         assert_eq!(
-            state.captures.waiting.borrow().len(),
+            state.protocols.captures.waiting.borrow().len(),
             1,
             "second capture while unchanged must park in waiting"
         );
@@ -1044,7 +1062,7 @@ impl WaitingCaptureHarness {
         let state = self.state.as_mut().expect("state alive");
         let event_loop = self.event_loop.as_mut().expect("event loop alive");
         turn_until(state, event_loop, |state| {
-            state.captures.in_flight.len() == 0
+            state.protocols.captures.in_flight.len() == 0
         });
     }
 
@@ -1078,7 +1096,7 @@ impl Drop for WaitingCaptureHarness {
 #[test]
 fn waiting_output_capture_completes_on_the_same_frame_when_drawn_cache_is_unavailable() {
     let mut harness = WaitingCaptureHarness::start(true);
-    let seen_before = harness.state().captures.sessions[0]
+    let seen_before = harness.state().protocols.captures.sessions[0]
         .seen
         .as_ref()
         .and_then(|(_, seen)| seen.frame.get());
@@ -1090,7 +1108,7 @@ fn waiting_output_capture_completes_on_the_same_frame_when_drawn_cache_is_unavai
     harness.state_mut().frame();
     harness.drain_in_flight();
 
-    let seen_after = harness.state().captures.sessions[0]
+    let seen_after = harness.state().protocols.captures.sessions[0]
         .seen
         .as_ref()
         .and_then(|(_, seen)| seen.frame.get());
@@ -1112,7 +1130,7 @@ fn waiting_output_capture_completes_on_the_same_frame_when_drawn_cache_is_unavai
 #[test]
 fn staged_waiting_output_capture_returns_to_waiting_when_output_is_unchanged() {
     let mut harness = WaitingCaptureHarness::start(true);
-    let seen_before = harness.state().captures.sessions[0]
+    let seen_before = harness.state().protocols.captures.sessions[0]
         .seen
         .as_ref()
         .and_then(|(_, seen)| seen.frame.get());
@@ -1120,12 +1138,12 @@ fn staged_waiting_output_capture_returns_to_waiting_when_output_is_unchanged() {
     // Idle frame with no visual change must not emit a duplicate capture.
     harness.state_mut().frame();
     assert_eq!(
-        harness.state().captures.waiting.borrow().len(),
+        harness.state().protocols.captures.waiting.borrow().len(),
         1,
         "unchanged frame must return waiting output capture without duplicate delivery"
     );
     assert_eq!(
-        harness.state().captures.sessions[0]
+        harness.state().protocols.captures.sessions[0]
             .seen
             .as_ref()
             .and_then(|(_, seen)| seen.frame.get()),
@@ -1136,7 +1154,15 @@ fn staged_waiting_output_capture_returns_to_waiting_when_output_is_unchanged() {
     harness.state_mut().shell.desktop.look.wallpaper.primary = [0.0, 1.0, 0.0, 1.0];
     harness.state_mut().shell.wallpaper.look.primary = [0.0, 1.0, 0.0, 1.0];
     harness.state_mut().frame();
-    assert!(harness.state().captures.waiting.borrow().is_empty());
+    assert!(
+        harness
+            .state()
+            .protocols
+            .captures
+            .waiting
+            .borrow()
+            .is_empty()
+    );
     assert_eq!(harness.finish(), 2);
 }
 
@@ -1149,14 +1175,20 @@ fn waiting_output_capture_is_not_staged_when_output_is_deferred_in_later() {
         .state_mut()
         .stage_waiting_output_captures(std::slice::from_ref(&output));
     assert_eq!(
-        harness.state().captures.waiting.borrow().len(),
+        harness.state().protocols.captures.waiting.borrow().len(),
         1,
         "deferred output capture must stay in waiting"
     );
 
     harness.state_mut().stage_waiting_output_captures(&[]);
     assert!(
-        harness.state().captures.waiting.borrow().is_empty(),
+        harness
+            .state()
+            .protocols
+            .captures
+            .waiting
+            .borrow()
+            .is_empty(),
         "ready output capture must be staged into backend captures"
     );
     assert_eq!(harness.finish(), 1);
@@ -1214,7 +1246,7 @@ fn wl_shm_capture_writes_exact_bgra_with_padded_stride_and_offset() {
 
     let shm_file = recv_turn(&mut state, &mut event_loop, &file_rx);
     turn_until(&mut state, &mut event_loop, |s| {
-        !s.captures.sessions.is_empty()
+        !s.protocols.captures.sessions.is_empty()
     });
     state.frame();
     let ready = recv_turn(&mut state, &mut event_loop, &done_rx);
@@ -1355,16 +1387,24 @@ fn spawn_xrgb_and_argb_buffers(
         ));
     });
 
-    turn_until(state, event_loop, |s| s.captures.sessions.len() == 2);
-    for session in &mut state.captures.sessions {
+    turn_until(state, event_loop, |s| {
+        s.protocols.captures.sessions.len() == 2
+    });
+    for session in &mut state.protocols.captures.sessions {
         session.changed = false;
     }
     go_tx.send(()).expect("start frames");
     turn_until(state, event_loop, |s| {
-        s.captures.waiting.borrow().len() == 2
+        s.protocols.captures.waiting.borrow().len() == 2
     });
-    let opaque_buffer = state.captures.waiting.borrow()[0].1.buffer.clone();
-    let alpha_buffer = state.captures.waiting.borrow()[1].1.buffer.clone();
+    let opaque_buffer = state.protocols.captures.waiting.borrow()[0]
+        .1
+        .buffer
+        .clone();
+    let alpha_buffer = state.protocols.captures.waiting.borrow()[1]
+        .1
+        .buffer
+        .clone();
     (opaque_buffer, alpha_buffer, stop_tx, client)
 }
 
@@ -1554,26 +1594,26 @@ fn trigger_in_flight_cancellation(
         CancelAction::FrameDrop => {
             cmd_tx.send("drop_frame").expect("cmd");
             assert_eq!(recv_turn(state, event_loop, res_rx), Vec::new());
-            assert_eq!(state.captures.in_flight.len(), 0);
+            assert_eq!(state.protocols.captures.in_flight.len(), 0);
             drop(pipe_write);
             let _ = event_loop.dispatch(Duration::from_millis(5), state);
         }
         CancelAction::BufferDestroy => {
             cmd_tx.send("destroy_buffer").expect("cmd");
             let _ = recv_turn(state, event_loop, res_rx);
-            assert_eq!(state.captures.in_flight.len(), 1);
+            assert_eq!(state.protocols.captures.in_flight.len(), 1);
             let _ = rustix::io::write(&pipe_write, &[1u8]);
             cmd_tx.send("wake").expect("wake");
             assert_eq!(
                 recv_turn(state, event_loop, res_rx),
                 vec![ClientReason::Unknown]
             );
-            assert_eq!(state.captures.in_flight.len(), 0);
+            assert_eq!(state.protocols.captures.in_flight.len(), 0);
         }
         CancelAction::Resize => {
             cmd_tx.send("wait_fail").expect("cmd");
             state.resize_session(0, Size::from((64, 64)));
-            assert_eq!(state.captures.in_flight.len(), 0);
+            assert_eq!(state.protocols.captures.in_flight.len(), 0);
             assert_eq!(
                 recv_turn(state, event_loop, res_rx),
                 vec![ClientReason::BufferConstraints]
@@ -1583,7 +1623,7 @@ fn trigger_in_flight_cancellation(
         CancelAction::Stop => {
             cmd_tx.send("wait_fail").expect("cmd");
             state.stop_sessions(|_| true);
-            assert_eq!(state.captures.in_flight.len(), 0);
+            assert_eq!(state.protocols.captures.in_flight.len(), 0);
             assert_eq!(
                 recv_turn(state, event_loop, res_rx),
                 vec![ClientReason::Stopped]
@@ -1592,8 +1632,8 @@ fn trigger_in_flight_cancellation(
         }
         CancelAction::GpuLoss => {
             cmd_tx.send("wait_fail").expect("cmd");
-            state.captures.drop_gpu_caches();
-            assert_eq!(state.captures.in_flight.len(), 0);
+            state.protocols.captures.drop_gpu_caches();
+            assert_eq!(state.protocols.captures.in_flight.len(), 0);
             assert_eq!(
                 recv_turn(state, event_loop, res_rx),
                 vec![ClientReason::Unknown]
@@ -1603,7 +1643,9 @@ fn trigger_in_flight_cancellation(
         CancelAction::Disconnect => {
             cmd_tx.send("disconnect").expect("cmd");
             let _ = recv_turn(state, event_loop, res_rx);
-            turn_until(state, event_loop, |s| s.captures.in_flight.len() == 0);
+            turn_until(state, event_loop, |s| {
+                s.protocols.captures.in_flight.len() == 0
+            });
             drop(pipe_write);
             let _ = event_loop.dispatch(Duration::from_millis(5), state);
         }
@@ -1626,14 +1668,14 @@ fn run_in_flight_cancellation_case(action: CancelAction) {
 
     let shm_file = recv_turn(&mut state, &mut event_loop, &file_rx);
     turn_until(&mut state, &mut event_loop, |s| {
-        !s.captures.sessions.is_empty()
+        !s.protocols.captures.sessions.is_empty()
     });
-    state.captures.sessions[0].changed = false;
+    state.protocols.captures.sessions[0].changed = false;
     cmd_tx.send("capture").expect("trigger capture");
     turn_until(&mut state, &mut event_loop, |s| {
-        !s.captures.waiting.borrow().is_empty()
+        !s.protocols.captures.waiting.borrow().is_empty()
     });
-    let (session, asked) = state.captures.waiting.borrow_mut().remove(0);
+    let (session, asked) = state.protocols.captures.waiting.borrow_mut().remove(0);
     let seen = Seen::new((SIDE, SIDE).into(), Transform::Normal);
     let drawn = state
         .backend
@@ -1642,7 +1684,7 @@ fn run_in_flight_cancellation_case(action: CancelAction) {
         .expect("copy")
         .expect("drawn");
     let (pipe_read, pipe_write) = rustix::pipe::pipe().expect("pipe");
-    state.captures.in_flight.park_for_test(
+    state.protocols.captures.in_flight.park_for_test(
         session,
         asked,
         drawn,
@@ -1650,7 +1692,7 @@ fn run_in_flight_cancellation_case(action: CancelAction) {
         pipe_read,
         &state.loop_handle,
     );
-    assert_eq!(state.captures.in_flight.len(), 1);
+    assert_eq!(state.protocols.captures.in_flight.len(), 1);
 
     trigger_in_flight_cancellation(
         action,
@@ -1748,7 +1790,7 @@ fn concurrent_and_back_to_back_wl_shm_captures_deliver_independent_frames() {
         .map(|rx| recv_turn(&mut state, &mut event_loop, &rx))
         .collect();
     turn_until(&mut state, &mut event_loop, |s| {
-        s.captures.sessions.len() == 2
+        s.protocols.captures.sessions.len() == 2
     });
 
     // Frame 1: both concurrent sessions receive red pixels.
@@ -1766,7 +1808,7 @@ fn concurrent_and_back_to_back_wl_shm_captures_deliver_independent_frames() {
 
     // Frame 2: back-to-back green wallpaper delivers to both sessions cleanly.
     turn_until(&mut state, &mut event_loop, |s| {
-        s.captures.waiting.borrow().len() == 2
+        s.protocols.captures.waiting.borrow().len() == 2
     });
     state.shell.desktop.look.wallpaper.primary = green;
     state.shell.wallpaper.look.primary = green;

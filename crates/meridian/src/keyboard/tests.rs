@@ -175,7 +175,7 @@ fn non_keymap_text_injection_in_overview_arms_no_repeating_timer() {
         .inject_text("при", KeyOrigin::Local)
         .expect("inject non-keymap text in overview");
     assert!(
-        state.shell_actions.repeat.is_none(),
+        state.runtime.shell_actions.repeat.is_none(),
         "synthetic text injection must not arm repeating search-key timers"
     );
 }
@@ -236,7 +236,7 @@ fn press_chord_checked(state: &mut State, syms: &[Keysym]) {
     }
     let action_code = *codes.last().expect("non-empty chord");
     assert!(
-        state.taken_keys.contains(&action_code),
+        state.keys.taken_keys.contains(&action_code),
         "chord {syms:?} leaked action key to focused client"
     );
     for &code in codes.iter().rev() {

@@ -245,7 +245,7 @@ impl DeviceKind for DataPeer {
     }
 
     fn tracked_len(state: &State) -> usize {
-        state.selections.data_devices.len()
+        state.protocols.selections.data_devices.len()
     }
 }
 
@@ -305,7 +305,7 @@ impl DeviceKind for PrimaryPeer {
     }
 
     fn tracked_len(state: &State) -> usize {
-        state.selections.primary_devices.len()
+        state.protocols.selections.primary_devices.len()
     }
 }
 
@@ -485,7 +485,7 @@ impl DeviceKind for ExtControlPeer {
     }
 
     fn tracked_len(state: &State) -> usize {
-        state.selections.controls.len()
+        state.protocols.selections.controls.len()
     }
 }
 

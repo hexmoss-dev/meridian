@@ -299,7 +299,7 @@ impl Requests<ZwpTabletSeatV2> for TabletSeat {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwpTabletSeatV2) {
-        state.tablets.seats.retain(|seat| seat != resource);
+        state.touch.tablets.seats.retain(|seat| seat != resource);
     }
 }
 
@@ -316,7 +316,7 @@ impl Requests<ZwpTabletV2> for Object<Tablet> {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwpTabletV2) {
-        for present in &mut state.tablets.tablets {
+        for present in &mut state.touch.tablets.tablets {
             present.objects.retain(|object| object != resource);
         }
     }
@@ -351,7 +351,7 @@ impl Requests<ZwpTabletToolV2> for Object<Tool> {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwpTabletToolV2) {
-        for tool in &mut state.tablets.tools {
+        for tool in &mut state.touch.tablets.tools {
             tool.objects.retain(|object| object != resource);
         }
     }
@@ -361,7 +361,7 @@ struct CursorOf(Tool);
 
 impl State {
     fn tablet_seat_bound(&mut self, display: &DisplayHandle, seat: &ZwpTabletSeatV2) {
-        let tablets = &mut self.tablets;
+        let tablets = &mut self.touch.tablets;
         let count = tablets
             .seats
             .iter()
@@ -389,13 +389,13 @@ impl State {
             }
         }
         for (tool, object) in entered {
-            let Some(state) = self.tablets.tool(&tool) else {
+            let Some(state) = self.touch.tablets.tool(&tool) else {
                 continue;
             };
             let (Some(tablet), Some(((surface, _), serial))) = (&state.tablet, &state.focus) else {
                 continue;
             };
-            let Some(tablet) = self.tablets.tablet_object(tablet, &object) else {
+            let Some(tablet) = self.touch.tablets.tablet_object(tablet, &object) else {
                 continue;
             };
             object.proximity_in((*serial).into(), tablet, surface);
@@ -414,17 +414,18 @@ impl State {
     }
 
     pub(crate) fn add_tablet(&mut self, tablet: &Tablet) {
-        if self.tablets.has(tablet) {
+        if self.touch.tablets.has(tablet) {
             return;
         }
         let display = self.display.clone();
         let objects = self
+            .touch
             .tablets
             .seats
             .iter()
             .filter_map(|seat| announce_tablet(&display, seat, tablet))
             .collect();
-        self.tablets.tablets.push(Present {
+        self.touch.tablets.tablets.push(Present {
             what: tablet.clone(),
             objects,
         });
@@ -432,6 +433,7 @@ impl State {
 
     pub(crate) fn remove_tablet(&mut self, tablet: &Tablet, time: InputTime) {
         let near: Vec<Tool> = self
+            .touch
             .tablets
             .tools
             .iter()
@@ -441,7 +443,7 @@ impl State {
         for tool in &near {
             self.tool_away(tool, time);
         }
-        let tablets = &mut self.tablets;
+        let tablets = &mut self.touch.tablets;
         if let Some(at) = tablets
             .tablets
             .iter()
@@ -461,18 +463,19 @@ impl State {
     }
 
     pub(crate) fn takes_tool(&self, tool: &Tool, surface: &WlSurface) -> bool {
-        self.tablets
+        self.touch
+            .tablets
             .tool(tool)
             .is_some_and(|state| state.objects_of(surface).next().is_some())
     }
 
     pub(crate) fn tool_near(&mut self, tool: &Tool, tablet: &Tablet) {
-        if !self.tablets.has(tablet) {
+        if !self.touch.tablets.has(tablet) {
             return;
         }
-        if !self.tablets.knows(tool) {
+        if !self.touch.tablets.knows(tool) {
             let display = self.display.clone();
-            let tablets = &mut self.tablets;
+            let tablets = &mut self.touch.tablets;
             let objects = tablets
                 .seats
                 .iter()
@@ -488,7 +491,7 @@ impl State {
                 pressed: None,
             });
         }
-        if let Some(state) = self.tablets.tool_mut(tool) {
+        if let Some(state) = self.touch.tablets.tool_mut(tool) {
             state.tablet = Some(tablet.clone());
         }
     }
@@ -501,7 +504,7 @@ impl State {
         axes: &Axes,
         time: InputTime,
     ) {
-        let Some(state) = self.tablets.tool(tool) else {
+        let Some(state) = self.touch.tablets.tool(tool) else {
             return;
         };
         let current = state.focus.as_ref().map(|(hit, _)| hit.clone());
@@ -524,7 +527,7 @@ impl State {
                 self.tool_enter(tool, hit);
             }
         }
-        let Some(state) = self.tablets.tool(tool) else {
+        let Some(state) = self.touch.tablets.tool(tool) else {
             return;
         };
         let Some(((surface, origin), _)) = &state.focus else {
@@ -540,7 +543,7 @@ impl State {
     }
 
     pub(crate) fn tool_tip(&mut self, tool: &Tool, down: bool, time: InputTime) {
-        let Some(state) = self.tablets.tool_mut(tool) else {
+        let Some(state) = self.touch.tablets.tool_mut(tool) else {
             return;
         };
         if down == state.down.is_some() {
@@ -576,7 +579,7 @@ impl State {
         pressed: ButtonState,
         time: InputTime,
     ) {
-        let Some(state) = self.tablets.tool_mut(tool) else {
+        let Some(state) = self.touch.tablets.tool_mut(tool) else {
             return;
         };
         let pressed = pressed == ButtonState::Pressed;
@@ -613,6 +616,7 @@ impl State {
 
     pub(crate) fn cancel_all_tools(&mut self, time: InputTime) {
         let active: Vec<Tool> = self
+            .touch
             .tablets
             .tools
             .iter()
@@ -626,14 +630,14 @@ impl State {
 
     pub(crate) fn tool_away(&mut self, tool: &Tool, time: InputTime) {
         self.tool_leave(tool, time);
-        if let Some(state) = self.tablets.tool_mut(tool) {
+        if let Some(state) = self.touch.tablets.tool_mut(tool) {
             state.tablet = None;
         }
     }
 
     fn tool_enter(&mut self, tool: &Tool, hit: SurfaceHit) {
         let serial = Serial::next();
-        let tablets = &self.tablets;
+        let tablets = &self.touch.tablets;
         let Some(state) = tablets.tool(tool) else {
             return;
         };
@@ -646,13 +650,13 @@ impl State {
             }
         }
         serials::note(&hit.0, serial);
-        if let Some(state) = self.tablets.tool_mut(tool) {
+        if let Some(state) = self.touch.tablets.tool_mut(tool) {
             state.focus = Some((hit, serial));
         }
     }
 
     fn tool_leave(&mut self, tool: &Tool, time: InputTime) {
-        let Some(state) = self.tablets.tool_mut(tool) else {
+        let Some(state) = self.touch.tablets.tool_mut(tool) else {
             return;
         };
         let released = std::mem::take(&mut state.buttons);
@@ -680,14 +684,15 @@ impl State {
     }
 
     pub(crate) fn tool_presses(&self) -> impl Iterator<Item = &(Serial, WlSurface)> {
-        self.tablets
+        self.touch
+            .tablets
             .tools
             .iter()
             .filter_map(|state| state.pressed.as_ref())
     }
 
     pub(crate) fn tool_pressed_with(&self, object: &impl Resource, serial: Serial) -> bool {
-        self.tablets.tools.iter().any(|state| {
+        self.touch.tablets.tools.iter().any(|state| {
             state.pressed.as_ref().is_some_and(|(pressed, surface)| {
                 *pressed == serial && surface.id().same_client_as(&object.id())
             })
@@ -698,7 +703,7 @@ impl State {
         let Some(tool) = object.data::<Object<Tool>>() else {
             return false;
         };
-        self.tablets.tool(&tool.what).is_some_and(|state| {
+        self.touch.tablets.tool(&tool.what).is_some_and(|state| {
             state.focus.as_ref().is_some_and(|((focused, _), entered)| {
                 *entered == serial && focused.id().same_client_as(&object.id())
             })

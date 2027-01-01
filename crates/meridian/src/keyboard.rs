@@ -84,7 +84,7 @@ impl State {
         if code.raw() < 8 {
             return;
         }
-        if self.stream_session.is_some() {
+        if self.runtime.stream_session.is_some() {
             if origin == KeyOrigin::Remote {
                 self.key_from_stream();
             } else if self.key_at_pc(code, state, time) {
@@ -94,7 +94,7 @@ impl State {
         let pressed = state == KeyState::Pressed;
         let dark = self.displays_dark();
         if pressed {
-            self.idle.pressed_in_the_dark = dark;
+            self.protocols.idle.pressed_in_the_dark = dark;
         }
         // Only a press lights the displays: the power button is let go of
         // after the machine was told to sleep and turned them off. The
@@ -103,14 +103,14 @@ impl State {
         if dark
             && (sound_key(code)
                 || code.raw() == SLEEP
-                || (self.lid.is_closed() && code.raw() == WAKE_UP))
+                || (self.keys.lid.is_closed() && code.raw() == WAKE_UP))
         {
         } else if pressed {
             self.wake_to_key(code);
         } else if !dark {
             self.seat_stirred();
         }
-        if let Some(repeat) = self.shell_actions.repeat.take() {
+        if let Some(repeat) = self.runtime.shell_actions.repeat.take() {
             self.loop_handle.remove(repeat);
         }
         let serial = Serial::next();
@@ -136,15 +136,18 @@ impl State {
         }
         let modifiers = self.seat.keyboard.modifier_state();
         if !modifiers.logo {
-            self.workspace_scroll = 0.0;
+            self.pointer.workspace_scroll = 0.0;
         }
         self.switcher_modifiers(&modifiers);
         self.drag_modifiers(&modifiers);
         // A key can switch layouts by the keymap's own options too.
         self.tell_keyboard_layout();
-        if self.super_tap == SuperTap::Tapped {
-            self.super_tap = SuperTap::Up;
-            if !self.desktop_out_of_reach() && !self.input_capture.taken() && !self.picking() {
+        if self.keys.super_tap == SuperTap::Tapped {
+            self.keys.super_tap = SuperTap::Up;
+            if !self.desktop_out_of_reach()
+                && !self.protocols.input_capture.taken()
+                && !self.picking()
+            {
                 self.toggle_overview();
             }
         }
@@ -157,7 +160,7 @@ impl State {
             Taken::Shortcut(
                 Action::Shell(ShellAction::PowerButton | ShellAction::SuspendKey),
                 _,
-            ) if self.waking.woke_by(time) => {
+            ) if self.keys.waking.woke_by(time) => {
                 tracing::debug!("the press that woke the machine is not taken");
             }
             Taken::Shortcut(Action::Shell(ShellAction::PowerButton), _) if self.power_waits() => {
@@ -174,7 +177,9 @@ impl State {
                 }
             }
             Taken::Global(shortcut) => {
-                self.global_shortcuts.press(code, shortcut, time.millis());
+                self.keys
+                    .global_shortcuts
+                    .press(code, shortcut, time.millis());
             }
             Taken::GiveUpPick => self.give_up_pick(time),
             Taken::ResetLoupe => self.reset_loupe(),
@@ -201,11 +206,13 @@ impl State {
             .raw
             .iter()
             .any(|&sym| sym == Keysym::Super_L || sym == Keysym::Super_R);
-        self.super_tap = match (pressed, is_super, self.super_tap) {
+        self.keys.super_tap = match (pressed, is_super, self.keys.super_tap) {
             // With the shortcuts given away, input captured, or picking active,
             // tapping Super must not open the local overview.
             (true, true, _)
-                if self.shortcuts_inhibited() || self.input_capture.taken() || self.picking() =>
+                if self.shortcuts_inhibited()
+                    || self.protocols.input_capture.taken()
+                    || self.picking() =>
             {
                 SuperTap::Up
             }
@@ -225,9 +232,9 @@ impl State {
         origin: KeyOrigin,
     ) -> Option<Taken> {
         if !pressed {
-            let taken = self.taken_keys.remove(&code);
+            let taken = self.keys.taken_keys.remove(&code);
             if taken {
-                self.global_shortcuts.release(code, time.millis());
+                self.keys.global_shortcuts.release(code, time.millis());
             }
             return taken.then_some(Taken::Release);
         }
@@ -250,7 +257,7 @@ impl State {
             Some(Taken::Quit)
         } else if let Some(taken) = taken_from_anyone(&modified, origin, held) {
             Some(taken)
-        } else if self.input_capture.taken() {
+        } else if self.protocols.input_capture.taken() {
             let restoring = self.shell.desktop.input.shortcuts.iter().any(|shortcut| {
                 shortcut.action == Action::RestoreShortcuts
                     && shortcut.modifiers == held
@@ -269,7 +276,7 @@ impl State {
             self.take_shortcut_or_modal(code, held, syms, origin)
         };
         if taken.is_some() {
-            self.taken_keys.insert(code);
+            self.keys.taken_keys.insert(code);
         }
         taken
     }
@@ -306,7 +313,7 @@ impl State {
         if !self.shortcuts_inhibited()
             && let Some(global) = candidates
                 .iter()
-                .find_map(|&sym| self.global_shortcuts.bound_to(held, sym))
+                .find_map(|&sym| self.keys.global_shortcuts.bound_to(held, sym))
                 .cloned()
         {
             return Some(Taken::Global(global));
@@ -455,7 +462,7 @@ impl State {
                 self.shell.performance.shown = !self.shell.performance.shown;
             }
             Action::ToggleStyle => {
-                if let Some(settings) = &self.settings {
+                if let Some(settings) = &self.runtime.settings {
                     settings.ask_style(StyleAsk::Go(Switch::Toggle), false);
                 }
             }
@@ -470,12 +477,14 @@ impl State {
             }
             Action::Shell(ShellAction::ShowApps) if self.overview_active() => {
                 self.close_overview(None);
-                self.shell_actions.activate(ShellAction::ShowApps.name());
+                self.runtime
+                    .shell_actions
+                    .activate(ShellAction::ShowApps.name());
             }
             Action::Shell(ShellAction::PowerButton) => self.power_button(),
             Action::Shell(ShellAction::SuspendKey) => self.suspend_key(),
             Action::Shell(ShellAction::LidClose) => self.lid_close_action(),
-            Action::Shell(action) => self.shell_actions.activate(action.name()),
+            Action::Shell(action) => self.runtime.shell_actions.activate(action.name()),
         }
     }
 
@@ -488,7 +497,7 @@ impl State {
         name: &'static str,
         parameter: Option<zbus::OwnedVariant>,
     ) {
-        if let Some(old) = self.shell_actions.repeat.take() {
+        if let Some(old) = self.runtime.shell_actions.repeat.take() {
             self.loop_handle.remove(old);
         }
         let repeat = self.shell.desktop.input.repeat;
@@ -500,12 +509,15 @@ impl State {
         let token = self.loop_handle.insert_source(
             Timer::from_duration(delay),
             move |_, (), state: &mut State| {
-                state.shell_actions.activate_with(name, parameter.clone());
+                state
+                    .runtime
+                    .shell_actions
+                    .activate_with(name, parameter.clone());
                 TimeoutAction::ToDuration(interval)
             },
         );
         match token {
-            Ok(token) => self.shell_actions.repeat = Some(token),
+            Ok(token) => self.runtime.shell_actions.repeat = Some(token),
             Err(error) => warn!("cannot repeat {name}: {error}"),
         }
     }
@@ -621,7 +633,7 @@ impl State {
     /// Hands text the keymap cannot type to what would hear its keys, and
     /// refuses it where those keys mean something other than text.
     fn inject_text_no_key_gives(&mut self, text: &str) -> io::Result<()> {
-        if self.input_capture.taken() {
+        if self.protocols.input_capture.taken() {
             return Err(io::Error::other("an app has captured the input"));
         }
         if self.locked() || self.desktop_held() {
@@ -679,17 +691,17 @@ fn typed_keysym(character: char) -> Keysym {
 
 impl State {
     fn wake_to_key(&mut self, code: Keycode) {
-        if self.lid.is_closed() && code.raw() == WAKE_UP {
+        if self.keys.lid.is_closed() && code.raw() == WAKE_UP {
             return;
         }
         let behaviour = &self.shell.desktop.behaviour;
         if code.raw() != WAKE_UP || !behaviour.handheld {
             if code.raw() != POWER {
-                self.waking.clear_wake();
+                self.keys.waking.clear_wake();
             }
             self.seat_used();
         } else if behaviour.double_tap_to_wake {
-            self.waking.clear_wake();
+            self.keys.waking.clear_wake();
             self.wake_unless_near();
         }
     }

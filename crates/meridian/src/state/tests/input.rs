@@ -3,7 +3,7 @@ use super::headless_state;
 #[test]
 fn pointer_drawn_in_scene_blocks_software_cursor_motion_but_not_hidden_cursor() {
     let (_loop, mut state, _output) = headless_state();
-    state.pointer_drawn = state.shell.pointer;
+    state.pacing.pointer_drawn = state.shell.pointer;
     assert!(!state.pointer_drawn_in_scene());
 
     state.shell.pointer.x += 12.0;

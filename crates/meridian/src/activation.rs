@@ -112,11 +112,11 @@ impl State {
 
     pub(crate) fn note_layer_press(&mut self, surface: &WlSurface, serial: Serial) {
         if self.locked() || !self.is_layer_surface(surface) {
-            self.activation.last_layer_press = None;
+            self.protocols.activation.last_layer_press = None;
             return;
         }
         let focused = self.focused();
-        self.activation.last_layer_press = surface.client().map(|client| LayerPress {
+        self.protocols.activation.last_layer_press = surface.client().map(|client| LayerPress {
             serial,
             client: client.id(),
             made: Instant::now(),
@@ -126,14 +126,15 @@ impl State {
     }
 
     pub(crate) fn clear_layer_press(&mut self) {
-        self.activation.last_layer_press = None;
+        self.protocols.activation.last_layer_press = None;
     }
 
     fn recorded_layer_press(&self, token: &XdgActivationTokenV1, serial: Serial) -> bool {
         let Some(client) = token.client() else {
             return false;
         };
-        self.activation
+        self.protocols
+            .activation
             .last_layer_press
             .as_ref()
             .is_some_and(|press| press.serial == serial && press.client == client.id())
@@ -164,7 +165,7 @@ impl State {
             newest == Some(serial)
                 && last_enter.is_none_or(|entered| serial.is_no_older_than(entered))
         };
-        let tokens = &mut self.activation.given;
+        let tokens = &mut self.protocols.activation.given;
         if let Some(at) = tokens.iter().rposition(|token| {
             token.for_input
                 && token.made.elapsed() < LAYER_GRANT_LIFETIME
@@ -180,7 +181,7 @@ impl State {
             return true;
         }
         let focused = self.focused();
-        let Some(press) = self.activation.last_layer_press.as_mut() else {
+        let Some(press) = self.protocols.activation.last_layer_press.as_mut() else {
             return false;
         };
         if !press.implicit
@@ -206,7 +207,7 @@ impl State {
     }
 
     fn activate(&mut self, name: &str, surface: &WlSurface) {
-        let tokens = &mut self.activation.given;
+        let tokens = &mut self.protocols.activation.given;
         let token = tokens
             .iter()
             .position(|token| token.name == name)
@@ -337,7 +338,7 @@ impl Requests<XdgActivationTokenV1> for Asking {
                     .flatten()
                     .and_then(|serial| state.layer_press(resource, serial));
                 if let Some(press_serial) = layer_press
-                    && let Some(recorded) = state.activation.last_layer_press.as_mut()
+                    && let Some(recorded) = state.protocols.activation.last_layer_press.as_mut()
                     && (recorded.serial == press_serial
                         || resource
                             .client()
@@ -356,7 +357,7 @@ impl Requests<XdgActivationTokenV1> for Asking {
                 if !state.locked() && for_input {
                     state.begin_activation_launch(name.clone(), app_id.clone(), now);
                 }
-                let tokens = &mut state.activation.given;
+                let tokens = &mut state.protocols.activation.given;
                 if tokens.len() == KEPT {
                     tokens.pop_front();
                 }

@@ -82,7 +82,7 @@ impl Requests<ZwpPrimarySelectionDeviceManagerV1> for Manager {
                 data_init.init(id, Offered::default());
             }
             zwp_primary_selection_device_manager_v1::Request::GetDevice { id, seat: _ } => {
-                let selections = &mut state.selections;
+                let selections = &mut state.protocols.selections;
                 if !super::can_register_device(&selections.primary_devices, client) {
                     tracing::warn!(
                         per_client = super::MAX_DEVICES_PER_CLIENT,
@@ -119,7 +119,7 @@ impl Requests<ZwpPrimarySelectionDeviceV1> for PrimaryDevice {
         if let zwp_primary_selection_device_v1::Request::SetSelection { source, serial } = request {
             // Only the client with the keyboard, for input it was sent.
             if !self.0
-                || !state.selections.focused(resource)
+                || !state.protocols.selections.focused(resource)
                 || !serials::sent(resource, serial.into())
             {
                 if let Some(source) = source {
@@ -148,6 +148,7 @@ impl Requests<ZwpPrimarySelectionDeviceV1> for PrimaryDevice {
     ) {
         if self.0 {
             state
+                .protocols
                 .selections
                 .primary_devices
                 .retain(|device| device != resource);

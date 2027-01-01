@@ -115,7 +115,7 @@ impl State {
         self.seat_used();
         self.shell.pointer = location;
         self.update_hot_corner(location);
-        self.trail.push(time.instant(), location);
+        self.pacing.trail.push(time.instant(), location);
         if self.switcher_shown() {
             self.switcher_hover(location);
         } else if self.overview_active() {
@@ -130,8 +130,8 @@ impl State {
         if self.shell.cursor.used(Instant::now()) {
             self.queue_frame();
         }
-        self.pointer_home = None;
-        if std::mem::take(&mut self.pointer_away) {
+        self.pointer.pointer_home = None;
+        if std::mem::take(&mut self.pointer.pointer_away) {
             self.repoint(InputTime::now());
         }
     }
@@ -142,18 +142,18 @@ impl State {
     /// it. Not while a button or a finger holds it.
     pub(crate) fn put_pointer_away(&mut self, time: InputTime) {
         let held = !self.seat.pointer.pressed().is_empty()
-            || self.pressed_button.is_some()
-            || self.touches.values().any(|finger| {
+            || self.pointer.pressed_button.is_some()
+            || self.touch.touches.values().any(|finger| {
                 matches!(
                     finger,
                     crate::touch::Finger::Pointer | crate::touch::Finger::Untouched(_)
                 )
             });
-        if self.pointer_away || held {
+        if self.pointer.pointer_away || held {
             return;
         }
-        self.pointer_away = true;
-        if let Some(home) = self.pointer_home.take() {
+        self.pointer.pointer_away = true;
+        if let Some(home) = self.pointer.pointer_home.take() {
             self.shell.pointer = home;
             self.update_hot_corner(home);
         }
@@ -164,8 +164,8 @@ impl State {
     }
 
     pub(crate) fn take_pointer_for_finger(&mut self) {
-        self.pointer_away = false;
-        self.pointer_home.get_or_insert(self.shell.pointer);
+        self.pointer.pointer_away = false;
+        self.pointer.pointer_home.get_or_insert(self.shell.pointer);
     }
 
     pub(crate) fn rest_pointer(&mut self) {
@@ -191,12 +191,12 @@ impl State {
         let taken = self.switcher_shown()
             || self.overview_active()
             || self.locked()
-            || self.pointer_away
+            || self.pointer.pointer_away
             || self.seat.pointer.is_grabbed();
         let under = (!taken)
             .then(|| self.titlebar_button_under(self.shell.pointer))
             .flatten();
-        let pressed = self.pressed_button;
+        let pressed = self.pointer.pressed_button;
         let quick = self.shell.desktop.animations.spring_calm(Spring::QUICK);
         for window in &mut self.shell.windows {
             let buttons = [
@@ -226,7 +226,7 @@ impl State {
         unaccelerated: Point<f64, Logical>,
         time: InputTime,
     ) {
-        if self.input_capture.taken() {
+        if self.protocols.input_capture.taken() {
             self.seat_used();
             self.capture_motion(delta, time);
             return;
@@ -275,7 +275,7 @@ impl State {
         location: Point<f64, Logical>,
         time: InputTime,
     ) {
-        if self.input_capture.taken() {
+        if self.protocols.input_capture.taken() {
             self.seat_used();
             self.capture_motion(location - self.shell.pointer, time);
             return;
@@ -300,7 +300,7 @@ impl State {
     fn hot_corner_blocked(&self) -> bool {
         self.seat.pointer.is_grabbed()
             || !self.seat.pointer.pressed().is_empty()
-            || self.pressed_button.is_some()
+            || self.pointer.pressed_button.is_some()
             || self.seat.touch.holds_window()
             || self.seat.touch.grab().is_some()
             || self.overview_pressed()
@@ -320,11 +320,11 @@ impl State {
                     area.contains(at).then_some((index, area.loc))
                 })?;
         if (at.x - corner.x).max(at.y - corner.y) > CORNER_REARM {
-            self.hot_corner = HotCorner::default();
+            self.pointer.hot_corner = HotCorner::default();
             return None;
         }
         if self.hot_corner_blocked() {
-            self.hot_corner.disarm();
+            self.pointer.hot_corner.disarm();
             return None;
         }
         Some((index, corner))
@@ -336,7 +336,7 @@ impl State {
         };
         let pushed = (-past.x).max(0.0) + (-past.y).max(0.0);
         let cornered = at.x < corner.x + 1.0 && at.y < corner.y + 1.0;
-        if !self.hot_corner.armed
+        if !self.pointer.hot_corner.armed
             || !cornered
             || pushed == 0.0
             || !self.shell.desktop.behaviour.hot_corner
@@ -345,7 +345,7 @@ impl State {
         {
             return;
         }
-        let hot = &mut self.hot_corner;
+        let hot = &mut self.pointer.hot_corner;
         let now = Instant::now();
         if hot
             .since
@@ -387,7 +387,7 @@ impl State {
     /// drawn, which is when what is under it changes on screen.
     pub(crate) fn repick(&mut self) {
         if self.seat.pointer.is_grabbed()
-            || self.input_capture.taken()
+            || self.protocols.input_capture.taken()
             || self.active_locked_hit().is_some()
         {
             return;
@@ -404,21 +404,21 @@ impl State {
             return;
         }
         if state == ButtonState::Pressed {
-            self.super_tap = SuperTap::Up;
+            self.keys.super_tap = SuperTap::Up;
             if self.close_menus_elsewhere(self.shell.pointer, time)
                 || (!self.picking()
                     && (self.press_lost_stream(self.shell.pointer)
                         || self.press_rotate_button(self.shell.pointer)))
             {
-                self.closing_press = Some(button);
+                self.pointer.closing_press = Some(button);
                 return;
             }
             // Its release was lost, as it is when a device goes away.
-            if self.closing_press == Some(button) {
-                self.closing_press = None;
+            if self.pointer.closing_press == Some(button) {
+                self.pointer.closing_press = None;
             }
-        } else if self.closing_press == Some(button) {
-            self.closing_press = None;
+        } else if self.pointer.closing_press == Some(button) {
+            self.pointer.closing_press = None;
             return;
         }
         if self.switcher_shown() {
@@ -446,7 +446,7 @@ impl State {
                 }
             }
             ButtonState::Released => {
-                if let Some((id, pressed)) = self.pressed_button.take() {
+                if let Some((id, pressed)) = self.pointer.pressed_button.take() {
                     if self.titlebar_button_under(self.shell.pointer) == Some((id, pressed)) {
                         self.activate_button(id, pressed);
                     }
@@ -505,22 +505,22 @@ impl State {
             Some(AxisSource::Finger | AxisSource::Continuous)
         );
         let stopped = frame.stop.0 || frame.stop.1;
-        if self.client_scrolling && finger_or_continuous {
+        if self.pointer.client_scrolling && finger_or_continuous {
             if stopped {
-                self.client_scrolling = false;
+                self.pointer.client_scrolling = false;
             }
-            self.workspace_scroll = 0.0;
+            self.pointer.workspace_scroll = 0.0;
             self.pointer_axis(frame);
             self.pointer_frame();
             return;
         }
         if !finger_or_continuous {
-            self.client_scrolling = false;
+            self.pointer.client_scrolling = false;
         }
         // Over a client holding the shortcuts, Super and the wheel are its,
         // and Super and Control with it go between workspaces.
         if modifiers.logo && modifiers.ctrl && !self.locked() && !self.desktop_out_of_reach() {
-            self.super_tap = SuperTap::Up;
+            self.keys.super_tap = SuperTap::Up;
             if self.shortcuts_inhibited() && !self.shell.screen_loupe.active() {
                 self.scroll_workspaces(&frame);
             } else {
@@ -533,7 +533,7 @@ impl State {
             && !self.locked()
             && !self.desktop_out_of_reach()
         {
-            self.super_tap = SuperTap::Up;
+            self.keys.super_tap = SuperTap::Up;
             self.scroll_workspaces(&frame);
             return;
         }
@@ -548,9 +548,9 @@ impl State {
             self.overview_scroll(&frame);
             return;
         }
-        self.workspace_scroll = 0.0;
+        self.pointer.workspace_scroll = 0.0;
         if finger_or_continuous {
-            self.client_scrolling = !stopped;
+            self.pointer.client_scrolling = !stopped;
         }
         self.pointer_axis(frame);
         self.pointer_frame();
@@ -562,11 +562,11 @@ impl State {
             Some((across, down)) => f64::from(if down == 0 { across } else { down }) / 120.0,
             None => (if down == 0.0 { across } else { down }) / WORKSPACE_SCROLL,
         };
-        self.workspace_scroll += amount;
-        let steps = self.workspace_scroll.trunc();
-        self.workspace_scroll -= steps;
+        self.pointer.workspace_scroll += amount;
+        let steps = self.pointer.workspace_scroll.trunc();
+        self.pointer.workspace_scroll -= steps;
         if frame.stop.0 || frame.stop.1 {
-            self.workspace_scroll = 0.0;
+            self.pointer.workspace_scroll = 0.0;
         }
         let Some(row) = self.current_row() else {
             return;
@@ -760,17 +760,17 @@ impl State {
             return true;
         }
         if let Some(pressed) = self.titlebar_button_under(point) {
-            self.pressed_button = Some(pressed);
+            self.pointer.pressed_button = Some(pressed);
             return true;
         }
         let now = Instant::now();
-        match self.last_titlebar_click.take() {
+        match self.pointer.last_titlebar_click.take() {
             Some((clicked, at)) if clicked == id && now.duration_since(at) <= DOUBLE_CLICK => {
                 let maximized = self.shell.window(id).is_some_and(Window::maximized);
                 self.set_maximized(id, !maximized);
             }
             _ => {
-                self.last_titlebar_click = Some((id, now));
+                self.pointer.last_titlebar_click = Some((id, now));
                 self.start_move(id, Serial::next(), point, self.pointer_is_touch());
             }
         }
@@ -778,13 +778,14 @@ impl State {
     }
 
     pub(crate) fn pointer_is_touch(&self) -> bool {
-        self.touches
+        self.touch
+            .touches
             .values()
             .any(|finger| matches!(finger, crate::touch::Finger::Pointer))
     }
 
     fn press_reach(&self) -> i32 {
-        let finger = self.touches.values().any(|finger| {
+        let finger = self.touch.touches.values().any(|finger| {
             matches!(
                 finger,
                 crate::touch::Finger::Pointer | crate::touch::Finger::Untouched(_)
@@ -794,7 +795,7 @@ impl State {
     }
 
     fn pointed_at(&self, point: Point<f64, Logical>) -> (Option<SurfaceHit>, Option<Edges>) {
-        if self.input_capture.taken() || self.pointer_away {
+        if self.protocols.input_capture.taken() || self.pointer.pointer_away {
             return (None, None);
         }
         let edges = (!self.seat.pointer.is_grabbed())

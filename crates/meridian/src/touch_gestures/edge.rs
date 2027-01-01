@@ -229,7 +229,7 @@ impl State {
             self.tell_covered_layers();
             self.queue_frame();
         }
-        self.touch_gesture = Some(TouchGesture::Standing {
+        self.touch.touch_gesture = Some(TouchGesture::Standing {
             finger,
             at,
             dock_risen,
@@ -249,7 +249,7 @@ impl State {
     pub(super) fn arm_bottom_reveal(&mut self, output: &Output) {
         let until = Instant::now() + FULLSCREEN_BOTTOM_REVEALED;
         set_bottom_reveal(output, Some(until));
-        self.shell_actions.activate("reveal-dock");
+        self.runtime.shell_actions.activate("reveal-dock");
         self.feel(Feel::Edge);
         self.tell_covered_layers();
         self.queue_frame();
@@ -271,7 +271,7 @@ impl State {
     }
 
     pub(super) fn dismiss_dock_rise(&mut self) {
-        self.shell_actions.activate("dismiss-dock");
+        self.runtime.shell_actions.activate("dismiss-dock");
     }
 
     pub(super) fn dismiss_dock_rise_on(&mut self, output: &Output) {
@@ -310,7 +310,7 @@ impl State {
             };
             self.start_edge_away(motion, pending_edge, output, fullscreen_guard);
         } else if stands_in && !fullscreen_guard && along.abs() >= DECIDING && went > -DECIDING {
-            if let Some(TouchGesture::Pending(pending)) = self.touch_gesture.take() {
+            if let Some(TouchGesture::Pending(pending)) = self.touch.touch_gesture.take() {
                 self.disarm_pending(pending.timer);
             }
             self.stand_in_along(
@@ -333,7 +333,7 @@ impl State {
         output: Option<Output>,
         fullscreen_guard: bool,
     ) {
-        if let Some(TouchGesture::Pending(pending)) = self.touch_gesture.take() {
+        if let Some(TouchGesture::Pending(pending)) = self.touch.touch_gesture.take() {
             self.disarm_pending(pending.timer);
         }
         let EdgeMotion {
@@ -364,7 +364,7 @@ impl State {
             );
             return;
         }
-        self.touch_gesture = Some(match edge {
+        self.touch.touch_gesture = Some(match edge {
             Edge::Top => self.swiped_down(finger, start),
             Edge::Bottom | Edge::Left | Edge::Right => {
                 let Some(output) = output else {
@@ -388,14 +388,14 @@ impl State {
 
     fn pull_keys(&mut self, finger: u32, edge: Edge, at: Point<f64, Logical>, time: InputTime) {
         let Some(output) = self.output_at(at) else {
-            self.touch_gesture = Some(TouchGesture::Spent);
+            self.touch.touch_gesture = Some(TouchGesture::Spent);
             return;
         };
         self.release_menus(time);
         let origin = output_area(&output).loc.to_f64();
         let within = Point::from((at.x - origin.x, at.y - origin.y));
         self.keys_pull_begin(output.clone(), edge == Edge::Left, within);
-        self.touch_gesture = Some(TouchGesture::Keys { finger, output });
+        self.touch.touch_gesture = Some(TouchGesture::Keys { finger, output });
     }
 
     fn swiped_down(&mut self, finger: u32, start: Point<f64, Logical>) -> TouchGesture {
@@ -414,7 +414,7 @@ impl State {
                 felt: false,
             }
         } else {
-            self.shell_actions.activate("connectivity-shelf");
+            self.runtime.shell_actions.activate("connectivity-shelf");
             self.feel(Feel::Edge);
             TouchGesture::Spent
         }
@@ -431,7 +431,7 @@ impl State {
             height,
             felt,
             ..
-        }) = self.touch_gesture.as_mut()
+        }) = self.touch.touch_gesture.as_mut()
         {
             let (output, down) = (output.clone(), (at.y - start.y) / height.max(1.0));
             let crossed = !*felt && down >= BAR_REVEAL_SHARE;
@@ -450,7 +450,7 @@ impl State {
     fn dock_rises(&mut self, start: Point<f64, Logical>, at: Point<f64, Logical>, time: InputTime) {
         if self.desktop_out_of_reach() {
             if let Some(TouchGesture::Rising { output, .. }) =
-                self.touch_gesture.replace(TouchGesture::Spent)
+                self.touch.touch_gesture.replace(TouchGesture::Spent)
             {
                 self.dismiss_dock_rise_on(&output);
             }
@@ -465,7 +465,7 @@ impl State {
             rise: saved_rise,
             fullscreen_guard,
             ..
-        }) = self.touch_gesture.as_mut()
+        }) = self.touch.touch_gesture.as_mut()
         else {
             return;
         };
@@ -477,7 +477,7 @@ impl State {
         let (finger, edge, output, zone, fullscreen_guard) =
             (*finger, *edge, output.clone(), *zone, *fullscreen_guard);
         if rise > zone {
-            if let Some(TouchGesture::Rising { dock, .. }) = self.touch_gesture.as_mut() {
+            if let Some(TouchGesture::Rising { dock, .. }) = self.touch.touch_gesture.as_mut() {
                 *dock = true;
             }
             let motion = EdgeMotion {
@@ -488,7 +488,8 @@ impl State {
             };
             self.dock_crossed_zone(motion, edge, &output, zone, fullscreen_guard);
         } else if dock_on(&output).is_some_and(|present| present.hidden) {
-            self.shell_actions
+            self.runtime
+                .shell_actions
                 .activate_with("dock-risen", Some(meridian_loop::bus::owned(rise.max(0.0))));
         }
     }
@@ -510,7 +511,8 @@ impl State {
         // part of the way open as the dock went out. Anchor at at.x with
         // Along::Opening locked so horizontal thumb drift stays in the overview.
         if self.stands_in() && edge == Edge::Bottom {
-            self.shell_actions
+            self.runtime
+                .shell_actions
                 .activate_with("dock-risen", Some(meridian_loop::bus::owned(zone)));
             let past_dock = Point::from((motion.at.x, motion.start.y - zone));
             if !self.stand_in_along(
@@ -524,7 +526,7 @@ impl State {
                 self.dismiss_dock_rise();
             }
         } else {
-            self.shell_actions.activate("reveal-dock");
+            self.runtime.shell_actions.activate("reveal-dock");
         }
     }
 
@@ -539,7 +541,7 @@ impl State {
             if fullscreen_guard {
                 self.arm_bottom_reveal(output);
             } else {
-                self.shell_actions.activate("reveal-dock");
+                self.runtime.shell_actions.activate("reveal-dock");
                 self.feel(Feel::Edge);
             }
         } else {
@@ -560,7 +562,8 @@ impl State {
         if !already_aside {
             self.show_desktop_on(output);
         }
-        self.subscribers
+        self.control_state
+            .subscribers
             .retain_mut(|subscriber| subscriber.tell(&Event::Home));
     }
 }

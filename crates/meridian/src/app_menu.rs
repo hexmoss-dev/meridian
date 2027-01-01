@@ -91,30 +91,34 @@ impl AppMenus {
 
 impl State {
     pub(crate) fn publish_app_menus(&mut self) {
-        if self.app_menus.menus.is_empty()
-            && self.app_menus.output_hosts.is_empty()
-            && self.app_menus.window_hosts.is_empty()
+        if self.protocols.app_menus.menus.is_empty()
+            && self.protocols.app_menus.output_hosts.is_empty()
+            && self.protocols.app_menus.window_hosts.is_empty()
         {
             return;
         }
         let outputs = &self.shell.outputs;
-        self.app_menus
+        self.protocols
+            .app_menus
             .output_hosts
             .retain(|host| host.resource.is_alive() && outputs.contains(&host.output));
-        self.app_menus
+        self.protocols
+            .app_menus
             .window_hosts
             .retain(|host| host.resource.is_alive() && self.shell.window(host.window).is_some());
-        self.app_menus
+        self.protocols
+            .app_menus
             .menus
             .retain(|entry| entry.resource.is_alive() && self.shell.window(entry.window).is_some());
 
         let active_states: Vec<bool> = self
+            .protocols
             .app_menus
             .menus
             .iter()
             .map(|entry| self.app_menu_active_for(entry.window))
             .collect();
-        for (entry, active) in self.app_menus.menus.iter_mut().zip(active_states) {
+        for (entry, active) in self.protocols.app_menus.menus.iter_mut().zip(active_states) {
             if entry.told_active != Some(active) {
                 entry.told_active = Some(active);
                 entry.resource.active(u32::from(active));
@@ -164,11 +168,11 @@ impl State {
 
     fn app_menu_active_for(&self, window: WindowId) -> bool {
         self.window_primary_output(window)
-            .is_some_and(|output| self.app_menus.has_output_host(&output))
+            .is_some_and(|output| self.protocols.app_menus.has_output_host(&output))
     }
 
     fn broadcast_snapshot(&mut self, window: WindowId) {
-        let Some((generation, payload)) = self.app_menus.by_window(window).map(|entry| {
+        let Some((generation, payload)) = self.protocols.app_menus.by_window(window).map(|entry| {
             let payload = entry
                 .snapshot
                 .as_ref()
@@ -177,7 +181,7 @@ impl State {
         }) else {
             return;
         };
-        for host in &mut self.app_menus.window_hosts {
+        for host in &mut self.protocols.app_menus.window_hosts {
             if host.window != window || !host.resource.is_alive() {
                 continue;
             }
@@ -202,7 +206,7 @@ impl State {
         if !win.mapped || !win.activated {
             return;
         }
-        let Some(entry) = self.app_menus.by_window(window) else {
+        let Some(entry) = self.protocols.app_menus.by_window(window) else {
             return;
         };
         if top_item_id != 0
@@ -218,6 +222,7 @@ impl State {
         };
         let output_name = primary.name();
         let clients: Vec<ClientId> = self
+            .protocols
             .app_menus
             .output_hosts
             .iter()
@@ -227,7 +232,7 @@ impl State {
         if clients.is_empty() {
             return;
         }
-        for host in &self.app_menus.window_hosts {
+        for host in &self.protocols.app_menus.window_hosts {
             if host.window == window && host.resource.is_alive() && clients.contains(&host.client) {
                 host.resource
                     .open_menu(top_item_id, serial, output_name.clone());
@@ -288,6 +293,7 @@ impl Requests<MeridianAppMenuManagerV1> for Manager {
             return;
         };
         if state
+            .protocols
             .app_menus
             .menus
             .iter()
@@ -303,7 +309,7 @@ impl Requests<MeridianAppMenuManagerV1> for Manager {
         let menu = data_init.init(id, MenuData);
         let active = state.app_menu_active_for(window);
         menu.active(u32::from(active));
-        state.app_menus.menus.push(AppMenuEntry {
+        state.protocols.app_menus.menus.push(AppMenuEntry {
             resource: menu,
             window,
             pending: Vec::new(),
@@ -319,7 +325,7 @@ struct MenuData;
 
 impl State {
     fn append_app_menu_chunk(&mut self, resource: &MeridianAppMenuV1, data: &[u8]) {
-        let Some(entry) = self.app_menus.entry_mut(resource) else {
+        let Some(entry) = self.protocols.app_menus.entry_mut(resource) else {
             return;
         };
         if entry
@@ -344,7 +350,7 @@ impl State {
         revision: u32,
         data: &[u8],
     ) {
-        let Some(entry) = self.app_menus.entry_mut(resource) else {
+        let Some(entry) = self.protocols.app_menus.entry_mut(resource) else {
             return;
         };
         let mut assembled = std::mem::take(&mut entry.pending);
@@ -392,6 +398,7 @@ impl State {
         serial: u32,
     ) {
         let Some(window) = self
+            .protocols
             .app_menus
             .menus
             .iter()
@@ -433,6 +440,7 @@ impl Requests<MeridianAppMenuV1> for MenuData {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianAppMenuV1) {
         let Some(pos) = state
+            .protocols
             .app_menus
             .menus
             .iter()
@@ -440,10 +448,10 @@ impl Requests<MeridianAppMenuV1> for MenuData {
         else {
             return;
         };
-        let removed = state.app_menus.menus.remove(pos);
+        let removed = state.protocols.app_menus.menus.remove(pos);
         if removed.snapshot.is_some() {
             let next_gen = removed.generation.wrapping_add(1);
-            for host in &mut state.app_menus.window_hosts {
+            for host in &mut state.protocols.app_menus.window_hosts {
                 if host.window == removed.window && host.resource.is_alive() {
                     host.told_generation = next_gen;
                     send_host_snapshot(&host.resource, 0, &[]);
@@ -493,7 +501,7 @@ impl Requests<MeridianAppMenuHostV1> for Host {
                     return;
                 }
                 if let Some(resolved) = Output::from_resource(&output) {
-                    state.app_menus.output_hosts.push(OutputHost {
+                    state.protocols.app_menus.output_hosts.push(OutputHost {
                         resource: host_output,
                         output: resolved,
                         client: client.id(),
@@ -510,13 +518,13 @@ impl Requests<MeridianAppMenuHostV1> for Host {
                 let host_window = data_init.init(id, WindowHostData(window));
                 if let Some(window) = window {
                     let mut told_generation = 0;
-                    if let Some(entry) = state.app_menus.by_window(window) {
+                    if let Some(entry) = state.protocols.app_menus.by_window(window) {
                         told_generation = entry.generation;
                         if let Some(snap) = &entry.snapshot {
                             send_host_snapshot(&host_window, snap.revision, &snap.bytes);
                         }
                     }
-                    state.app_menus.window_hosts.push(WindowHost {
+                    state.protocols.app_menus.window_hosts.push(WindowHost {
                         resource: host_window,
                         window,
                         client: client.id(),
@@ -546,6 +554,7 @@ impl Requests<MeridianAppMenuOutputV1> for OutputHostData {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianAppMenuOutputV1) {
         state
+            .protocols
             .app_menus
             .output_hosts
             .retain(|host| host.resource != *resource);
@@ -575,7 +584,7 @@ impl Requests<MeridianAppMenuWindowV1> for WindowHostData {
         if state.shell.window(window).is_none() {
             return;
         }
-        let Some(entry) = state.app_menus.by_window(window) else {
+        let Some(entry) = state.protocols.app_menus.by_window(window) else {
             return;
         };
         match request {
@@ -611,6 +620,7 @@ impl Requests<MeridianAppMenuWindowV1> for WindowHostData {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianAppMenuWindowV1) {
         state
+            .protocols
             .app_menus
             .window_hosts
             .retain(|host| host.resource != *resource);

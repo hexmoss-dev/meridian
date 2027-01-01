@@ -193,6 +193,7 @@ fn step<T>(step_tx: &mpsc::Sender<T>, go_rx: &mpsc::Receiver<()>, value: T) -> b
 
 fn receiver_count(state: &State) -> usize {
     state
+        .protocols
         .input_capture
         .sessions
         .values()
@@ -265,16 +266,16 @@ fn sessions_are_capped_and_inert_sessions_fail_cleanly() {
     let worker = thread::spawn(move || drive_session_caps(client_end, &step_tx, &go_rx));
 
     let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.input_capture.sessions.len(), SESSION_LIMIT);
+    assert_eq!(state.protocols.input_capture.sessions.len(), SESSION_LIMIT);
     go_tx.send(()).expect("continue");
 
     let (failed, done, refused) = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.input_capture.sessions.len(), SESSION_LIMIT);
+    assert_eq!(state.protocols.input_capture.sessions.len(), SESSION_LIMIT);
     assert_eq!((failed, done, refused), (1, 1, vec![7]));
     go_tx.send(()).expect("continue");
 
     let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.input_capture.sessions.len(), SESSION_LIMIT);
+    assert_eq!(state.protocols.input_capture.sessions.len(), SESSION_LIMIT);
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }
@@ -323,6 +324,7 @@ fn pending_barriers_are_capped_and_excess_barriers_are_refused() {
 
     let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
     let session = state
+        .protocols
         .input_capture
         .sessions
         .values()
@@ -333,6 +335,7 @@ fn pending_barriers_are_capped_and_excess_barriers_are_refused() {
 
     let (done, refused) = recv_turn(&mut state, &mut event_loop, &step_rx);
     let session = state
+        .protocols
         .input_capture
         .sessions
         .values()
@@ -346,6 +349,7 @@ fn pending_barriers_are_capped_and_excess_barriers_are_refused() {
 
     let (done, refused) = recv_turn(&mut state, &mut event_loop, &step_rx);
     let session = state
+        .protocols
         .input_capture
         .sessions
         .values()
@@ -513,7 +517,7 @@ fn last_receiver_disconnect_while_active_releases_capture() {
     let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
     assert_eq!(receiver_count(&state), 1);
     assert!(state.cross_barriers((120.0, 64.0).into(), (135.0, 64.0).into()));
-    assert!(state.input_capture.taken());
+    assert!(state.protocols.input_capture.taken());
     assert_eq!(
         state.shell.cursor.shown(),
         crate::cursor::CursorImage::Hidden
@@ -531,7 +535,7 @@ fn last_receiver_disconnect_while_active_releases_capture() {
             .turn(&mut event_loop, Some(Duration::from_millis(5)))
             .expect("turn");
     }
-    assert!(!state.input_capture.taken());
+    assert!(!state.protocols.input_capture.taken());
     assert_ne!(
         state.shell.cursor.shown(),
         crate::cursor::CursorImage::Hidden
@@ -562,7 +566,7 @@ fn barrier_crossing_blocked_while_button_held_and_pre_capture_release_passes_thr
         time,
     );
     assert!(!state.cross_barriers((120.0, 64.0).into(), (135.0, 64.0).into()));
-    assert!(!state.input_capture.taken());
+    assert!(!state.protocols.input_capture.taken());
 
     state.pointer_button_motion(
         crate::pointer::BTN_LEFT,
@@ -571,7 +575,7 @@ fn barrier_crossing_blocked_while_button_held_and_pre_capture_release_passes_thr
         time,
     );
     assert!(state.cross_barriers((120.0, 64.0).into(), (135.0, 64.0).into()));
-    assert!(state.input_capture.taken());
+    assert!(state.protocols.input_capture.taken());
     assert!(!state.capture_button(crate::pointer::BTN_LEFT, false, time));
     assert!(state.capture_button(crate::pointer::BTN_LEFT, true, time));
     assert!(state.capture_button(crate::pointer::BTN_LEFT, false, time));
@@ -595,10 +599,10 @@ fn vt_pause_releases_active_input_capture() {
 
     let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
     assert!(state.cross_barriers((120.0, 64.0).into(), (135.0, 64.0).into()));
-    assert!(state.input_capture.taken());
+    assert!(state.protocols.input_capture.taken());
 
     state.pause_session_input();
-    assert!(!state.input_capture.taken());
+    assert!(!state.protocols.input_capture.taken());
     assert_ne!(
         state.shell.cursor.shown(),
         crate::cursor::CursorImage::Hidden

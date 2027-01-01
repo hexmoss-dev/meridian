@@ -122,15 +122,15 @@ pub fn create_global(display: &DisplayHandle) {
 
 impl State {
     pub(crate) fn add_pointer(&mut self) {
-        if self.pointers == 0 {
+        if self.pointer.pointers == 0 {
             self.seat.set_pointer(true);
         }
-        self.pointers += 1;
+        self.pointer.pointers += 1;
     }
 
     pub(crate) fn remove_pointer(&mut self) {
-        self.pointers = self.pointers.saturating_sub(1);
-        if self.pointers == 0 {
+        self.pointer.pointers = self.pointer.pointers.saturating_sub(1);
+        if self.pointer.pointers == 0 {
             self.rest_pointer();
             self.put_pointer_away(self::events::InputTime::now());
             self.seat.set_pointer(false);

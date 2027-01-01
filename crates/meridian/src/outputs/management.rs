@@ -265,6 +265,7 @@ impl Head {
 impl State {
     pub(crate) fn publish_outputs(&mut self) {
         let displays = self
+            .protocols
             .heads
             .iter()
             .map(|head| {
@@ -298,7 +299,7 @@ impl State {
                 (output.clone(), described)
             })
             .collect();
-        self.output_management.publish(displays);
+        self.protocols.output_management.publish(displays);
         self.hdr_refresh();
     }
 }
@@ -316,7 +317,7 @@ impl Binds<ZwlrOutputManagerV1> for ManagerGlobal {
         data_init: &mut DataInit<'_, State>,
     ) {
         let manager = data_init.init(resource, ManagerData);
-        let management = &mut state.output_management;
+        let management = &mut state.protocols.output_management;
         for listed in &mut management.listed {
             listed.heads.extend(announce(
                 display,
@@ -360,6 +361,7 @@ impl Requests<ZwlrOutputManagerV1> for ManagerData {
             }
             zwlr_output_manager_v1::Request::Stop => {
                 state
+                    .protocols
                     .output_management
                     .managers
                     .retain(|manager| manager != resource);
@@ -371,6 +373,7 @@ impl Requests<ZwlrOutputManagerV1> for ManagerData {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrOutputManagerV1) {
         state
+            .protocols
             .output_management
             .managers
             .retain(|manager| manager != resource);
@@ -393,7 +396,7 @@ impl Requests<ZwlrOutputHeadV1> for HeadData {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrOutputHeadV1) {
-        for listed in &mut state.output_management.listed {
+        for listed in &mut state.protocols.output_management.listed {
             listed.heads.retain(|head| head.resource != *resource);
         }
     }
@@ -495,11 +498,11 @@ impl Requests<ZwlrOutputConfigurationV1> for ConfigurationData {
             Request::Apply | Request::Test => {
                 pending.used = true;
                 self.used.store(true, Ordering::Release);
-                if self.serial != state.output_management.serial {
+                if self.serial != state.protocols.output_management.serial {
                     resource.cancelled();
                     return;
                 }
-                let every = state.heads.iter().all(|head| {
+                let every = state.protocols.heads.iter().all(|head| {
                     pending
                         .displays
                         .iter()

@@ -82,11 +82,11 @@ impl State {
         if !self.backend.showing() || self.backend.gpu().renderer.device_lost() {
             return None;
         }
-        self.idle_warming.due()
+        self.pacing.idle_warming.due()
     }
 
     pub(super) fn any_output_needs_frosted(&self) -> bool {
-        if !self.idle_warming.enabled() {
+        if !self.pacing.idle_warming.enabled() {
             return false;
         }
         let frost = self.wallpaper_frost();
@@ -124,27 +124,27 @@ impl State {
     }
 
     pub(in crate::state) fn step_idle_warming(&mut self, now: Instant) {
-        if !self.idle_warming.ready(now)
+        if !self.pacing.idle_warming.ready(now)
             || !self.backend.showing()
             || self.backend.gpu().renderer.device_lost()
         {
             return;
         }
-        if frame_imminent(self.frame_asked, self.next_frame, now) {
-            self.idle_warming.defer(now);
+        if frame_imminent(self.pacing.frame_asked, self.pacing.next_frame, now) {
+            self.pacing.idle_warming.defer(now);
             return;
         }
         self.backend.gpu_mut().renderer.cleanup();
         self.take_gpu_time();
         if self.keeps_moving() {
-            self.idle_warming.defer(now);
+            self.pacing.idle_warming.defer(now);
             return;
         }
         if let Some(keep_going) = self.warm_one_wallpaper() {
             if keep_going {
-                self.idle_warming.defer(now);
+                self.pacing.idle_warming.defer(now);
             } else {
-                self.idle_warming.finish();
+                self.pacing.idle_warming.finish();
             }
             return;
         }
@@ -154,13 +154,13 @@ impl State {
             .renderer
             .warm_shared_block(WARM_HEAP_BYTES)
         {
-            Ok(true) => self.idle_warming.defer(now),
-            Ok(false) => self.idle_warming.finish(),
+            Ok(true) => self.pacing.idle_warming.defer(now),
+            Ok(false) => self.pacing.idle_warming.finish(),
             Err(error) => {
                 if !error.is_device_lost() {
                     tracing::warn!("could not warm GPU image memory: {error}");
                 }
-                self.idle_warming.finish();
+                self.pacing.idle_warming.finish();
             }
         }
     }

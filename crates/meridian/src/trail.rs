@@ -138,7 +138,7 @@ impl State {
             .and_then(|output| self.backend.next_refresh(&output, now))
             .map_or(now, |(at, _, _)| at);
         let at = (!unfill)
-            .then(|| self.trail.at(now, shown, real))
+            .then(|| self.pacing.trail.at(now, shown, real))
             .flatten()
             .filter(|&at| at != real);
         // A window on its way somewhere, or held where the drag does not
@@ -159,7 +159,7 @@ impl State {
             .log_event("drag", format_args!("x={:.1} y={:.1}", drawn.x, drawn.y));
         let (at, location) = moved?;
         self.shell.pointer = at;
-        if let Some(settles) = self.trail.settles_at() {
+        if let Some(settles) = self.pacing.trail.settles_at() {
             self.frame_at(settles);
         }
         Some(Resampled {

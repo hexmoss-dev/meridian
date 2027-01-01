@@ -28,7 +28,7 @@ impl State {
             self.eis_release(device);
             device.device.remove();
         }
-        let Some(held) = self.eis.sessions.get(&session) else {
+        let Some(held) = self.protocols.eis.sessions.get(&session) else {
             return;
         };
         let windows: Vec<(String, String)> = held
@@ -82,7 +82,7 @@ impl State {
         kind: Kind,
         window: Option<(String, String)>,
     ) -> Option<Device> {
-        let held = self.eis.sessions.get(&session)?;
+        let held = self.protocols.eis.sessions.get(&session)?;
         let connected = held.connections.iter().find(|held| held.id == id)?;
         let seat = connected.seat.as_ref()?;
         let bound = connected.bound;
@@ -109,7 +109,7 @@ impl State {
                 let (identifier, mapping) = window.as_ref()?;
                 let window = self
                     .shell
-                    .window(self.toplevels.window_by_identifier(identifier)?)
+                    .window(self.protocols.toplevels.window_by_identifier(identifier)?)
                     .filter(|window| window.mapped)?;
                 let geometry = window.geometry().size;
                 size = (geometry.w, geometry.h);
@@ -238,7 +238,7 @@ impl State {
         let Some(id) = device
             .window
             .as_deref()
-            .and_then(|identifier| self.toplevels.window_by_identifier(identifier))
+            .and_then(|identifier| self.protocols.toplevels.window_by_identifier(identifier))
         else {
             return false;
         };
@@ -254,7 +254,7 @@ impl State {
         match device.kind {
             Kind::Outputs => {
                 let at = at + device.origin.to_f64();
-                let held = self.eis.sessions.get(&session)?;
+                let held = self.protocols.eis.sessions.get(&session)?;
                 self.shell
                     .outputs
                     .iter()
@@ -270,6 +270,7 @@ impl State {
             }
             Kind::Window => {
                 let id = self
+                    .protocols
                     .toplevels
                     .window_by_identifier(device.window.as_deref()?)?;
                 let window = self.shell.window(id)?;
@@ -289,6 +290,7 @@ impl State {
 
     pub(crate) fn eis_outputs_changed(&mut self) {
         let stale: Vec<(SessionId, ConnectionId)> = self
+            .protocols
             .eis
             .sessions
             .iter()
@@ -329,7 +331,7 @@ impl State {
 
     pub(crate) fn eis_windows_changed(&mut self) {
         let mut stale = Vec::new();
-        for (&session, held) in &self.eis.sessions {
+        for (&session, held) in &self.protocols.eis.sessions {
             for connected in &held.connections {
                 let changed = connected.devices.iter().any(|device| {
                     if device.kind != Kind::Window {
@@ -338,7 +340,9 @@ impl State {
                     let window = device
                         .window
                         .as_deref()
-                        .and_then(|identifier| self.toplevels.window_by_identifier(identifier))
+                        .and_then(|identifier| {
+                            self.protocols.toplevels.window_by_identifier(identifier)
+                        })
                         .and_then(|window| self.shell.window(window))
                         .filter(|window| window.mapped);
                     match window {
@@ -369,6 +373,7 @@ impl State {
 
     pub(crate) fn eis_keymap_changed(&mut self) {
         let targets: Vec<(SessionId, ConnectionId)> = self
+            .protocols
             .eis
             .sessions
             .iter()

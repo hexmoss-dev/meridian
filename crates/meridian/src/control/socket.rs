@@ -452,7 +452,7 @@ fn subscribe(
         );
         return;
     }
-    state.subscribers.retain(Subscriber::is_open);
+    state.control_state.subscribers.retain(Subscriber::is_open);
     let Some(subscription_slot) =
         CountedSlot::try_acquire(subscriptions, MAX_SUBSCRIBERS_PER_CONNECTION)
     else {
@@ -464,7 +464,7 @@ fn subscribe(
         );
         return;
     };
-    if state.subscribers.len() >= MAX_SUBSCRIBERS {
+    if state.control_state.subscribers.len() >= MAX_SUBSCRIBERS {
         writer.send(
             &text::encode(&Response::error(format!(
                 "too many event subscribers (limit {MAX_SUBSCRIBERS})"
@@ -496,7 +496,7 @@ fn subscribe(
         }
     }
     if ok {
-        state.subscribers.push(subscriber);
+        state.control_state.subscribers.push(subscriber);
     }
 }
 

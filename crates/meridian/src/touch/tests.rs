@@ -55,32 +55,32 @@ fn single_slot_cancel_preserves_other_slots_in_finger_places() {
     assert!(state.touch_gesture_pending());
 
     state.touch_cancelled(1);
-    assert!(!state.finger_places.contains_key(&1));
-    assert!(state.finger_places.contains_key(&2));
+    assert!(!state.touch.finger_places.contains_key(&1));
+    assert!(state.touch.finger_places.contains_key(&2));
     assert!(state.touch_gesture_pending());
 
     state.touch_down(3, (300.0, 100.0).into(), now);
     state.touch_down(4, (400.0, 100.0).into(), now);
     state.touch_frame();
     assert!(matches!(
-        state.touch_gesture,
+        state.touch.touch_gesture,
         Some(crate::touch_gestures::TouchGesture::Fingers(_))
     ));
 
     state.touch_cancelled(2);
-    assert!(!state.finger_places.contains_key(&2));
-    assert!(state.finger_places.contains_key(&3));
-    assert!(state.finger_places.contains_key(&4));
+    assert!(!state.touch.finger_places.contains_key(&2));
+    assert!(state.touch.finger_places.contains_key(&3));
+    assert!(state.touch.finger_places.contains_key(&4));
     assert!(matches!(
-        state.touch_gesture,
+        state.touch.touch_gesture,
         Some(crate::touch_gestures::TouchGesture::Spent)
     ));
 
     state.touch_up(3, now);
     state.touch_up(4, now);
     state.touch_frame();
-    assert!(state.finger_places.is_empty());
-    assert!(state.touch_gesture.is_none());
+    assert!(state.touch.finger_places.is_empty());
+    assert!(state.touch.touch_gesture.is_none());
 }
 
 fn headless_state() -> (EventLoop<'static, State>, State) {
@@ -126,8 +126,8 @@ fn flush_touch_frame_preserves_motion_before_up_and_handles_slot_reuse() {
     state.touch_down(1, (120.0, 120.0).into(), later);
     state.touch_up(1, later);
     state.touch_frame();
-    assert!(state.finger_places.is_empty());
-    assert!(state.touch_gesture.is_none());
+    assert!(state.touch.finger_places.is_empty());
+    assert!(state.touch.touch_gesture.is_none());
 }
 
 #[test]
@@ -139,25 +139,25 @@ fn mid_frame_cancel_keeps_new_fingers_out_of_spent_and_unframed_cancel_retains_p
     state.touch_down(1, (100.0, 100.0).into(), now);
     state.touch_down(2, (200.0, 100.0).into(), now);
     state.touch_cancelled(1);
-    assert_eq!(state.pending_touch_frame.len(), 1);
-    assert_eq!(state.pending_touch_frame[0].id(), 2);
+    assert_eq!(state.touch.pending_touch_frame.len(), 1);
+    assert_eq!(state.touch.pending_touch_frame[0].id(), 2);
     state.touch_frame();
-    assert!(!state.finger_places.contains_key(&1));
-    assert!(state.finger_places.contains_key(&2));
+    assert!(!state.touch.finger_places.contains_key(&1));
+    assert!(state.touch.finger_places.contains_key(&2));
 
     // Cancelling an already-down slot mid-frame must not combine with new Downs into Spent.
     state.touch_down(3, (300.0, 100.0).into(), now);
     state.touch_down(4, (400.0, 100.0).into(), now);
     state.touch_cancelled(2);
-    assert!(!state.finger_places.contains_key(&2));
-    assert!(state.finger_places.contains_key(&3));
-    assert!(state.finger_places.contains_key(&4));
+    assert!(!state.touch.finger_places.contains_key(&2));
+    assert!(state.touch.finger_places.contains_key(&3));
+    assert!(state.touch.finger_places.contains_key(&4));
     assert!(
         state.touch_gesture_pending(),
         "new fingers swallowed into {:?}",
-        state.touch_gesture
+        state.touch.touch_gesture
     );
-    assert!(state.pending_touch_frame.is_empty());
+    assert!(state.touch.pending_touch_frame.is_empty());
 }
 
 #[test]
@@ -176,12 +176,12 @@ fn single_finger_edge_gesture_transitions_to_spent_when_extra_fingers_remain() {
     state.touch_up(1, now);
     state.touch_frame();
     assert!(matches!(
-        state.touch_gesture,
+        state.touch.touch_gesture,
         Some(crate::touch_gestures::TouchGesture::Spent)
     ));
     state.touch_up(2, now);
     state.touch_frame();
-    assert!(state.touch_gesture.is_none());
+    assert!(state.touch.touch_gesture.is_none());
 
     // End via cancel while an extra swallowed finger stays down.
     state.touch_down(1, (400.0, 595.0).into(), now);
@@ -192,12 +192,12 @@ fn single_finger_edge_gesture_transitions_to_spent_when_extra_fingers_remain() {
     state.touch_frame();
     state.touch_cancelled(1);
     assert!(matches!(
-        state.touch_gesture,
+        state.touch.touch_gesture,
         Some(crate::touch_gestures::TouchGesture::Spent)
     ));
     state.touch_up(2, now);
     state.touch_frame();
-    assert!(state.touch_gesture.is_none());
+    assert!(state.touch.touch_gesture.is_none());
 }
 
 #[test]
@@ -207,17 +207,17 @@ fn batch_cancel_drops_queued_sibling_slots_before_flushing() {
 
     state.touch_down(1, (100.0, 100.0).into(), now);
     state.touch_frame();
-    assert!(state.finger_places.contains_key(&1));
+    assert!(state.touch.finger_places.contains_key(&1));
 
     state.touch_down(2, (200.0, 100.0).into(), now);
     state.touch_down(3, (300.0, 100.0).into(), now);
     state.touch_down(4, (400.0, 100.0).into(), now);
     state.touch_cancelled_many(&[1, 2, 3]);
 
-    assert!(!state.finger_places.contains_key(&1));
-    assert!(!state.finger_places.contains_key(&2));
-    assert!(!state.finger_places.contains_key(&3));
-    assert!(state.finger_places.contains_key(&4));
+    assert!(!state.touch.finger_places.contains_key(&1));
+    assert!(!state.touch.finger_places.contains_key(&2));
+    assert!(!state.touch.finger_places.contains_key(&3));
+    assert!(state.touch.finger_places.contains_key(&4));
     assert!(state.touch_gesture_pending());
-    assert!(state.pending_touch_frame.is_empty());
+    assert!(state.touch.pending_touch_frame.is_empty());
 }

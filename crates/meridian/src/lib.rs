@@ -156,7 +156,7 @@ pub fn run(config: &Config) -> anyhow::Result<u8> {
         .clone()
         .or_else(|| control_socket(&socket))
         .context("no runtime directory for the control socket")?;
-    state.control = Some(
+    state.control_state.control = Some(
         ControlSocket::listen(&control, &event_loop.handle())
             .with_context(|| format!("listening on {}", control.display()))?,
     );
@@ -174,9 +174,9 @@ pub fn run(config: &Config) -> anyhow::Result<u8> {
     if config.x11 {
         state.open_x11();
     }
-    state.session = config
+    state.runtime.session = config
         .desktop_session
-        .then(|| DesktopSession::start(&mut state.environment, state.spawner.as_ref()));
+        .then(|| DesktopSession::start(&mut state.environment, state.runtime.spawner.as_ref()));
     // The settings were first followed before there was a session.
     state.follow_accent();
     match &config.startup {
@@ -185,15 +185,15 @@ pub fn run(config: &Config) -> anyhow::Result<u8> {
         None => {}
     }
     let ran = state.run(&mut event_loop);
-    let goodbye =
-        (state.sounds && ran.is_ok()).then(|| sounds::play(&state.environment, "desktop-logout"));
+    let goodbye = (state.runtime.sounds && ran.is_ok())
+        .then(|| sounds::play(&state.environment, "desktop-logout"));
     if let Some(vt) = config.login_vt {
         state.go_under_curtain(&mut event_loop);
         state.leave_for(vt, &mut event_loop);
     }
     state.keep_screen_time();
     state.remember_window_sizes();
-    if let Some(session) = state.session.take() {
+    if let Some(session) = state.runtime.session.take() {
         session.end();
     }
     if let Some(goodbye) = goodbye {

@@ -162,7 +162,7 @@ impl State {
                 if device.has_capability(DeviceCapability::TabletTool)
                     && device.config_calibration_has_matrix()
                 {
-                    self.display_pens.insert(id);
+                    self.touch.display_pens.insert(id);
                 }
                 self.device_added(&device);
             }
@@ -174,7 +174,7 @@ impl State {
     }
 
     fn input_device_gone(&mut self, device: &libinput::Device) {
-        self.display_pens.remove(device.sysname());
+        self.touch.display_pens.remove(device.sysname());
         self.device_removed(device);
     }
 
@@ -228,7 +228,7 @@ impl State {
         self.give_input_back(None);
         let time = InputTime::now();
         self.shell.snapping = None;
-        self.pressed_button = None;
+        self.pointer.pressed_button = None;
         self.let_snap_layouts_go();
         self.release_held_keys(time);
         self.close_switcher(false);
@@ -276,7 +276,7 @@ impl State {
         if starting {
             return;
         }
-        self.waking.resumed(InputTime::now());
+        self.keys.waking.resumed(InputTime::now());
         if !self.in_front() || self.tty().is_none() {
             return;
         }

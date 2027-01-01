@@ -136,7 +136,7 @@ impl State {
     }
 
     pub(crate) fn inject_pen(&mut self, action: PenAction) -> Response {
-        if self.stream_session.is_some() {
+        if self.runtime.stream_session.is_some() {
             self.input_at_pc();
             return Response::Done;
         }
@@ -169,7 +169,7 @@ impl State {
     }
 
     fn pen_at(&self, event: &(impl TabletToolEventTrait + EventTrait)) -> Point<f64, Logical> {
-        if self.display_pens.contains(event.device().sysname())
+        if self.touch.display_pens.contains(event.device().sysname())
             && let Some(at) = self.touched_at((event.x_transformed(1), event.y_transformed(1)))
         {
             return at;
@@ -198,7 +198,7 @@ impl State {
         if self.pen_suppressed_dark() {
             return;
         }
-        self.pen.tool = Some(*tool);
+        self.touch.pen.tool = Some(*tool);
         self.tool_near(tool, tablet);
         self.pointer_device_used();
         self.pointer_moved(at, time);
@@ -213,7 +213,7 @@ impl State {
         self.pointer_device_used();
         self.pointer_moved(at, time);
         // A tip clicking as the pointer drags through whatever is under it.
-        let focus = if matches!(self.pen.tip, Some(Held::Pointer(_))) {
+        let focus = if matches!(self.touch.pen.tip, Some(Held::Pointer(_))) {
             None
         } else {
             self.drawn_on(tool, at)
@@ -231,14 +231,14 @@ impl State {
                 && matches!(self.pressed_at(at, Pressing::Pen), Finger::Surface(..));
             if drawn {
                 self.tool_tip(tool, true, time);
-                self.pen.tip = Some(Held::Tablet);
+                self.touch.pen.tip = Some(Held::Tablet);
             } else {
                 self.pointer_button(BTN_LEFT, ButtonState::Pressed, time);
-                self.pen.tip = Some(Held::Pointer(BTN_LEFT));
+                self.touch.pen.tip = Some(Held::Pointer(BTN_LEFT));
             }
             return;
         }
-        match self.pen.tip.take() {
+        match self.touch.pen.tip.take() {
             Some(Held::Tablet) => self.tool_tip(tool, false, time),
             Some(Held::Pointer(button)) => {
                 self.pointer_button(button, ButtonState::Released, time);
@@ -248,11 +248,11 @@ impl State {
     }
 
     fn pen_button(&mut self, tool: &Tool, button: u32, state: ButtonState, time: InputTime) {
-        if self.pen_suppressed_dark() || !self.tablets.knows(tool) {
+        if self.pen_suppressed_dark() || !self.touch.tablets.knows(tool) {
             return;
         }
         let held = if state == ButtonState::Pressed {
-            let drawn = match self.pen.tip {
+            let drawn = match self.touch.pen.tip {
                 Some(held) => held == Held::Tablet,
                 None => self.drawn_on(tool, self.shell.pointer).is_some(),
             };
@@ -265,10 +265,11 @@ impl State {
                     _ => return,
                 }
             };
-            self.pen.buttons.push((button, held));
+            self.touch.pen.buttons.push((button, held));
             held
         } else {
             let Some(index) = self
+                .touch
                 .pen
                 .buttons
                 .iter()
@@ -276,7 +277,7 @@ impl State {
             else {
                 return;
             };
-            self.pen.buttons.remove(index).1
+            self.touch.pen.buttons.remove(index).1
         };
         match held {
             Held::Tablet => self.tool_button(tool, button, state, time),
@@ -285,14 +286,14 @@ impl State {
     }
 
     pub(crate) fn cancel_pen(&mut self) {
-        let pen = std::mem::take(&mut self.pen);
+        let pen = std::mem::take(&mut self.touch.pen);
         let time = InputTime::now();
         self.release_pen_buttons(pen, true, time);
         self.cancel_all_tools(time);
     }
 
     fn pen_away(&mut self, tool: &Tool, time: InputTime) {
-        let pen = std::mem::take(&mut self.pen);
+        let pen = std::mem::take(&mut self.touch.pen);
         let dark = self.pen_suppressed_dark();
         self.release_pen_buttons(pen, dark, time);
         self.tool_away(tool, time);
@@ -315,11 +316,11 @@ impl State {
     }
 
     fn release_pointer_button_quietly(&mut self, button: u32, time: InputTime) {
-        if self.closing_press == Some(button) {
-            self.closing_press = None;
+        if self.pointer.closing_press == Some(button) {
+            self.pointer.closing_press = None;
             return;
         }
-        if button == BTN_LEFT && self.pressed_button.take().is_some() {
+        if button == BTN_LEFT && self.pointer.pressed_button.take().is_some() {
             return;
         }
         let serial = Serial::next();
@@ -328,7 +329,8 @@ impl State {
     }
 
     fn drawn_on(&self, tool: &Tool, at: Point<f64, Logical>) -> Option<SurfaceHit> {
-        if self.input_capture.taken() || self.picking() || self.seat.pointer.is_grabbed() {
+        if self.protocols.input_capture.taken() || self.picking() || self.seat.pointer.is_grabbed()
+        {
             return None;
         }
         self.surface_under(at)
