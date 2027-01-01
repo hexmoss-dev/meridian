@@ -448,28 +448,53 @@ fn loader_resolution_respects_precedence_and_trusts_only_safe_executables() {
     );
 }
 
+const SHELL: &str = "/bin/sh";
+// Atomic rename avoids reading a partial PID, and exec avoids leaving an orphan sleep child.
+const SLEEPING_LOADER_SCRIPT: &str =
+    "tmp=\"$1.tmp\"\nprintf '%s\\n' \"$$\" > \"$tmp\"\nmv \"$tmp\" \"$1\"\nexec sleep 60\n";
+// Safety cap so a child that fails to start cannot stall the readiness-driven timeout test forever.
+const PID_READY_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn sh_args(script: &str, extra: &[&str]) -> Vec<String> {
+    ["-c", script, "sh"]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn write_input(dir: &std::path::Path) -> std::path::PathBuf {
+    let input_path = dir.join("input.bin");
+    std::fs::write(&input_path, b"payload").expect("write input");
+    input_path
+}
+
+async fn wait_for_pid_file(pid_file: std::path::PathBuf) {
+    let cap = std::time::Instant::now() + PID_READY_TIMEOUT;
+    while !pid_file.exists() && std::time::Instant::now() < cap {
+        async_io::Timer::after(Duration::from_millis(5)).await;
+    }
+}
+
 #[test]
 fn run_loader_bounds_stderr_from_spamming_loader() {
-    use std::{cell::RefCell, os::unix::fs::PermissionsExt as _, rc::Rc};
+    use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
     let dir = TestDir::new("stderr-cap");
-    let script = dir.0.join("spam-loader.sh");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\ntrap '' PIPE\nhead -c 262144 /dev/zero | tr '\\0' 'x' >&2\nexit 1\n",
-    )
-    .expect("script written");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-        .expect("script executable");
-    let input_path = dir.0.join("in.bin");
-    std::fs::write(&input_path, b"dummy").expect("input written");
+    let input_path = write_input(&dir.0);
+    let args = sh_args(
+        "trap '' PIPE\nhead -c 262144 /dev/zero | tr '\\0' 'x' >&2\nexit 1\n",
+        &[],
+    );
 
     let mut running = meridian_loop::Loop::new().expect("loop");
     let result: Rc<RefCell<Option<Result<std::fs::File, LoadError>>>> = Rc::new(RefCell::new(None));
     let slot = Rc::clone(&result);
     meridian_loop::spawn(async move {
         let file = std::fs::File::open(&input_path).expect("open input");
-        let outcome = super::run_loader_with(script, file, &[]).await;
+        let outcome =
+            super::run_loader_program(PathBuf::from(SHELL), file, &args, super::LOADER_TIMEOUT)
+                .await;
         *slot.borrow_mut() = Some(outcome);
     });
     running.turn_until(|| result.borrow().is_some());
@@ -548,23 +573,22 @@ fn trusted_dir_metadata_checks_owner_and_write_bits() {
 
 #[test]
 fn run_loader_times_out_stalled_helper_and_releases_turn() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let root = TestDir::new("timeout");
-    let script = root.0.join("slow-loader.sh");
-    std::fs::write(&script, b"#!/bin/sh\nsleep 1\n").expect("write script");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-        .expect("chmod script");
-
-    let input_path = root.0.join("input.bin");
-    std::fs::write(&input_path, b"payload").expect("write input");
+    let input_path = write_input(&root.0);
+    let args = sh_args("exec sleep 60", &[]);
 
     let mut running = meridian_loop::Loop::new().expect("loop");
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
     let slot = std::rc::Rc::clone(&outcome);
     let file = std::fs::File::open(&input_path).expect("open input");
     meridian_loop::spawn(async move {
-        let result = super::run_loader_program(script, file, &[], Duration::from_millis(80)).await;
+        let result = super::run_loader_program(
+            std::path::PathBuf::from(SHELL),
+            file,
+            &args,
+            Duration::from_millis(80),
+        )
+        .await;
         // Verify Turn permit was released by acquiring a fresh Turn immediately.
         let _turn = super::Turn::taken().await;
         *slot.borrow_mut() = Some(result);
@@ -575,23 +599,6 @@ fn run_loader_times_out_stalled_helper_and_releases_turn() {
         matches!(result, Err(LoadError::TimedOut)),
         "expected TimedOut, got {result:?}"
     );
-}
-
-fn write_sleeping_loader(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let script = dir.join("sleep-loader.sh");
-    // Atomic rename prevents reading a partial PID, and exec avoids leaving an orphan sleep child.
-    std::fs::write(
-        &script,
-        "#!/bin/sh\ntmp=\"$1.tmp\"\nprintf '%s\\n' \"$$\" > \"$tmp\"\nmv \"$tmp\" \"$1\"\nexec sleep 60\n",
-    )
-    .expect("write sleep script");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-        .expect("chmod sleep script");
-    let input_path = dir.join("input.bin");
-    std::fs::write(&input_path, b"payload").expect("write input");
-    (script, input_path)
 }
 
 fn read_pid_file(path: &std::path::Path) -> u32 {
@@ -614,14 +621,21 @@ fn proc_state(pid: u32) -> Option<String> {
 #[test]
 fn run_loader_reaps_child_when_future_is_dropped() {
     let root = TestDir::new("drop-reap");
-    let (script, input_path) = write_sleeping_loader(&root.0);
+    let input_path = write_input(&root.0);
     let pid_file = root.0.join("child.pid");
     let pid_arg = pid_file.to_string_lossy().into_owned();
+    let args = sh_args(SLEEPING_LOADER_SCRIPT, &[&pid_arg]);
 
     let mut running = meridian_loop::Loop::new().expect("loop");
     let file = std::fs::File::open(&input_path).expect("open input");
     let task = meridian_loop::Task::start(async move {
-        let _ = super::run_loader_program(script, file, &[pid_arg], Duration::from_secs(30)).await;
+        let _ = super::run_loader_program(
+            std::path::PathBuf::from(SHELL),
+            file,
+            &args,
+            Duration::from_secs(30),
+        )
+        .await;
     });
     running.turn_until(|| pid_file.exists());
     let pid = read_pid_file(&pid_file);
@@ -648,17 +662,23 @@ fn run_loader_reaps_child_when_future_is_dropped() {
 #[test]
 fn run_loader_reaps_child_before_returning_timed_out() {
     let root = TestDir::new("timeout-reap");
-    let (script, input_path) = write_sleeping_loader(&root.0);
+    let input_path = write_input(&root.0);
     let pid_file = root.0.join("child.pid");
     let pid_arg = pid_file.to_string_lossy().into_owned();
+    let args = sh_args(SLEEPING_LOADER_SCRIPT, &[&pid_arg]);
 
     let mut running = meridian_loop::Loop::new().expect("loop");
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
     let slot = std::rc::Rc::clone(&outcome);
     let file = std::fs::File::open(&input_path).expect("open input");
     meridian_loop::spawn(async move {
-        let result =
-            super::run_loader_program(script, file, &[pid_arg], Duration::from_millis(120)).await;
+        let result = super::run_loader_until(
+            std::path::PathBuf::from(SHELL),
+            file,
+            &args,
+            wait_for_pid_file(pid_file.clone()),
+        )
+        .await;
         let pid = read_pid_file(&pid_file);
         let still_present = std::path::Path::new(&format!("/proc/{pid}")).exists();
         let state = still_present.then(|| proc_state(pid)).flatten();

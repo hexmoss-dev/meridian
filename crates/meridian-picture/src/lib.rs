@@ -347,12 +347,12 @@ const LOADER_TIMEOUT: Duration = Duration::from_secs(30);
 // Bounds waiting for a killed loader to be reaped so an uninterruptible child cannot hold Turn forever.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
-async fn with_timeout<T>(
-    timeout: Duration,
+async fn with_deadline<T>(
+    deadline: impl std::future::Future<Output = ()>,
     future: impl std::future::Future<Output = T>,
 ) -> Option<T> {
     let mut future = std::pin::pin!(future);
-    let mut deadline = std::pin::pin!(async_io::Timer::after(timeout));
+    let mut deadline = std::pin::pin!(deadline);
     std::future::poll_fn(|cx| {
         if let std::task::Poll::Ready(value) = future.as_mut().poll(cx) {
             return std::task::Poll::Ready(Some(value));
@@ -365,17 +365,21 @@ async fn with_timeout<T>(
     .await
 }
 
-async fn run_loader(file: File, arguments: &[String]) -> Result<File, LoadError> {
-    run_loader_program(loader(), file, arguments, LOADER_TIMEOUT).await
+async fn with_timeout<T>(
+    timeout: Duration,
+    future: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    with_deadline(
+        async {
+            async_io::Timer::after(timeout).await;
+        },
+        future,
+    )
+    .await
 }
 
-#[cfg(test)]
-async fn run_loader_with(
-    program: PathBuf,
-    file: File,
-    arguments: &[String],
-) -> Result<File, LoadError> {
-    run_loader_program(program, file, arguments, LOADER_TIMEOUT).await
+async fn run_loader(file: File, arguments: &[String]) -> Result<File, LoadError> {
+    run_loader_program(loader(), file, arguments, LOADER_TIMEOUT).await
 }
 
 async fn run_loader_program(
@@ -383,6 +387,18 @@ async fn run_loader_program(
     file: File,
     arguments: &[String],
     timeout: Duration,
+) -> Result<File, LoadError> {
+    run_loader_until(program, file, arguments, async {
+        async_io::Timer::after(timeout).await;
+    })
+    .await
+}
+
+async fn run_loader_until(
+    program: PathBuf,
+    file: File,
+    arguments: &[String],
+    deadline: impl std::future::Future<Output = ()>,
 ) -> Result<File, LoadError> {
     // The pixels are written to memory and read once the loader is done:
     // through a pipe, a wallpaper's many megabytes take a wake of this
@@ -411,7 +427,7 @@ async fn run_loader_program(
         let stderr = read_bounded(stderr_read, MAX_LOADER_STDERR_BYTES as u64).unwrap_or_default();
         let _ = stderr_tx.send_blocking(stderr);
     });
-    let Some(status) = with_timeout(timeout, child.status()).await else {
+    let Some(status) = with_deadline(deadline, child.status()).await else {
         let _ = child.kill();
         let _ = with_timeout(REAP_TIMEOUT, child.status()).await;
         return Err(LoadError::TimedOut);
@@ -419,20 +435,24 @@ async fn run_loader_program(
     let status = status.map_err(|error| LoadError::Loader { program, error })?;
     let stderr = stderr_rx.recv().await.unwrap_or_default();
     if !status.success() {
-        let told = String::from_utf8_lossy(&stderr);
-        let detail = told
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or_default()
-            .to_owned();
-        return Err(if !detail.is_empty() && status.code() == Some(1) {
-            LoadError::Refused(detail)
-        } else {
-            LoadError::Ended { status, detail }
-        });
+        return Err(loader_exit_error(status, &stderr));
     }
     Ok(pixels)
+}
+
+fn loader_exit_error(status: ExitStatus, stderr: &[u8]) -> LoadError {
+    let told = String::from_utf8_lossy(stderr);
+    let detail = told
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_owned();
+    if !detail.is_empty() && status.code() == Some(1) {
+        LoadError::Refused(detail)
+    } else {
+        LoadError::Ended { status, detail }
+    }
 }
 
 async fn read_picture_from_memfd(pixels: File) -> Result<Picture, LoadError> {
