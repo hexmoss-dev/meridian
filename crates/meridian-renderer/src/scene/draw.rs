@@ -2,6 +2,7 @@
 //! bottom first, with the matrices the compositor's shaders were written
 //! for, which the GLES renderer they come from gave them.
 
+mod downsample;
 mod rotated;
 
 use glam::{Affine2, Mat3, Vec2, Vec3};
@@ -9,7 +10,10 @@ use meridian_vulkan::{
     self as vulkan, Ended, Params, Renderer, Shader, Standard, Texture, VulkanError,
 };
 
-use self::rotated::{FrameClip, draw_rotated_element};
+use self::{
+    downsample::draw_frame,
+    rotated::{FrameClip, draw_rotated_element},
+};
 use super::{Draw, Drawn, Element, Image, Input, Rotation, Sampled, Tracker};
 use crate::{
     geometry::{Buffer, Physical, Point, Rectangle, Size, Transform},
@@ -205,22 +209,6 @@ pub fn draw_view(
         frame.hand_back(held.clone());
     }
     Ok(())
-}
-
-fn draw_frame<'r>(
-    renderer: &'r mut Renderer,
-    target: &Texture,
-    elements: Vec<Element<Texture>>,
-    size: Size<i32, Physical>,
-    transform: Transform,
-    clear: [f32; 4],
-    view: Option<View>,
-) -> Result<vulkan::Frame<'r>, VulkanError> {
-    let mut tracker = Tracker::default();
-    let drawn = tracker.frame_view(elements, size, 0, clear, view);
-    let mut frame = renderer.frame(target, target.size())?;
-    draw_view(&mut frame, &drawn, size, transform, clear, view)?;
-    Ok(frame)
 }
 
 /// Draws `elements`, topmost first, into all of `target` from nothing, as

@@ -1236,3 +1236,280 @@ fn rotated_coalesced_draws_preserve_undamaged_gap_under_partial_damage() {
     assert_eq!(at(&pixels, 14, 24), [0, 255, 0, 255], "moved left box");
     assert_eq!(at(&pixels, 50, 24), [0, 255, 0, 255], "moved right box");
 }
+
+fn pattern_texture(
+    renderer: &mut Renderer,
+    (width, height): (u32, u32),
+    mut pixel_at: impl FnMut(u32, u32) -> [u8; 4],
+) -> Texture {
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            data.extend_from_slice(&pixel_at(x, y));
+        }
+    }
+    renderer
+        .import_memory(&data, ABGR, (width, height), (width * 4) as usize, false)
+        .expect("import pattern texture")
+}
+
+fn read_texture(renderer: &mut Renderer, texture: &Texture) -> Vec<u8> {
+    let (width, height) = texture.size();
+    renderer
+        .read(
+            texture,
+            Region {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+        )
+        .expect("read back texture")
+        .rgba()
+        .expect("copy ends")
+}
+
+fn texture_element(image: Texture, dst: Size<i32, Physical>) -> Element<Texture> {
+    let (w, h) = image.size();
+    Element::new(
+        Id::new(),
+        Rectangle::from_size(dst),
+        Draw::Texture(Sampled {
+            image,
+            src: Rectangle::from_size((f64::from(w), f64::from(h)).into()),
+            transform: Transform::Normal,
+            content: None,
+        }),
+    )
+}
+
+#[test]
+fn large_downscale_averages_high_frequency_patterns_for_draw_and_record_into() {
+    let mut gpu = gpu();
+    let src_size = Size::from((1024, 512));
+    // Shifted 2-px vertical stripes (mean 127.5): single-pass 16x sampling
+    // lands exclusively inside the black stripes (0) instead of averaging.
+    let stripes = pattern_texture(&mut gpu.renderer, (1024, 512), |x, _| {
+        if x.div_ceil(2).is_multiple_of(2) {
+            [0, 0, 0, 255]
+        } else {
+            [255, 255, 255, 255]
+        }
+    });
+    let drawn_target = gpu
+        .renderer
+        .create_texture(ABGR, (64, 32), "downscale-draw")
+        .expect("draw target");
+    let recorded_target = gpu
+        .renderer
+        .create_texture(ABGR, (64, 32), "downscale-record")
+        .expect("record target");
+
+    let elements = vec![texture_element(stripes, src_size)];
+    draw_into(
+        &mut gpu.renderer,
+        &drawn_target,
+        elements.clone(),
+        src_size,
+        Transform::Normal,
+        BLACK,
+    )
+    .expect("draw_into downscale");
+    record_into(
+        &mut gpu.renderer,
+        &recorded_target,
+        elements,
+        src_size,
+        Transform::Normal,
+        BLACK,
+    )
+    .expect("record_into downscale");
+    gpu.renderer.flush().expect("flush record_into");
+
+    let drawn_pixels = read_texture(&mut gpu.renderer, &drawn_target);
+    let recorded_pixels = read_texture(&mut gpu.renderer, &recorded_target);
+    assert_eq!(recorded_pixels, drawn_pixels);
+
+    for y in 2..30 {
+        for x in 2..62 {
+            let at = ((y * 64 + x) * 4) as usize;
+            let px = &drawn_pixels[at..at + 4];
+            assert!(
+                px[0].abs_diff(128) <= 6
+                    && px[1].abs_diff(128) <= 6
+                    && px[2].abs_diff(128) <= 6
+                    && px[3] == 255,
+                "16x downscale aliased at ({x},{y}): got {px:?}, expected ~128"
+            );
+        }
+    }
+}
+
+#[test]
+fn non_power_of_two_downscale_averages_one_px_checkerboard_and_preserves_small_fast_path() {
+    let mut gpu = gpu();
+    let src_size = Size::from((1440, 900));
+    let checker = pattern_texture(&mut gpu.renderer, (1440, 900), |x, y| {
+        if (x + y).is_multiple_of(2) {
+            [0, 0, 0, 255]
+        } else {
+            [255, 255, 255, 255]
+        }
+    });
+    let target = gpu
+        .renderer
+        .create_texture(ABGR, (108, 68), "downscale-npot")
+        .expect("npot target");
+    draw_into(
+        &mut gpu.renderer,
+        &target,
+        vec![texture_element(checker, src_size)],
+        src_size,
+        Transform::Normal,
+        BLACK,
+    )
+    .expect("draw_into npot");
+
+    let pixels = read_texture(&mut gpu.renderer, &target);
+    for y in 2..66 {
+        for x in 2..106 {
+            let at = ((y * 108 + x) * 4) as usize;
+            let px = &pixels[at..at + 4];
+            assert!(
+                px[0].abs_diff(128) <= 6
+                    && px[1].abs_diff(128) <= 6
+                    && px[2].abs_diff(128) <= 6
+                    && px[3] == 255,
+                "1440x900->108x68 checkerboard aliased at ({x},{y}): got {px:?}, expected ~128"
+            );
+        }
+    }
+
+    // Small <= 2x draw still works cleanly on the direct path.
+    let small_src = Size::from((128, 64));
+    let half_stripes = pattern_texture(&mut gpu.renderer, (128, 64), |x, _| {
+        if x.is_multiple_of(2) {
+            [0, 0, 0, 255]
+        } else {
+            [255, 255, 255, 255]
+        }
+    });
+    let small_target = gpu
+        .renderer
+        .create_texture(ABGR, (64, 32), "downscale-2x")
+        .expect("2x target");
+    draw_into(
+        &mut gpu.renderer,
+        &small_target,
+        vec![texture_element(half_stripes, small_src)],
+        small_src,
+        Transform::Normal,
+        BLACK,
+    )
+    .expect("draw_into 2x");
+    let small_pixels = read_texture(&mut gpu.renderer, &small_target);
+    let mid = ((16 * 64 + 32) * 4) as usize;
+    assert!(
+        small_pixels[mid].abs_diff(128) <= 2 && small_pixels[mid + 3] == 255,
+        "2x draw failed: got {:?}",
+        &small_pixels[mid..mid + 4]
+    );
+}
+
+#[test]
+fn rotated_large_downscale_preserves_orientation_and_averages_stripes() {
+    let mut gpu = gpu();
+    let src_size = Size::from((1024, 512));
+    // Left half red-striped (mean R~128, G=0), right half green-striped (mean R=0, G~128).
+    let texture = pattern_texture(&mut gpu.renderer, (1024, 512), |x, _| {
+        let on = !x.div_ceil(2).is_multiple_of(2);
+        let value = if on { 255 } else { 0 };
+        if x < 512 {
+            [value, 0, 0, 255]
+        } else {
+            [0, value, 0, 255]
+        }
+    });
+
+    for transform in [Transform::_90, Transform::_270] {
+        let target = gpu
+            .renderer
+            .create_texture(ABGR, (32, 64), "downscale-rotated")
+            .expect("rotated target");
+        draw_into(
+            &mut gpu.renderer,
+            &target,
+            vec![texture_element(texture.clone(), src_size)],
+            src_size,
+            transform,
+            BLACK,
+        )
+        .expect("rotated draw_into");
+        let pixels = read_texture(&mut gpu.renderer, &target);
+        let sample = |x: i32, y: i32| {
+            let at = ((y * 32 + x) * 4) as usize;
+            &pixels[at..at + 4]
+        };
+        let to_target = |shown_x: f64, shown_y: f64| {
+            let p = transform
+                .invert()
+                .transform_point_in(Point::from((shown_x, shown_y)), &src_size.to_f64());
+            let buf = transform.invert().transform_size(src_size).to_f64();
+            (
+                (p.x / buf.w * 32.0).floor() as i32,
+                (p.y / buf.h * 64.0).floor() as i32,
+            )
+        };
+        let (rx, ry) = to_target(256.0, 256.0);
+        let (gx, gy) = to_target(768.0, 256.0);
+        let (red_px, green_px) = (sample(rx, ry), sample(gx, gy));
+        assert!(
+            red_px[0].abs_diff(128) <= 6 && red_px[1] <= 4 && red_px[3] == 255,
+            "{transform:?} red half aliased or misoriented at ({rx},{ry}): {red_px:?}"
+        );
+        assert!(
+            green_px[1].abs_diff(128) <= 6 && green_px[0] <= 4 && green_px[3] == 255,
+            "{transform:?} green half aliased or misoriented at ({gx},{gy}): {green_px:?}"
+        );
+    }
+}
+
+#[test]
+fn large_downscale_uses_linear_filtering_and_restores_renderer_downscale_setting() {
+    let mut gpu = gpu();
+    let src_size = Size::from((1024, 512));
+    let stripes = pattern_texture(&mut gpu.renderer, (1024, 512), |x, _| {
+        if x.div_ceil(2).is_multiple_of(2) {
+            [0, 0, 0, 255]
+        } else {
+            [255, 255, 255, 255]
+        }
+    });
+    let target = gpu
+        .renderer
+        .create_texture(ABGR, (64, 32), "downscale-nearest-restore")
+        .expect("target");
+    gpu.renderer.downscale = meridian_vulkan::Filter::Nearest;
+    draw_into(
+        &mut gpu.renderer,
+        &target,
+        vec![texture_element(stripes, src_size)],
+        src_size,
+        Transform::Normal,
+        BLACK,
+    )
+    .expect("draw_into");
+    assert_eq!(
+        gpu.renderer.downscale,
+        meridian_vulkan::Filter::Nearest,
+        "downscale setting must be restored after progressive halving"
+    );
+    let pixels = read_texture(&mut gpu.renderer, &target);
+    let mid = ((16 * 64 + 32) * 4) as usize;
+    assert!(
+        pixels[mid].abs_diff(128) <= 6 && pixels[mid + 3] == 255,
+        "progressive halving must average even when renderer.downscale is Nearest, got {:?}",
+        &pixels[mid..mid + 4]
+    );
+}
