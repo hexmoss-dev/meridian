@@ -309,3 +309,112 @@ fn dock_clear_area_reserves_bottom_left_and_right_docks_without_double_counting(
         }
     }
 }
+
+fn assert_single_row_left_to_right(
+    placed: &[(WindowId, Rectangle<i32, Logical>, usize)],
+    area: Rectangle<i32, Logical>,
+    expected_ids: &[WindowId],
+) {
+    let ids: Vec<WindowId> = placed.iter().map(|&(id, _, _)| id).collect();
+    assert_eq!(ids, expected_ids, "unexpected order: {placed:?}");
+    for (id, at, row) in placed {
+        assert_eq!(*row, 0, "{id:?} not on single row");
+        assert!(area.contains_rect(*at), "{id:?} outside area: {at:?}");
+    }
+    for pair in placed.windows(2) {
+        let (_, left, _) = pair[0];
+        let (_, right, _) = pair[1];
+        assert!(
+            left.loc.x + left.size.w < right.loc.x,
+            "expected strict left-to-right placement: {left:?} vs {right:?}"
+        );
+    }
+}
+
+type WindowFrame = (WindowId, Rectangle<i32, Logical>);
+
+fn assert_pair_keeps_order_and_emphasis(
+    cases: &[([WindowFrame; 2], WindowId)],
+    area: Rectangle<i32, Logical>,
+    expected_ids: [WindowId; 2],
+) {
+    for &(input, focused) in cases {
+        let placed = spread_centered(&input, Some(focused), area);
+        assert_single_row_left_to_right(&placed, area, &expected_ids);
+        let focused_rect = placed.iter().find(|&&(id, _, _)| id == focused).unwrap().1;
+        let other_rect = placed.iter().find(|&&(id, _, _)| id != focused).unwrap().1;
+        assert!(
+            focused_rect.size.w > other_rect.size.w && focused_rect.size.h > other_rect.size.h,
+            "focused window should keep emphasis: {focused_rect:?} vs {other_rect:?}"
+        );
+        assert!(
+            center(focused_rect).y > center(other_rect).y,
+            "focused window should keep forward row emphasis: {focused_rect:?} vs {other_rect:?}"
+        );
+    }
+}
+
+#[test]
+fn spread_centered_pair_keeps_left_to_right_order_across_focus_changes() {
+    let area = frame(48, 128, 1184, 520);
+    // Spatial order (WindowId(2) left, WindowId(1) right) differs from WindowId order.
+    let left = (WindowId(2), frame(20, 40, 620, 700));
+    let right = (WindowId(1), frame(660, 40, 620, 700));
+
+    assert_pair_keeps_order_and_emphasis(
+        &[
+            ([left, right], right.0),
+            ([right, left], right.0),
+            ([left, right], left.0),
+            ([right, left], left.0),
+        ],
+        area,
+        [left.0, right.0],
+    );
+}
+
+#[test]
+fn spread_centered_overlapping_pair_keeps_window_id_order_across_focus_changes() {
+    let area = frame(48, 128, 1184, 520);
+    let first = (WindowId(1), frame(0, 32, 1280, 688));
+    let second = (WindowId(2), frame(0, 32, 1280, 688));
+    let cascaded = (WindowId(2), frame(24, 56, 1280, 688));
+
+    assert_pair_keeps_order_and_emphasis(
+        &[
+            ([first, second], second.0),
+            ([second, first], first.0),
+            ([cascaded, first], cascaded.0),
+            ([first, cascaded], first.0),
+        ],
+        area,
+        [WindowId(1), WindowId(2)],
+    );
+}
+
+#[test]
+fn spread_centered_trio_centers_any_focused_window() {
+    let area = frame(48, 128, 1184, 520);
+    let windows = [
+        (WindowId(1), frame(0, 40, 420, 680)),
+        (WindowId(2), frame(440, 40, 420, 680)),
+        (WindowId(3), frame(880, 40, 420, 680)),
+    ];
+    let stage_cx = f64::from(area.loc.x) + f64::from(area.size.w) * 0.5;
+
+    for (focused, left, right) in [
+        (WindowId(1), WindowId(2), WindowId(3)),
+        (WindowId(2), WindowId(1), WindowId(3)),
+        (WindowId(3), WindowId(1), WindowId(2)),
+    ] {
+        let placed = spread_centered(&windows, Some(focused), area);
+        assert_single_row_left_to_right(&placed, area, &[left, focused, right]);
+        let middle = placed[1].1;
+        let middle_cx = f64::from(middle.loc.x) + f64::from(middle.size.w) * 0.5;
+        assert!(
+            (middle_cx - stage_cx).abs() < 2.0,
+            "focused window should be centered: {middle_cx} vs {stage_cx}"
+        );
+        assert!(middle.size.w > placed[0].1.size.w && middle.size.w > placed[2].1.size.w);
+    }
+}

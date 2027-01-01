@@ -338,7 +338,8 @@ pub(super) fn lay_out(
 }
 
 /// Center-focused overview layout shared across all overview motion styles:
-/// places the active window at center-front and balances surrounding windows
+/// keeps a pair in spatial left-to-right order, places the active window at
+/// center-front for three or more windows, and balances surrounding windows
 /// around it within `area`, never scaling any window above [`MAX_SCALE`].
 pub(super) fn spread_centered(
     windows: &[(WindowId, Rectangle<i32, Logical>)],
@@ -355,6 +356,11 @@ pub(super) fn spread_centered(
     let Some(focused_entry) = focused_entry else {
         return Vec::new();
     };
+    if windows.len() == 2 {
+        let mut pair = windows.to_vec();
+        order_along(&mut pair, |middle| middle.x);
+        return place_centered_rows(&[pair], focused_entry.0, area_f, true);
+    }
     let mut others: Vec<_> = windows
         .iter()
         .copied()
@@ -362,12 +368,8 @@ pub(super) fn spread_centered(
         .collect();
     order_along(&mut others, |middle| middle.x);
 
-    if windows.len() <= 3 {
-        let ordered = if others.len() == 2 {
-            vec![others[0], focused_entry, others[1]]
-        } else {
-            vec![focused_entry, others[0]]
-        };
+    if let &[left, right] = others.as_slice() {
+        let ordered = vec![left, focused_entry, right];
         return place_centered_rows(&[ordered], focused_entry.0, area_f, true);
     }
     let left = others[0];
