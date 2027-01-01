@@ -1,0 +1,25 @@
+[package]
+name = "meridian-config-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Its own workspace: fuzzing builds with nightly and sanitizers.
+[workspace]
+members = ["."]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+meridian-config = { path = ".." }
+toml = "1.1"
+
+[[bin]]
+name = "config_table"
+path = "fuzz_targets/config_table.rs"
+test = false
+doc = false
+bench = false

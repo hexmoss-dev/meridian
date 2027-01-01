@@ -1,0 +1,41 @@
+[package]
+name = "meridian-connect-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Its own workspace: fuzzing builds with nightly and sanitizers.
+[workspace]
+members = ["."]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+meridian-connect = { path = ".." }
+meridian-paired = { path = "../../meridian-paired" }
+serde_json = "1.0"
+sha2 = "0.11"
+
+[[bin]]
+name = "protocol_frame"
+path = "fuzz_targets/protocol_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mdns_packet"
+path = "fuzz_targets/mdns_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pairing_and_clipboard"
+path = "fuzz_targets/pairing_and_clipboard.rs"
+test = false
+doc = false
+bench = false

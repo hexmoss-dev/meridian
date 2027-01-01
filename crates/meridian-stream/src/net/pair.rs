@@ -93,7 +93,7 @@ fn datagram(step: u8, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn read(datagram: &[u8]) -> Option<(u8, &[u8])> {
+pub fn read(datagram: &[u8]) -> Option<(u8, &[u8])> {
     match datagram {
         [wire::PAIR, step, bytes @ ..] => Some((*step, bytes)),
         _ => None,

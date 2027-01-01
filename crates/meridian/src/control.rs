@@ -5,6 +5,9 @@ mod events;
 mod info;
 mod notation;
 mod socket;
+#[cfg(feature = "fuzzing")]
+pub mod text;
+#[cfg(not(feature = "fuzzing"))]
 pub(crate) mod text;
 
 use std::{

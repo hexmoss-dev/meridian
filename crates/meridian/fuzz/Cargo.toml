@@ -1,0 +1,24 @@
+[package]
+name = "meridian-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Its own workspace: fuzzing builds with nightly and sanitizers.
+[workspace]
+members = ["."]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+meridian = { path = "..", features = ["fuzzing"] }
+
+[[bin]]
+name = "control_text"
+path = "fuzz_targets/control_text.rs"
+test = false
+doc = false
+bench = false

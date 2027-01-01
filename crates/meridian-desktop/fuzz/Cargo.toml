@@ -1,0 +1,31 @@
+[package]
+name = "meridian-desktop-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Its own workspace: fuzzing builds with nightly and sanitizers.
+[workspace]
+members = ["."]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+meridian-desktop = { path = ".." }
+
+[[bin]]
+name = "keyfile_and_entry"
+path = "fuzz_targets/keyfile_and_entry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exec_and_accel"
+path = "fuzz_targets/exec_and_accel.rs"
+test = false
+doc = false
+bench = false

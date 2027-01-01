@@ -1,0 +1,38 @@
+[package]
+name = "meridian-stream-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Its own workspace: fuzzing builds with nightly and sanitizers.
+[workspace]
+members = ["."]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+meridian-stream = { path = "..", features = ["fuzzing"] }
+
+[[bin]]
+name = "stream_wire"
+path = "fuzz_targets/stream_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_shards"
+path = "fuzz_targets/stream_shards.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "uinput_protocol"
+path = "fuzz_targets/uinput_protocol.rs"
+test = false
+doc = false
+bench = false

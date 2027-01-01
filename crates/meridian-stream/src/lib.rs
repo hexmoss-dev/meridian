@@ -13,6 +13,9 @@ mod encode;
 mod hands;
 mod levels;
 mod lines;
+#[cfg(feature = "fuzzing")]
+pub mod net;
+#[cfg(not(feature = "fuzzing"))]
 mod net;
 mod pads;
 mod panel;
