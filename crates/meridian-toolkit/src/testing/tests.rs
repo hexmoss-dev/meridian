@@ -728,3 +728,82 @@ fn driver_resolves_file_picture_aspect_fit_inside_lazy_list_and_narrow_responsiv
     let row1 = find_place(root, Key::of(("row-pic", 1_usize))).expect("lazy row 1 picture");
     assert_eq!((row1.width, row1.height), (280.0, 140.0));
 }
+
+#[test]
+fn sender_clipboard_presence_reflects_seeded_and_copied_state() {
+    use crate::clipboard::{ClipboardFiles, ClipboardImage};
+
+    #[derive(Clone)]
+    enum Msg {
+        CopyText,
+        CopyImage,
+    }
+
+    struct ClipApp {
+        sender: Sender<Msg>,
+    }
+
+    impl App for ClipApp {
+        type Message = Msg;
+
+        fn update(&mut self, message: Msg) {
+            match message {
+                Msg::CopyText => self.sender.copy_text("hello"),
+                Msg::CopyImage => self.sender.copy_image("image/png", vec![1, 2, 3]),
+            }
+        }
+
+        fn body(&self, _: &Context) -> Body<Msg> {
+            Body::page(Page::new(crate::col![
+                button("Copy Text").on_press(Msg::CopyText),
+                button("Copy Image").on_press(Msg::CopyImage),
+            ]))
+        }
+    }
+
+    let mut driver = AppDriver::new(|sender| ClipApp { sender });
+    let sender = driver.with(|app| app.sender.clone());
+    let mapped = sender.map(|()| Msg::CopyText);
+
+    assert!(!sender.has_clipboard_text());
+    assert!(!sender.has_clipboard_files());
+    assert!(!sender.has_clipboard_image());
+
+    driver.set_clipboard_text(Some("seed"));
+    assert!(sender.has_clipboard_text());
+    assert!(mapped.has_clipboard_text());
+    assert!(!sender.has_clipboard_files());
+    assert!(!sender.has_clipboard_image());
+
+    driver.set_clipboard_text(None::<String>);
+    assert!(!sender.has_clipboard_text());
+
+    driver.press("Copy Text");
+    assert!(sender.has_clipboard_text());
+
+    driver.set_clipboard_image(Some(ClipboardImage {
+        mime: "image/png".to_owned(),
+        bytes: vec![0x89, 0x50],
+    }));
+    assert!(sender.has_clipboard_image());
+
+    driver.set_clipboard_files(Some(ClipboardFiles {
+        uris: vec!["file:///tmp/photo.png".to_owned()],
+        cut: false,
+    }));
+    assert!(sender.has_clipboard_files());
+    assert!(
+        !sender.has_clipboard_image(),
+        "file offers suppress has_clipboard_image just as Display::has_clipboard_image does"
+    );
+
+    driver.set_clipboard_files(None);
+    assert!(!sender.has_clipboard_files());
+    assert!(sender.has_clipboard_image());
+
+    driver.set_clipboard_image(None);
+    assert!(!sender.has_clipboard_image());
+
+    driver.press("Copy Image");
+    assert!(sender.has_clipboard_image());
+}

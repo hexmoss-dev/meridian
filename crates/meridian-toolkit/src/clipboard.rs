@@ -3,6 +3,9 @@
 //!
 //! Inside an [`App`](crate::App), prefer [`Sender::copy_text`](crate::Sender::copy_text),
 //! [`Sender::copy_files`](crate::Sender::copy_files),
+//! [`Sender::has_clipboard_text`](crate::Sender::has_clipboard_text),
+//! [`Sender::has_clipboard_image`](crate::Sender::has_clipboard_image),
+//! [`Sender::has_clipboard_files`](crate::Sender::has_clipboard_files),
 //! [`Sender::read_clipboard_text`](crate::Sender::read_clipboard_text),
 //! [`Sender::read_clipboard_image`](crate::Sender::read_clipboard_image), and
 //! [`Sender::read_clipboard_files`](crate::Sender::read_clipboard_files).

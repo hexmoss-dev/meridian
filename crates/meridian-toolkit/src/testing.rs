@@ -341,6 +341,7 @@ impl<C: Component + 'static> Driver<C> {
     /// Seeds plain text on the test clipboard for [`Sender::read_clipboard_text`].
     pub fn set_clipboard_text(&mut self, text: Option<impl Into<String>>) {
         self.clipboard_text = text.map(Into::into);
+        self.sync_clipboard_presence();
     }
 
     /// Returns the last text placed on the primary selection.
@@ -362,11 +363,20 @@ impl<C: Component + 'static> Driver<C> {
     /// Seeds an image on the test clipboard for [`Sender::read_clipboard_image`].
     pub fn set_clipboard_image(&mut self, image: Option<ClipboardImage>) {
         self.clipboard_image = image;
+        self.sync_clipboard_presence();
     }
 
     /// Seeds file URIs on the test clipboard for [`Sender::read_clipboard_files`].
     pub fn set_clipboard_files(&mut self, files: Option<ClipboardFiles>) {
         self.clipboard_files = files;
+        self.sync_clipboard_presence();
+    }
+
+    pub(super) fn sync_clipboard_presence(&self) {
+        let presence = &self.sender.asks().clipboard;
+        presence.text.set(self.clipboard_text.is_some());
+        presence.image.set(self.clipboard_image.is_some());
+        presence.files.set(self.clipboard_files.is_some());
     }
 
     fn apply_focus_pressed(&mut self, at: usize) -> bool {
@@ -646,8 +656,14 @@ impl<C: Component + 'static> Driver<C> {
                 Command::ResizeWindow(key, width, height) => {
                     self.apply_driver_resize(Some(key), width, height);
                 }
-                Command::CopyText(text) => self.clipboard_text = Some(text),
-                Command::CopyImage(image) => self.clipboard_image = Some(image),
+                Command::CopyText(text) => {
+                    self.clipboard_text = Some(text);
+                    self.sync_clipboard_presence();
+                }
+                Command::CopyImage(image) => {
+                    self.clipboard_image = Some(image);
+                    self.sync_clipboard_presence();
+                }
                 Command::ReadClipboardText(done) => done(self.clipboard_text.clone()),
                 Command::ReadClipboardImage(done) => done(self.clipboard_image.clone()),
                 Command::ReadClipboardFiles(done) => done(self.clipboard_files.clone()),
