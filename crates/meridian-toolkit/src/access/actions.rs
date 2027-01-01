@@ -1,9 +1,9 @@
 use accesskit::{Action, ActionData, ActionRequest, NodeId as AccessId};
 use meridian_canvas::NodeId;
 
-use super::tree::{access_id, expanded_state, modal_framed, popup_space, skipped};
+use super::tree::{access_id, active_scopes, expanded_state, popup_space, skipped};
 use crate::{
-    input::{Frame, id_of},
+    input::id_of,
     tree::{Node, Shown},
     view::Key,
 };
@@ -121,18 +121,16 @@ fn resolve_action<M: Clone>(
     root: &Node<M>,
     request: &ActionRequest,
 ) -> Option<(Asked<M>, Option<NodeId>)> {
-    let (scope, insensitive) = modal_framed(root, Frame::SURFACE, false)
-        .map_or((root, false), |(node, _, ins)| (node, ins));
-    if insensitive {
-        return None;
-    }
     let Found {
         scope: tree_scope,
         node,
         space,
         anchor,
         insensitive,
-    } = find(scope, scope, 0, request.target_node, None, false)?;
+    } = active_scopes(root)
+        .into_iter()
+        .filter(|(_, _, ins)| !ins)
+        .find_map(|(scope, _, _)| find(scope, scope, 0, request.target_node, None, false))?;
     if insensitive {
         return None;
     }
@@ -190,8 +188,9 @@ pub(crate) fn act<M: Clone>(root: &mut Node<M>, request: &ActionRequest) -> Opti
 
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn view_of<M>(root: &Node<M>, id: AccessId) -> Option<&Node<M>> {
-    let scope = modal_framed(root, Frame::SURFACE, false).map_or(root, |(node, ..)| node);
-    find(scope, scope, 0, id, None, false).map(|found| found.node)
+    active_scopes(root)
+        .into_iter()
+        .find_map(|(scope, _, _)| find(scope, scope, 0, id, None, false).map(|found| found.node))
 }
 
 struct Found<'a, M> {

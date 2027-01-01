@@ -21,8 +21,10 @@ before everyone has read it.
 One toast shows at a time; a new one takes the place of the last, and
 `sender.clear_toast` dismisses an active toast on a transition (such as signing
 out). Toasts can be raised imperatively through the app's `Sender`
-(`sender.toast` and `sender.toast_action`) from an update or background task
-without storing toast state on the app.
+(`sender.toast`, `sender.toast_action`, or `sender.toast_above_modal` /
+`sender.toast_action_above_modal` when reporting feedback over a full-window
+modal overlay) from an update or background task without storing toast state on
+the app.
 
 ## Banners
 

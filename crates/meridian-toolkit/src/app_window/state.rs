@@ -184,6 +184,7 @@ impl AppWindow {
                     text: tr!("could-not-open", what = &named(&uri)),
                     action: None,
                     timeout: TOAST_FOR,
+                    above_modal: false,
                 });
                 true
             }

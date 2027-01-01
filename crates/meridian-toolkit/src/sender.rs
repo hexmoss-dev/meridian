@@ -77,6 +77,7 @@ pub(crate) struct ToastAsk {
     pub(crate) target: Option<Key>,
     pub(crate) text: String,
     pub(crate) action: Option<(String, Rc<dyn Fn()>)>,
+    pub(crate) above_modal: bool,
 }
 
 pub(crate) enum ToastCommand {
@@ -427,21 +428,26 @@ impl<M> Sender<M> {
     /// Shows a brief toast over an app's window for four seconds (paused
     /// while hovered or suspended), replacing any toast currently shown.
     pub fn toast(&self, text: impl Into<String>) {
-        self.push_toast(ToastAsk {
-            target: None,
-            text: text.into(),
-            action: None,
-        });
+        self.push_plain_toast(None, text.into(), false);
     }
 
     /// Shows a brief toast over the secondary window keyed `key` (or the main
     /// window when `key` matches `"main"`).
     pub fn toast_on(&self, key: impl Hash, text: impl Into<String>) {
-        self.push_toast(ToastAsk {
-            target: Some(Key::of(key)),
-            text: text.into(),
-            action: None,
-        });
+        self.push_plain_toast(Some(Key::of(key)), text.into(), false);
+    }
+
+    /// Shows a brief toast layered above app `.modal()` overlays (such as a
+    /// media lightbox or modal call view), while staying beneath built-in
+    /// About and Shortcuts dialogs.
+    pub fn toast_above_modal(&self, text: impl Into<String>) {
+        self.push_plain_toast(None, text.into(), true);
+    }
+
+    /// Shows a brief above-modal toast over the secondary window keyed `key`
+    /// (or the main window when `key` matches `"main"`).
+    pub fn toast_above_modal_on(&self, key: impl Hash, text: impl Into<String>) {
+        self.push_plain_toast(Some(Key::of(key)), text.into(), true);
     }
 
     /// Shows a toast with a single action button for eight seconds (paused
@@ -450,13 +456,7 @@ impl<M> Sender<M> {
     where
         M: Clone + 'static,
     {
-        let deliver = Rc::clone(&self.deliver);
-        let action: Rc<dyn Fn()> = Rc::new(move || deliver(message.clone()));
-        self.push_toast(ToastAsk {
-            target: None,
-            text: text.into(),
-            action: Some((label.into(), action)),
-        });
+        self.push_action_toast(None, text.into(), label.into(), message, false);
     }
 
     /// Shows an action toast over the secondary window keyed `key` (or the
@@ -470,13 +470,41 @@ impl<M> Sender<M> {
     ) where
         M: Clone + 'static,
     {
-        let deliver = Rc::clone(&self.deliver);
-        let action: Rc<dyn Fn()> = Rc::new(move || deliver(message.clone()));
-        self.push_toast(ToastAsk {
-            target: Some(Key::of(key)),
-            text: text.into(),
-            action: Some((label.into(), action)),
-        });
+        self.push_action_toast(
+            Some(Key::of(key)),
+            text.into(),
+            label.into(),
+            message,
+            false,
+        );
+    }
+
+    /// Shows an action toast layered above app `.modal()` overlays (such as a
+    /// media lightbox or modal call view), while staying beneath built-in
+    /// About and Shortcuts dialogs.
+    pub fn toast_action_above_modal(
+        &self,
+        text: impl Into<String>,
+        label: impl Into<String>,
+        message: M,
+    ) where
+        M: Clone + 'static,
+    {
+        self.push_action_toast(None, text.into(), label.into(), message, true);
+    }
+
+    /// Shows an above-modal action toast over the secondary window keyed `key`
+    /// (or the main window when `key` matches `"main"`).
+    pub fn toast_action_above_modal_on(
+        &self,
+        key: impl Hash,
+        text: impl Into<String>,
+        label: impl Into<String>,
+        message: M,
+    ) where
+        M: Clone + 'static,
+    {
+        self.push_action_toast(Some(Key::of(key)), text.into(), label.into(), message, true);
     }
 
     /// Dismisses any active toast on the main window immediately (for example
@@ -491,8 +519,33 @@ impl<M> Sender<M> {
         self.send_toast(ToastCommand::Clear(Some(Key::of(key))));
     }
 
-    fn push_toast(&self, ask: ToastAsk) {
-        self.send_toast(ToastCommand::Show(ask));
+    fn push_plain_toast(&self, target: Option<Key>, text: String, above_modal: bool) {
+        self.send_toast(ToastCommand::Show(ToastAsk {
+            target,
+            text,
+            action: None,
+            above_modal,
+        }));
+    }
+
+    fn push_action_toast(
+        &self,
+        target: Option<Key>,
+        text: String,
+        label: String,
+        message: M,
+        above_modal: bool,
+    ) where
+        M: Clone + 'static,
+    {
+        let deliver = Rc::clone(&self.deliver);
+        let action: Rc<dyn Fn()> = Rc::new(move || deliver(message.clone()));
+        self.send_toast(ToastCommand::Show(ToastAsk {
+            target,
+            text,
+            action: Some((label, action)),
+            above_modal,
+        }));
     }
 
     fn send_toast(&self, command: ToastCommand) {

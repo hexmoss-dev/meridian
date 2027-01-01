@@ -175,6 +175,7 @@ struct ActiveToast {
     text: String,
     action: Option<(String, Rc<dyn Fn()>)>,
     timeout: Duration,
+    above_modal: bool,
 }
 
 /// The main window of an app, as every app has it, kept by the component
@@ -376,6 +377,7 @@ impl AppWindow {
             text: ask.text,
             action: ask.action,
             timeout,
+            above_modal: ask.above_modal,
         });
     }
 
@@ -592,10 +594,13 @@ impl AppWindow {
         {
             run(AppWindowMessage::BottomClearanceChanged);
         }
+        let toast_above_modal =
+            body.toast_above_modal || self.toast.as_ref().is_some_and(|toast| toast.above_modal);
         let root = told.attach_sized(compose_window_overlays(
             shown,
             std::mem::take(&mut body.over),
             active_toast,
+            toast_above_modal,
             dialog,
         ));
         let bindings = WindowBindings {
@@ -877,18 +882,30 @@ fn compose_window_overlays<M>(
     shown: View<M>,
     over: Vec<View<M>>,
     active_toast: Option<View<M>>,
+    toast_above_modal: bool,
     dialog: Option<View<M>>,
 ) -> View<M> {
     let (modal_over, non_modal_over): (Vec<_>, Vec<_>) =
         over.into_iter().partition(View::has_modal);
-    crate::overlay![
-        shown,
-        ..non_modal_over,
-        ..active_toast,
-        ..modal_over,
-        ..dialog
-    ]
-    .into()
+    if toast_above_modal {
+        crate::overlay![
+            shown,
+            ..non_modal_over,
+            ..modal_over,
+            ..active_toast,
+            ..dialog
+        ]
+        .into()
+    } else {
+        crate::overlay![
+            shown,
+            ..non_modal_over,
+            ..active_toast,
+            ..modal_over,
+            ..dialog
+        ]
+        .into()
+    }
 }
 
 fn resolve_panel_controls<M: Clone + 'static>(

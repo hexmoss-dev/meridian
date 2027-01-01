@@ -127,6 +127,7 @@ pub struct Body<M> {
     pub(super) window_max_size: Option<(u32, u32)>,
     pub(super) window_menu: bool,
     pub(super) toast_bottom: Option<f32>,
+    pub(super) toast_above_modal: bool,
     pub(crate) window_change: Option<Rc<dyn Fn(WindowGeometry) -> M>>,
 }
 
@@ -170,6 +171,7 @@ impl<M> Body<M> {
             window_max_size: None,
             window_menu: true,
             toast_bottom: None,
+            toast_above_modal: false,
             window_change: None,
         }
     }
@@ -470,6 +472,14 @@ impl<M> Body<M> {
     pub fn toast_bottom(mut self, bottom: impl Into<Length>) -> Self {
         let bottom = bottom.into().0;
         self.toast_bottom = bottom.is_finite().then(|| bottom.max(0.0));
+        self
+    }
+
+    /// Layers imperative toasts above app `.modal()` overlays (such as a media
+    /// lightbox or full-window call overlay) while keeping them beneath
+    /// built-in About and Shortcuts dialogs.
+    pub fn toast_above_modal(mut self, above: bool) -> Self {
+        self.toast_above_modal = above;
         self
     }
 
