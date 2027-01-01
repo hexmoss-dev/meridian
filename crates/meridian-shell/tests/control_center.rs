@@ -828,10 +828,21 @@ impl Drop for Overhearer {
 const BOXED_APP: &str = "org.example.Boxed";
 
 fn boxed(session: &Session, script: &str) -> String {
-    let folder = tempfile::tempdir().expect("a folder for the sandbox");
-    let info = folder.path().join("flatpak-info");
-    fs::write(&info, format!("[Application]\nname={BOXED_APP}\n"))
-        .expect("the sandbox's description written");
+    static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let instance_id = format!(
+        "test-{}-{}",
+        std::process::id(),
+        NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let instance_dir = session.runtime().join(".flatpak").join(&instance_id);
+    fs::create_dir_all(&instance_dir).expect("the sandbox instance folder created");
+    let info = instance_dir.join("info");
+    fs::write(
+        &info,
+        format!("[Application]\nname={BOXED_APP}\n\n[Instance]\ninstance-id={instance_id}\n"),
+    )
+    .expect("the sandbox's description written");
+    let bwrap_info = instance_dir.join("bwrapinfo.json");
     let address = session.session_bus().address();
     let socket = address
         .strip_prefix("unix:path=")
@@ -839,19 +850,23 @@ fn boxed(session: &Session, script: &str) -> String {
         .map(std::path::Path::new)
         .and_then(std::path::Path::parent)
         .expect("the bus on a socket");
-    let ran = std::process::Command::new("bwrap")
-        .args(["--ro-bind", "/usr", "/usr"])
-        .args(["--symlink", "usr/lib64", "/lib64"])
-        .args(["--symlink", "usr/lib", "/lib"])
-        .args(["--symlink", "usr/bin", "/bin"])
-        .args(["--proc", "/proc", "--dev", "/dev"])
-        .arg("--bind")
-        .args([socket, socket])
-        .arg("--ro-bind")
+    let ran = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "exec bwrap --ro-bind /usr /usr \
+             --symlink usr/lib64 /lib64 --symlink usr/lib /lib --symlink usr/bin /bin \
+             --proc /proc --dev /dev \
+             --bind \"$1\" \"$1\" \
+             --ro-bind \"$2\" /.flatpak-info \
+             --info-fd 3 \
+             python3 -c \"$3\" 3>\"$4\"",
+            "sh",
+        ])
+        .arg(socket)
         .arg(&info)
-        .arg("/.flatpak-info")
+        .arg(script)
+        .arg(&bwrap_info)
         .env("DBUS_SESSION_BUS_ADDRESS", address)
-        .args(["python3", "-c", script])
         .output()
         .expect("bwrap runs");
     assert!(

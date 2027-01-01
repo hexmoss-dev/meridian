@@ -449,37 +449,138 @@ fn a_write_that_fails_keeps_the_old_file_and_says_so() {
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
-fn run_in_sandbox(bus_address: &str, app_id: &str, script: &str) -> String {
+fn run_in_sandbox(home: &Home, app_id: &str, verified: bool, script: &str) -> String {
+    static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let bus_address = home.bus.address();
     let folder = tempfile::tempdir().expect("sandbox folder");
-    let info = folder.path().join("flatpak-info");
-    std::fs::write(&info, format!("[Application]\nname={app_id}\n")).expect("flatpak-info");
+    let (info, bwrap_info) = if verified {
+        let instance_id = format!(
+            "test-{}-{}",
+            std::process::id(),
+            NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let instance_dir = home.path("runtime").join(".flatpak").join(&instance_id);
+        std::fs::create_dir_all(&instance_dir).expect("flatpak instance dir");
+        let info = instance_dir.join("info");
+        std::fs::write(
+            &info,
+            format!("[Application]\nname={app_id}\n\n[Instance]\ninstance-id={instance_id}\n"),
+        )
+        .expect("flatpak-info");
+        (info, Some(instance_dir.join("bwrapinfo.json")))
+    } else {
+        let info = folder.path().join("flatpak-info");
+        std::fs::write(&info, format!("[Application]\nname={app_id}\n")).expect("flatpak-info");
+        (info, None)
+    };
     let socket = bus_address
         .strip_prefix("unix:path=")
         .and_then(|rest| rest.split(',').next())
         .map(std::path::Path::new)
         .and_then(std::path::Path::parent)
         .expect("bus socket dir");
-    let ran = std::process::Command::new("bwrap")
-        .args(["--ro-bind", "/usr", "/usr"])
-        .args(["--symlink", "usr/lib64", "/lib64"])
-        .args(["--symlink", "usr/lib", "/lib"])
-        .args(["--symlink", "usr/bin", "/bin"])
-        .args(["--proc", "/proc", "--dev", "/dev"])
-        .arg("--bind")
-        .args([socket, socket])
-        .arg("--ro-bind")
-        .arg(&info)
-        .arg("/.flatpak-info")
-        .env("DBUS_SESSION_BUS_ADDRESS", bus_address)
-        .args(["python3", "-c", script])
-        .output()
-        .expect("bwrap runs");
+    let ran = if let Some(bwrap_info) = bwrap_info {
+        std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "exec bwrap --ro-bind /usr /usr \
+                 --symlink usr/lib64 /lib64 --symlink usr/lib /lib --symlink usr/bin /bin \
+                 --proc /proc --dev /dev \
+                 --bind \"$1\" \"$1\" \
+                 --ro-bind \"$2\" /.flatpak-info \
+                 --info-fd 3 \
+                 python3 -c \"$3\" 3>\"$4\"",
+                "sh",
+            ])
+            .arg(socket)
+            .arg(&info)
+            .arg(script)
+            .arg(&bwrap_info)
+            .env("DBUS_SESSION_BUS_ADDRESS", bus_address)
+            .output()
+            .expect("bwrap runs")
+    } else {
+        std::process::Command::new("bwrap")
+            .args(["--ro-bind", "/usr", "/usr"])
+            .args(["--symlink", "usr/lib64", "/lib64"])
+            .args(["--symlink", "usr/lib", "/lib"])
+            .args(["--symlink", "usr/bin", "/bin"])
+            .args(["--proc", "/proc", "--dev", "/dev"])
+            .arg("--bind")
+            .args([socket, socket])
+            .arg("--ro-bind")
+            .arg(&info)
+            .arg("/.flatpak-info")
+            .env("DBUS_SESSION_BUS_ADDRESS", bus_address)
+            .args(["python3", "-c", script])
+            .output()
+            .expect("bwrap runs")
+    };
     assert!(
         ran.status.success(),
         "sandbox script failed: {}",
         String::from_utf8_lossy(&ran.stderr)
     );
     String::from_utf8(ran.stdout).expect("utf8 output")
+}
+
+fn assert_unverified_sandbox_denied(home: &Home) {
+    let script_spoof = r"
+import sys, gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+def expect_denied(path, iface, method, params=None):
+    try:
+        bus.call_sync('org.freedesktop.secrets', path, iface, method, params, None, Gio.DBusCallFlags.NONE, 5000, None)
+        sys.exit(f'{iface}.{method} unexpectedly succeeded')
+    except GLib.Error as e:
+        assert 'AccessDenied' in e.message, e.message
+
+expect_denied('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', 'SearchItems', GLib.Variant('(a{ss})', ({},)))
+print('denied')
+";
+    assert_eq!(
+        run_in_sandbox(home, "org.example.AppA", false, script_spoof).trim(),
+        "denied"
+    );
+}
+
+fn assert_sandbox_app_b_isolated(home: &Home, host_item: &str, app_a_item: &str) {
+    let script_b = format!(
+        r"
+import sys, gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+def call(path, iface, method, params=None):
+    return bus.call_sync('org.freedesktop.secrets', path, iface, method, params, None, Gio.DBusCallFlags.NONE, 5000, None)
+
+_, sess_path = call('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', 'OpenSession',
+    GLib.Variant('(sv)', ('plain', GLib.Variant('s', '')))).unpack()
+unlocked, locked = call('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', 'SearchItems',
+    GLib.Variant('(a{{ss}})', ({{}},))).unpack()
+assert unlocked == [] and locked == [], (unlocked, locked)
+for target in [{host_item:?}, {app_a_item:?}]:
+    try:
+        call(target, 'org.freedesktop.Secret.Item', 'GetSecret', GLib.Variant('(o)', (sess_path,)))
+        sys.exit(f'unexpected GetSecret on {{target}}')
+    except GLib.Error as e:
+        assert 'AccessDenied' in e.message, e.message
+    try:
+        call(target, 'org.freedesktop.Secret.Item', 'Delete')
+        sys.exit(f'unexpected Delete on {{target}}')
+    except GLib.Error as e:
+        assert 'AccessDenied' in e.message, e.message
+print('ok')
+"
+    );
+    assert_eq!(
+        run_in_sandbox(home, "org.example.AppB", true, &script_b).trim(),
+        "ok"
+    );
 }
 
 #[test]
@@ -498,9 +599,6 @@ fn sandboxed_callers_are_refused_on_keyring1_and_scoped_on_secret_service() {
     )
     .unwrap();
 
-    // App A: refused on org.hexmoss.meridian.Keyring1, can create and read its own
-    // secret (even if it tries to spoof App B's app_id), and cannot see or
-    // read the host's secret.
     let script_a = format!(
         r"
 import sys, gi
@@ -559,45 +657,13 @@ assert list(secrets_map.keys()) == [item_path], secrets_map
 print(item_path)
 "
     );
-    let app_a_item = run_in_sandbox(home.bus.address(), "org.example.AppA", &script_a)
+    let app_a_item = run_in_sandbox(&home, "org.example.AppA", true, &script_a)
         .trim()
         .to_owned();
     assert!(app_a_item.starts_with("/org/freedesktop/secrets/collection/login/"));
 
-    // App B sees neither host secret nor App A's secret, and cannot read or delete App A's item.
-    let script_b = format!(
-        r"
-import sys, gi
-gi.require_version('Gio', '2.0')
-from gi.repository import Gio, GLib
-
-bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-def call(path, iface, method, params=None):
-    return bus.call_sync('org.freedesktop.secrets', path, iface, method, params, None, Gio.DBusCallFlags.NONE, 5000, None)
-
-_, sess_path = call('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', 'OpenSession',
-    GLib.Variant('(sv)', ('plain', GLib.Variant('s', '')))).unpack()
-unlocked, locked = call('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', 'SearchItems',
-    GLib.Variant('(a{{ss}})', ({{}},))).unpack()
-assert unlocked == [] and locked == [], (unlocked, locked)
-for target in [{host_item:?}, {app_a_item:?}]:
-    try:
-        call(target, 'org.freedesktop.Secret.Item', 'GetSecret', GLib.Variant('(o)', (sess_path,)))
-        sys.exit(f'unexpected GetSecret on {{target}}')
-    except GLib.Error as e:
-        assert 'AccessDenied' in e.message, e.message
-    try:
-        call(target, 'org.freedesktop.Secret.Item', 'Delete')
-        sys.exit(f'unexpected Delete on {{target}}')
-    except GLib.Error as e:
-        assert 'AccessDenied' in e.message, e.message
-print('ok')
-"
-    );
-    assert_eq!(
-        run_in_sandbox(home.bus.address(), "org.example.AppB", &script_b).trim(),
-        "ok"
-    );
+    assert_sandbox_app_b_isolated(&home, &host_item, &app_a_item);
+    assert_unverified_sandbox_denied(&home);
 }
 
 struct ReadOnlyDir(std::path::PathBuf);
