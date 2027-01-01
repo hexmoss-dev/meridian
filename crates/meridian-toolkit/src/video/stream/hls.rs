@@ -394,8 +394,7 @@ impl HlsBackend {
                     }
                     self.video_queue.push_front(packet);
                 }
-                core.record_decode_error(&error);
-                FeedOutcome::Failed
+                FeedOutcome::DecodeFailed(error)
             }
         }
     }

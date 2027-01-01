@@ -59,11 +59,12 @@ pub(super) trait MediaStream: Read + Seek + Send + 'static {
 
 impl MediaStream for File {}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FeedOutcome {
     Accepted,
     Full,
     EndOfInput,
+    DecodeFailed(DecodeError),
+    HardwareError(String),
     Failed,
 }
 
@@ -557,10 +558,7 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
                 FeedOutcome::Accepted
             }
             Ok(Fed::Full) => FeedOutcome::Full,
-            Err(error) => {
-                core.record_decode_error(&error);
-                FeedOutcome::Failed
-            }
+            Err(error) => FeedOutcome::DecodeFailed(error),
         }
     }
 

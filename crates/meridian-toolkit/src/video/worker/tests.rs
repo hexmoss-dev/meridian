@@ -1630,3 +1630,134 @@ fn reconcile_audio_clock_prevents_jumps_on_underrun_and_call_pause_resume() {
         }
     );
 }
+
+#[derive(Clone, Copy)]
+enum HwFailOn {
+    Feed,
+    Take,
+    Flush,
+}
+
+struct FailingHwDecoder(HwFailOn);
+
+impl Decoder for FailingHwDecoder {
+    fn ready_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+    fn ready_for(&self) -> PollFlags {
+        PollFlags::empty()
+    }
+    fn feed(&mut self, _: u64, _: &[u8]) -> Result<Fed, DecodeError> {
+        match self.0 {
+            HwFailOn::Feed => Err(DecodeError::Avcodec(
+                meridian_media::avcodec::AvcodecError::UnsupportedFrame(0),
+            )),
+            HwFailOn::Take | HwFailOn::Flush => Ok(Fed::Accepted),
+        }
+    }
+    fn buffers(&self) -> DecodeBuffers<'_> {
+        DecodeBuffers::Shm(&[])
+    }
+    fn take(&mut self) -> Result<Option<(usize, u64)>, DecodeError> {
+        match self.0 {
+            HwFailOn::Take => Err(DecodeError::Avcodec(
+                meridian_media::avcodec::AvcodecError::UnsupportedFrame(0),
+            )),
+            HwFailOn::Feed | HwFailOn::Flush => Ok(None),
+        }
+    }
+    fn give_back(&mut self, _: usize) -> Result<(), DecodeError> {
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), DecodeError> {
+        match self.0 {
+            HwFailOn::Flush => Err(DecodeError::Avcodec(
+                meridian_media::avcodec::AvcodecError::UnsupportedFrame(0),
+            )),
+            HwFailOn::Feed | HwFailOn::Take => Ok(()),
+        }
+    }
+}
+
+#[test]
+fn hardware_decode_fallback_publishes_no_transient_error_or_pause() {
+    for (label, mode) in [
+        ("feed", HwFailOn::Feed),
+        ("take", HwFailOn::Take),
+        ("flush", HwFailOn::Flush),
+    ] {
+        let mut harness = make_test_worker(Vec::new(), Box::new(FailingHwDecoder(mode)));
+        populate_two_keyframes(&mut harness.worker);
+        harness.worker.backend.hw_disabled = false;
+        let saw_err_live = Arc::new(AtomicBool::new(false));
+        let saw_pause_live = Arc::new(AtomicBool::new(false));
+        let shared_cell: Arc<Mutex<Option<Arc<SharedState>>>> = Arc::new(Mutex::new(None));
+        let cell_ref = Arc::clone(&shared_cell);
+        let err_ref = Arc::clone(&saw_err_live);
+        let pause_ref = Arc::clone(&saw_pause_live);
+        let observed = Arc::new(SharedState::new(
+            (16, 16),
+            Duration::from_secs(1),
+            Vec::new(),
+            Vec::new(),
+            Some(Box::new(move || {
+                if let Some(state) = cell_ref.lock().expect("cell").as_ref() {
+                    if state.has_error() {
+                        err_ref.store(true, Ordering::Release);
+                    }
+                    if !state.playing.load(Ordering::Acquire) {
+                        pause_ref.store(true, Ordering::Release);
+                    }
+                }
+            })),
+        ));
+        observed.playing.store(true, Ordering::Release);
+        *shared_cell.lock().expect("cell") = Some(Arc::clone(&observed));
+        harness.worker.core.shared = Arc::clone(&observed);
+        harness.worker.core.worker_gen = observed.active_worker_gen();
+        if matches!(mode, HwFailOn::Flush) {
+            harness.worker.backend.video_cursor = harness.worker.backend.index.video.samples.len();
+        }
+
+        let frame = harness.worker.decode_next_frame();
+        assert!(
+            frame.is_some(),
+            "{label}: hardware failure must fall back cleanly to CPU decode"
+        );
+        assert!(
+            !harness.worker.backend.decoder.is_hardware(),
+            "{label}: decoder must have switched to CPU"
+        );
+        assert!(
+            !saw_err_live.load(Ordering::Acquire),
+            "{label}: UI wake observed transient decode error during CPU fallback"
+        );
+        assert!(
+            !saw_pause_live.load(Ordering::Acquire),
+            "{label}: UI wake observed playing=false during CPU fallback"
+        );
+        assert!(
+            !observed.has_error(),
+            "{label}: error must remain clear after fallback"
+        );
+        assert!(
+            observed.playing.load(Ordering::Acquire),
+            "{label}: playing must stay true after fallback"
+        );
+    }
+
+    // When fallback is unavailable (already on CPU), the decode error is published.
+    let mut no_fallback = make_test_worker(Vec::new(), Box::new(FailingHwDecoder(HwFailOn::Take)));
+    populate_two_keyframes(&mut no_fallback.worker);
+    no_fallback.worker.backend.hw_disabled = true;
+    assert!(no_fallback.worker.decode_next_frame().is_none());
+    assert!(no_fallback.worker.core.shared.has_error());
+    assert!(
+        !no_fallback
+            .worker
+            .core
+            .shared
+            .playing
+            .load(Ordering::Acquire)
+    );
+}
