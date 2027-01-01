@@ -1,12 +1,13 @@
 use std::time::{Duration, Instant};
 
 use calloop::timer::{TimeoutAction, Timer};
-use meridian_kms::Flip as KmsFlip;
+use meridian_kms::{Flip as KmsFlip, drm::control::crtc};
 use tracing::warn;
 
 use super::super::rhythm::Rhythm;
 use super::{
-    committer::Failed,
+    committer::{CommitEvent, Failed},
+    hotplug::complete_retiring,
     pacing::hitch,
     refresh,
     screen::{self, Screen},
@@ -20,12 +21,65 @@ use crate::{
     state::State,
 };
 
+/// Backoff before retrying a failed asynchronous display turn-off modeset.
+const TURN_OFF_RETRY: Duration = Duration::from_millis(50);
+
 impl State {
+    pub(super) fn tty_commit_event(&mut self, event: CommitEvent) {
+        match event {
+            CommitEvent::Done { crtc, serial } => self.tty_commit_done(crtc, serial),
+            CommitEvent::Failed(failed) => self.tty_failed(&failed),
+        }
+    }
+
+    fn tty_commit_done(&mut self, crtc: crtc::Handle, serial: u64) {
+        let Some(tty) = self.tty() else {
+            return;
+        };
+        if let Some(retired) =
+            complete_retiring(&mut tty.retiring_screens, crtc, serial, |screen| {
+                screen.crtc.handle
+            })
+        {
+            drop(retired);
+            return;
+        }
+        if let Some(screen) = tty
+            .screens
+            .iter_mut()
+            .find(|screen| screen.crtc.handle == crtc)
+        {
+            screen.turn_off_done(serial);
+        }
+    }
+
     pub(super) fn tty_failed(&mut self, failed: &Failed) {
         let Some(tty) = self.tty() else {
             return;
         };
         let active = tty.session.is_active();
+        if let Some(retired) = complete_retiring(
+            &mut tty.retiring_screens,
+            failed.crtc,
+            failed.serial,
+            |screen| screen.crtc.handle,
+        ) {
+            if active || !screen::is_inactive_kms_error(&failed.error) {
+                warn!(
+                    "{} did not turn off: {}",
+                    retired.output.name(),
+                    failed.error
+                );
+            }
+            drop(retired);
+            return;
+        }
+        if self.handle_turn_off_failure(failed, active) {
+            return;
+        }
+        let Some(tty) = self.tty() else {
+            return;
+        };
         let Some(screen) = tty.screens.iter_mut().find(|screen| {
             screen.crtc.handle == failed.crtc
                 && screen
@@ -59,6 +113,39 @@ impl State {
         if active {
             self.queue_frame();
         }
+    }
+
+    fn handle_turn_off_failure(&mut self, failed: &Failed, active: bool) -> bool {
+        let Some(tty) = self.tty() else {
+            return false;
+        };
+        let Some(screen) = tty.screens.iter_mut().find(|screen| {
+            screen.crtc.handle == failed.crtc && screen.turning_off == Some(failed.serial)
+        }) else {
+            return false;
+        };
+        let retry = screen.turn_off_failed(failed.serial).unwrap_or(false);
+        if active || !screen::is_inactive_kms_error(&failed.error) {
+            warn!(
+                "{} did not turn off: {}",
+                screen.output.name(),
+                failed.error
+            );
+        } else {
+            tracing::debug!(
+                "{} ignored inactive turn-off error: {}",
+                screen.output.name(),
+                failed.error,
+            );
+        }
+        if active && retry {
+            self.schedule_turn_off_retry(Instant::now());
+        }
+        true
+    }
+
+    fn schedule_turn_off_retry(&mut self, now: Instant) {
+        self.frame_at(now + TURN_OFF_RETRY);
     }
 
     pub(super) fn tty_power_saver(&mut self, saving: bool) {

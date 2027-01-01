@@ -44,7 +44,7 @@ use tracing::{info, warn};
 use wayland_server::DisplayHandle;
 
 use self::{
-    committer::Failed,
+    committer::CommitEvent,
     console::Console,
     hotplug::gpu_path,
     lease::Leases,
@@ -101,6 +101,7 @@ pub struct Tty {
     render_node: DrmNode,
     handle: LoopHandle<'static, State>,
     screens: Vec<Screen>,
+    retiring_screens: Vec<(Screen, u64)>,
     virtuals: Vec<VirtualDisplay>,
     virtuals_made: u32,
     devices: Vec<libinput::Device>,
@@ -114,7 +115,7 @@ pub struct Tty {
     waits_on_clients: bool,
     last_ticket: Option<u64>,
     leases: Leases,
-    failed: Sender<Failed>,
+    commit_events: Sender<CommitEvent>,
     /// Whether the system power profile is `power-saver` (caps refresh <= 60 Hz seamlessly).
     power_saver: bool,
     hdr_changed: bool,
@@ -129,6 +130,10 @@ impl Tty {
         for screen in &mut self.screens {
             screen.drop_gpu_caches();
         }
+        for (screen, _) in &mut self.retiring_screens {
+            screen.drop_gpu_caches();
+        }
+        self.retiring_screens.clear();
         for display in &mut self.virtuals {
             display.drop_gpu_caches();
         }
@@ -287,10 +292,10 @@ impl Tty {
                 Ok(PostAction::Continue)
             },
         )?;
-        let (failed, failures) = channel::channel();
-        insert(handle, failures, |event, (), state| {
-            if let channel::Event::Msg(failed) = event {
-                state.tty_failed(&failed);
+        let (commit_events, events_rx) = channel::channel();
+        insert(handle, events_rx, |event, (), state| {
+            if let channel::Event::Msg(event) = event {
+                state.tty_commit_event(event);
             }
         })?;
         let (power_tx, power_rx) = channel::channel();
@@ -313,6 +318,7 @@ impl Tty {
             render_node,
             handle: handle.clone(),
             screens: Vec::new(),
+            retiring_screens: Vec::new(),
             virtuals: Vec::new(),
             virtuals_made: 0,
             devices: Vec::new(),
@@ -326,7 +332,7 @@ impl Tty {
             waits_on_clients: false,
             last_ticket: None,
             leases: Leases::new(display, &path),
-            failed,
+            commit_events,
             power_saver: false,
             hdr_changed: false,
             idle_refresh_timer: None,
@@ -700,6 +706,10 @@ impl Drop for Tty {
             self.await_flips(LAST_FLIP);
             self.let_go(console);
         }
+        for (screen, _) in &self.retiring_screens {
+            screen.wait_for_commits();
+        }
+        self.retiring_screens.clear();
         for screen in &self.screens {
             screen.wait_for_commits();
         }

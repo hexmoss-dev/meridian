@@ -148,12 +148,12 @@ pub(super) fn promote_visual_refresh_policy(
     screen.apply_refresh_policy(device, inputs)
 }
 
-pub(super) fn turn_off_screen(screen: &mut Screen, device: &kms::Device, active: bool) -> bool {
+pub(super) fn turn_off_screen(screen: &mut Screen, _device: &kms::Device, active: bool) -> bool {
     for capture in screen.captures.drain(..) {
         capture.fail("the output is turned off");
     }
     if active && !screen.dark {
-        let outcome = screen.turn_off(device);
+        let outcome = screen.turn_off();
         let name = screen.output.name();
         return apply_turn_off(&mut screen.dark, outcome, &name);
     }
@@ -162,11 +162,11 @@ pub(super) fn turn_off_screen(screen: &mut Screen, device: &kms::Device, active:
 
 pub(super) fn apply_turn_off(
     dark: &mut bool,
-    outcome: Result<(), kms::KmsError>,
+    outcome: Result<u64, kms::KmsError>,
     output: &str,
 ) -> bool {
     match outcome {
-        Ok(()) => {
+        Ok(_) => {
             *dark = true;
             false
         }

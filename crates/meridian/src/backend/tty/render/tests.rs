@@ -45,7 +45,7 @@ fn apply_turn_off_keeps_screen_lit_and_requests_retry_on_error() {
 #[test]
 fn apply_turn_off_marks_screen_dark_on_success() {
     let mut dark = false;
-    let retry = apply_turn_off(&mut dark, Ok(()), "DSI-1");
+    let retry = apply_turn_off(&mut dark, Ok(1), "DSI-1");
     assert!(!retry);
     assert!(dark);
 }

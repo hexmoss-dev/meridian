@@ -154,7 +154,7 @@ impl Screen {
             && matches!(self.committed_cursor, CursorShown::At(..))
             && !matches!(self.wanted_cursor, CursorShown::At(..))
         {
-            self.cursor_off(device)?;
+            self.cursor_off()?;
         }
         let cursor_changed = self.cursor.is_some() && self.committed_cursor != self.wanted_cursor;
         let signal_changed = self.committed.as_ref() != Some(&self.wanted);
@@ -573,9 +573,9 @@ impl Screen {
         Ok(())
     }
 
-    /// Turns the display off: its CRTC, its connector and its planes.
-    pub fn turn_off(&mut self, device: &Device) -> Result<(), KmsError> {
-        self.commits.idle();
+    /// Turns the display off asynchronously on its committer thread: its CRTC,
+    /// its connector and its planes.
+    pub fn turn_off(&mut self) -> Result<u64, KmsError> {
         let mut request = Request::new();
         let (crtc, crtc_props) = (self.crtc.handle, &self.crtc.props);
         request.set(self.connector.handle, &self.connector.props, "CRTC_ID", 0)?;
@@ -591,18 +591,20 @@ impl Screen {
             request.set(plane.handle, &plane.props, "FB_ID", 0)?;
             request.set(plane.handle, &plane.props, "CRTC_ID", 0)?;
         }
-        meridian_realtime::without_realtime(|| {
-            device.commit(
-                &request,
-                Commit {
-                    modeset: true,
-                    ..Commit::default()
-                },
-            )
-        })?;
+        // event: false avoids EINVAL on atomic commits with no active CRTC.
+        let serial = self.commits.commit_notifying(
+            request,
+            Commit {
+                modeset: true,
+                ..Commit::default()
+            },
+            (),
+            None,
+        )?;
         self.taken_back();
-        self.retired.clear();
-        Ok(())
+        self.dark = true;
+        self.turning_off = Some(serial);
+        Ok(serial)
     }
 }
 
