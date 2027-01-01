@@ -144,6 +144,7 @@ pub struct Shell {
     pub typesetter: crate::typeset::Typesetter,
     pub screen_time: ScreenTime,
     pub window_sizes: WindowSizes,
+    pub(crate) terminal_apps: crate::swallowing::TerminalCache,
     pub disk: crate::disk::Disk,
     pub warmth: Warmth,
     /// Where a game that locked the pointer wants it once it lets go, in

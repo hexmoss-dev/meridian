@@ -2,7 +2,12 @@
 //! place while the setting is on: its tile, or where it lies, the terminal
 //! hidden until the window closes and gives the place back.
 
-use std::path::PathBuf;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use crate::{
     geometry::{Logical, Rectangle},
@@ -14,6 +19,108 @@ use crate::{
 };
 
 const ANCESTORS: usize = 32;
+// Caps cached `.desktop` terminal lookups so clients rotating `app_id` cannot
+// grow memory unboundedly while covering every installed app in a session.
+const MAX_TERMINAL_CACHE: usize = 256;
+// Refreshes cached `.desktop` terminal classifications after this interval so
+// newly installed or edited desktop files take effect without restarting.
+const TERMINAL_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy)]
+struct TerminalEntry {
+    is_terminal: bool,
+    checked_at: Instant,
+    last_used: u64,
+}
+
+#[derive(Debug, Default)]
+struct TerminalCacheInner {
+    directories: Vec<PathBuf>,
+    entries: HashMap<String, TerminalEntry>,
+    clock: u64,
+}
+
+impl TerminalCacheInner {
+    fn get_fresh(&mut self, directories: &[PathBuf], app_id: &str, now: Instant) -> Option<bool> {
+        if self.directories != directories {
+            self.entries.clear();
+            self.directories.clear();
+            self.directories.extend_from_slice(directories);
+            return None;
+        }
+        let is_terminal = self
+            .entries
+            .get(app_id)
+            .filter(|entry| now.saturating_duration_since(entry.checked_at) < TERMINAL_CACHE_TTL)?
+            .is_terminal;
+        self.clock = self.clock.saturating_add(1);
+        let used = self.clock;
+        if let Some(entry) = self.entries.get_mut(app_id) {
+            entry.last_used = used;
+        }
+        Some(is_terminal)
+    }
+
+    fn record(&mut self, directories: &[PathBuf], app_id: &str, is_terminal: bool, now: Instant) {
+        if self.directories != directories {
+            return;
+        }
+        self.clock = self.clock.saturating_add(1);
+        let last_used = self.clock;
+        if !self.entries.contains_key(app_id)
+            && self.entries.len() >= MAX_TERMINAL_CACHE
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(name, entry)| (entry.last_used, name.as_str()))
+                .map(|(name, _)| name.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(
+            app_id.to_owned(),
+            TerminalEntry {
+                is_terminal,
+                checked_at: now,
+                last_used,
+            },
+        );
+    }
+}
+
+/// Bounded cache of `app_id` -> `TerminalEmulator` desktop-entry checks so
+/// window mapping avoids repeated synchronous filesystem scans and reads.
+#[derive(Debug, Default)]
+pub(crate) struct TerminalCache {
+    inner: RefCell<TerminalCacheInner>,
+}
+
+impl TerminalCache {
+    fn lookup(
+        &self,
+        directories: &[PathBuf],
+        app_id: &str,
+        now: Instant,
+        resolve: impl FnOnce() -> bool,
+    ) -> bool {
+        if app_id.is_empty() || app_id.contains('/') {
+            return false;
+        }
+        if let Some(is_terminal) = self.inner.borrow_mut().get_fresh(directories, app_id, now) {
+            return is_terminal;
+        }
+        let is_terminal = resolve();
+        self.inner
+            .borrow_mut()
+            .record(directories, app_id, is_terminal, now);
+        is_terminal
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.inner.borrow().entries.len()
+    }
+}
 
 impl State {
     pub(crate) fn terminal_to_swallow(&self, id: WindowId) -> Option<WindowId> {
@@ -227,28 +334,18 @@ impl State {
     }
 
     fn is_terminal(&self, app_id: &str) -> bool {
-        self.desktop_entry(app_id).is_some_and(|entry| {
-            entry
-                .strings("Desktop Entry", "Categories")
-                .is_some_and(|categories| {
-                    categories
-                        .iter()
-                        .any(|category| category == "TerminalEmulator")
-                })
-        })
+        self.is_terminal_at(app_id, Instant::now())
     }
 
-    pub(crate) fn desktop_entry(&self, app_id: &str) -> Option<meridian_desktop::KeyFile> {
-        if app_id.is_empty() || app_id.contains('/') {
-            return None;
-        }
-        let name = format!("applications/{app_id}.desktop");
-        let path = self
-            .data_directories()
-            .into_iter()
-            .map(|directory| directory.join(&name))
-            .find(|path| path.is_file())?;
-        meridian_desktop::KeyFile::load(&path).ok()
+    pub(crate) fn is_terminal_at(&self, app_id: &str, now: Instant) -> bool {
+        let directories = self.data_directories();
+        self.shell
+            .terminal_apps
+            .lookup(&directories, app_id, now, || {
+                desktop_entry_in(&directories, app_id)
+                    .as_ref()
+                    .is_some_and(has_terminal_category)
+            })
     }
 
     fn data_directories(&self) -> Vec<PathBuf> {
@@ -263,6 +360,28 @@ impl State {
         };
         meridian_dirs::data_folders_in(variable)
     }
+}
+
+fn desktop_entry_in(directories: &[PathBuf], app_id: &str) -> Option<meridian_desktop::KeyFile> {
+    if app_id.is_empty() || app_id.contains('/') {
+        return None;
+    }
+    let name = format!("applications/{app_id}.desktop");
+    let path = directories
+        .iter()
+        .map(|directory| directory.join(&name))
+        .find(|path| path.is_file())?;
+    meridian_desktop::KeyFile::load(&path).ok()
+}
+
+fn has_terminal_category(entry: &meridian_desktop::KeyFile) -> bool {
+    entry
+        .strings("Desktop Entry", "Categories")
+        .is_some_and(|categories| {
+            categories
+                .iter()
+                .any(|category| category == "TerminalEmulator")
+        })
 }
 
 fn parent_pid(pid: i32) -> Option<i32> {

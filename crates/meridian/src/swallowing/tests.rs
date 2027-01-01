@@ -160,3 +160,86 @@ fn give_terminal_back_avoids_scratchpad_and_refits_on_output_change() {
     );
     drop(client);
 }
+
+#[test]
+fn is_terminal_caches_desktop_lookup_and_invalidates_on_data_dir_change() {
+    let (_event_loop, mut state) = headless_state_with(1, (800, 600), false);
+    let first_dir = tempfile::tempdir().expect("first xdg data home");
+    let apps = first_dir.path().join("applications");
+    std::fs::create_dir_all(&apps).expect("applications dir");
+    let term_entry = apps.join("org.example.CachedTerm.desktop");
+    std::fs::write(
+        &term_entry,
+        "[Desktop Entry]\nType=Application\nName=CachedTerm\nCategories=System;TerminalEmulator;\n",
+    )
+    .expect("write terminal entry");
+
+    state
+        .environment
+        .push(("XDG_DATA_HOME".into(), first_dir.path().as_os_str().into()));
+    state.environment.push(("XDG_DATA_DIRS".into(), "".into()));
+
+    assert!(state.is_terminal("org.example.CachedTerm"));
+    // Deleting the desktop file proves a repeated lookup serves from cache.
+    std::fs::remove_file(&term_entry).expect("remove desktop file");
+    assert!(
+        state.is_terminal("org.example.CachedTerm"),
+        "cached terminal lookup must not re-read disk while fresh"
+    );
+
+    // Negative lookup is also cached.
+    assert!(!state.is_terminal("org.example.LateTerm"));
+    let late_entry = apps.join("org.example.LateTerm.desktop");
+    std::fs::write(
+        &late_entry,
+        "[Desktop Entry]\nType=Application\nName=LateTerm\nCategories=TerminalEmulator;\n",
+    )
+    .expect("write late terminal entry");
+    assert!(
+        !state.is_terminal("org.example.LateTerm"),
+        "negative lookup must stay cached while fresh"
+    );
+
+    // Changing XDG_DATA_HOME invalidates the cache so new directories take effect.
+    let second_dir = tempfile::tempdir().expect("second xdg data home");
+    let second_apps = second_dir.path().join("applications");
+    std::fs::create_dir_all(&second_apps).expect("second apps dir");
+    std::fs::write(
+        second_apps.join("org.example.LateTerm.desktop"),
+        "[Desktop Entry]\nType=Application\nName=LateTerm\nCategories=TerminalEmulator;\n",
+    )
+    .expect("write second terminal entry");
+    state
+        .environment
+        .push(("XDG_DATA_HOME".into(), second_dir.path().as_os_str().into()));
+    assert!(
+        state.is_terminal("org.example.LateTerm"),
+        "changing XDG_DATA_HOME must invalidate cached desktop lookups"
+    );
+    assert!(
+        !state.is_terminal("org.example.CachedTerm"),
+        "removed entry must not persist across XDG_DATA_HOME change"
+    );
+
+    // TTL expiration refreshes from disk, and entry count stays bounded.
+    let now = std::time::Instant::now();
+    let later = now + super::TERMINAL_CACHE_TTL + std::time::Duration::from_secs(1);
+    std::fs::remove_file(second_apps.join("org.example.LateTerm.desktop")).expect("remove late");
+    assert!(
+        state.is_terminal_at("org.example.LateTerm", now),
+        "entry must remain cached before TTL expires"
+    );
+    assert!(
+        !state.is_terminal_at("org.example.LateTerm", later),
+        "entry must refresh from disk once TTL expires"
+    );
+
+    for index in 0..super::MAX_TERMINAL_CACHE + 32 {
+        assert!(!state.is_terminal_at(&format!("org.example.App{index}"), later));
+    }
+    assert_eq!(
+        state.shell.terminal_apps.len(),
+        super::MAX_TERMINAL_CACHE,
+        "terminal lookup cache must stay bounded at MAX_TERMINAL_CACHE"
+    );
+}
