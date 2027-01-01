@@ -22,11 +22,15 @@ tells how to run one by hand or from a script.
 
     just check               # formatting, clippy -D warnings, desktop entry
     just test                # every crate's tests
+    just ci-integration-test # non-GPU integration tests run by CI
     just deny                # advisories, licenses and sources of the dependencies
 
 CI runs `just check`, `MERIDIAN_TESTS_WITHOUT_GPU=1 just unit-test` on lavapipe,
-a workspace `cargo check` against the minimum Rust version in `Cargo.toml`, and
-`cargo deny check`. Session tests need a GPU, so they run on a machine with one.
+`just ci-integration-test` for the non-GPU integration tests defined in
+`.config/nextest.toml`'s `ci` profile, a workspace `cargo check` against the
+minimum Rust version in `Cargo.toml`, and `cargo deny check`. Compositor session
+tests, hardware KMS and Vulkan tests, and sandbox tests that require `bwrap` or
+`unshare` run locally.
 
 ## How the tests run
 
@@ -72,9 +76,11 @@ environment or its limits, are binaries of their own, listed in the crate's
 `just test` runs every crate's tests with
 [cargo-nextest](https://nexte.st) (`cargo install --locked cargo-nextest`),
 each test in a process of its own, as `.config/nextest.toml` sets out: at most
-four sessions at once, a test that hangs ended after two minutes, the tests that
-measure frame pacing run alone, and the few tests known to fail now and then
-under load retried and reported as flaky.
+four sessions at once, a test that hangs ended after two minutes, and the tests
+that measure frame pacing run alone. `just ci-integration-test` runs the
+`[profile.ci]` non-GPU integration subset, building the helper binaries and PAM
+module those tests spawn and excluding tests that need a GPU, Wayland
+compositor, user namespaces, optional HEVC codecs, or non-root UID permissions.
 
 ## Driving a headless session
 

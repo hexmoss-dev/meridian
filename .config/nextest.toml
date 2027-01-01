@@ -23,3 +23,49 @@ package(meridian-recorder)
 & (test(=frames_are_timed_by_the_refreshes_that_showed_them) | test(=at_the_display_s_own_rate_every_refresh_is_kept))
 """
 threads-required = "num-test-threads"
+
+# Non-GPU integration tests that run on hosted CI without a render node,
+# Wayland compositor, user namespaces (bwrap/unshare), libde265 (HEVC), or
+# non-root permissions (hosted containers run as uid 0).
+[profile.ci]
+default-filter = """
+kind(test) & (
+  package(meridian-locale)
+  | package(meridian-canvas)
+  | package(meridian-icons)
+  | (package(meridian-renderer) & binary(programs))
+  | (package(meridian-media) & binary(compiled))
+  | (package(meridian-picture-loader)
+      - test(=a_heic_in_display_p3_is_read_in_srgb)
+      - test(=a_heic_or_avif_grid_is_read_whole_and_turned_as_it_says)
+      - test(=a_heic_or_avif_is_as_clear_as_its_alpha_picture_says)
+      - test(=a_heic_or_avif_of_ten_bits_a_sample_is_read)
+      - test(=a_mirrored_heic_is_read_mirrored))
+  | package(meridian-text)
+  | package(meridian-connect)
+  | package(meridian-desktop)
+  | package(meridian-applets)
+  | package(meridian-style)
+  | package(meridian-mpris)
+  | package(meridian-loop)
+  | package(meridian-dm)
+  | package(meridian-keyring-pam)
+  | (package(meridian-keyring)
+      - test(=daemon::sandboxed_callers_are_refused_on_keyring1_and_scoped_on_secret_service)
+      - test(=daemon::a_write_that_fails_keeps_the_old_file_and_says_so)
+      - test(=daemon::failed_save_rolls_back_in_memory_state)
+      - test(=daemon::only_the_login_hands_over_a_login))
+  | (package(meridian-daemon)
+      - test(=brightness::sandboxed_caller_is_denied_brightness_control)
+      - test(=audio::sandboxed_caller_is_denied_audio_control)
+      - test(=audio::a_sandboxed_app_recording_is_named_by_its_sandbox))
+  | (package(meridian-toolkit) & binary(toolkit) & (
+      test(/^driving::/)
+      | test(/^global_shortcuts::/)
+      | test(/^hig::/)
+      | test(/^levels::/)
+      | test(/^notifications::/)
+      | test(/^secrets::/)
+      | test(=published_sources_do_not_import_workspace_only_testing_crate)))
+)
+"""

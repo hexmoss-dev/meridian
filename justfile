@@ -88,6 +88,15 @@ unit-test:
     cargo build --locked -p meridian-picture-loader
     cargo test --workspace --lib --bins --locked
 
+# Non-GPU integration tests that run without a compositor, render node, or user namespaces.
+ci-integration-test:
+    cargo build --locked -p meridian-picture-loader -p meridian-dm -p meridian-keyring-pam -p meridian-keyring -p meridian-daemon
+    MERIDIAN_PICTURE_LOADER="$PWD/target/debug/meridian-picture-loader" cargo nextest run --profile ci --locked --tests --features meridian-style/settings,meridian-toolkit/testing \
+        -p meridian-locale -p meridian-canvas -p meridian-icons -p meridian-renderer -p meridian-media \
+        -p meridian-picture-loader -p meridian-text -p meridian-connect -p meridian-desktop -p meridian-applets \
+        -p meridian-style -p meridian-mpris -p meridian-loop -p meridian-dm -p meridian-keyring-pam \
+        -p meridian-keyring -p meridian-daemon -p meridian-toolkit
+
 # Advisories, licenses and sources of the dependencies.
 deny:
     cargo deny check
