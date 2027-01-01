@@ -393,7 +393,7 @@ fn write_service_records(
         format!("kind={}", local.device_kind.as_str()),
         "v=1".to_owned(),
     ] {
-        let bytes = truncate_utf8(&entry, 255).as_bytes();
+        let bytes = &entry.as_bytes()[..entry.floor_char_boundary(255)];
         txt_rdata.push(bytes.len() as u8);
         txt_rdata.extend_from_slice(bytes);
     }
@@ -672,17 +672,6 @@ fn assemble_one_peer(
 
 fn is_lan_ipv4(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_link_local()
-}
-
-fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 fn parse_txt(mut rdata: &[u8]) -> HashMap<String, String> {

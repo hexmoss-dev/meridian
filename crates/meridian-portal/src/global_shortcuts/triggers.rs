@@ -58,25 +58,14 @@ pub(super) fn accelerators_match(existing: &str, requested: &str) -> bool {
         && accelerator::same(existing, requested)
 }
 
-fn truncate_utf8(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
-}
-
-pub(super) fn asked_of((id, details): (String, Properties)) -> Asked {
+pub(super) fn asked_of((mut id, details): (String, Properties)) -> Asked {
+    let mut description = options::text(&details, "description");
+    description.truncate(description.floor_char_boundary(MAX_DESCRIPTION_BYTES));
+    id.truncate(id.floor_char_boundary(MAX_SHORTCUT_ID_BYTES));
     Asked {
-        description: truncate_utf8(
-            &options::text(&details, "description"),
-            MAX_DESCRIPTION_BYTES,
-        ),
+        description,
         preferred: accelerator_of(&options::text(&details, "preferred_trigger")),
-        id: truncate_utf8(&id, MAX_SHORTCUT_ID_BYTES),
+        id,
     }
 }
 

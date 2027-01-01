@@ -203,23 +203,15 @@ fn format_suffixed_name(name: &str, index: u32) -> String {
     };
     if suffix.len() < MAX_COMPONENT_BYTES {
         let stem_budget = MAX_COMPONENT_BYTES - suffix.len();
-        let trimmed_stem = truncate_utf8(stem, stem_budget);
+        let trimmed_stem = &stem[..stem.floor_char_boundary(stem_budget)];
         return format!("{trimmed_stem}{suffix}");
     }
     let plain_suffix = format!(" ({index})");
     let budget = MAX_COMPONENT_BYTES.saturating_sub(plain_suffix.len());
-    format!("{}{plain_suffix}", truncate_utf8(name, budget))
-}
-
-fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    format!(
+        "{}{plain_suffix}",
+        &name[..name.floor_char_boundary(budget)]
+    )
 }
 
 fn split_stem_ext(name: &str) -> (&str, Option<&str>) {
