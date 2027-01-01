@@ -77,3 +77,175 @@ fn occluded_tooltip_clears_on_pointer_move_over_modal_scrim() {
     );
     assert!(!fingers.rests());
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PopupHoverEvent {
+    Bar(bool),
+    BarPointer(bool),
+    Anchor(bool),
+    Sibling(bool),
+}
+
+#[test]
+fn popup_hover_anchor_keeps_ancestor_hover_and_touched_without_duplicate_pointer_leave() {
+    use crate::view::WidgetInput;
+
+    let bar = crate::row![
+        empty()
+            .min_size(60.0, 40.0)
+            .on_hover(PopupHoverEvent::Anchor),
+        empty()
+            .min_size(60.0, 40.0)
+            .on_hover(PopupHoverEvent::Sibling),
+    ]
+    .align(Align::Start, Align::Start)
+    .on_hover(PopupHoverEvent::Bar)
+    .on_pointer(|at| PopupHoverEvent::BarPointer(at.is_some()));
+    let mut root = drawn(crate::overlay![bar].expand(), 200.0, 120.0);
+    let anchor = crate::input::id_of(&root.children[0].children[0]).expect("anchor id");
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+
+    let mut told = Vec::new();
+    let mut lifts = Vec::new();
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 20.0,
+            y: 20.0,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    fingers.mark(&mut root);
+    assert_eq!(
+        told,
+        vec![
+            PopupHoverEvent::BarPointer(true),
+            PopupHoverEvent::Bar(true),
+            PopupHoverEvent::Anchor(true),
+        ]
+    );
+    assert!(root.children[0].touched.hovered);
+    assert!(root.children[0].children[0].touched.hovered);
+    assert!(!root.children[0].children[1].touched.hovered);
+
+    // Leave parent while deferring hover sync, then mark anchor as popup-hovered.
+    told.clear();
+    fingers.set_defer_hover_on_leave(true);
+    let _ = fingers.take(&mut root, &Input::Left, now, now, &mut told, &mut lifts);
+    assert_eq!(told, Vec::<PopupHoverEvent>::new());
+
+    fingers.set_defer_hover_on_leave(false);
+    fingers.sync_popup_hover(&mut root, Some(anchor), &mut told);
+    fingers.mark(&mut root);
+    assert_eq!(
+        told,
+        vec![PopupHoverEvent::BarPointer(false)],
+        "pointer coords clear once while on_hover stays continuous"
+    );
+    assert!(root.children[0].touched.hovered);
+    assert!(root.children[0].children[0].touched.hovered);
+    assert!(!root.children[0].children[1].touched.hovered);
+
+    // Clear popup hover with pointer still off parent: on_hover clears once,
+    // and on_pointer(None) is not emitted a second time.
+    told.clear();
+    fingers.sync_popup_hover(&mut root, None, &mut told);
+    fingers.mark(&mut root);
+    assert_eq!(
+        told,
+        vec![PopupHoverEvent::Bar(false), PopupHoverEvent::Anchor(false)]
+    );
+    assert!(!root.children[0].touched.hovered);
+    assert!(!root.children[0].children[0].touched.hovered);
+}
+
+#[test]
+fn popup_hover_anchor_respects_insensitive_ancestor() {
+    use crate::view::WidgetInput;
+
+    let bar = crate::row![
+        empty()
+            .min_size(60.0, 40.0)
+            .on_hover(PopupHoverEvent::Anchor)
+    ]
+    .align(Align::Start, Align::Start)
+    .enabled(false)
+    .on_hover(PopupHoverEvent::Bar);
+    let mut root = drawn(crate::overlay![bar].expand(), 200.0, 120.0);
+    let anchor = crate::input::id_of(&root.children[0].children[0]).expect("anchor id");
+    let mut fingers = Fingers::default();
+    let mut told = Vec::new();
+
+    fingers.sync_popup_hover(&mut root, Some(anchor), &mut told);
+    fingers.mark(&mut root);
+    assert_eq!(told, Vec::<PopupHoverEvent>::new());
+    assert!(!root.children[0].touched.hovered);
+    assert!(!root.children[0].children[0].touched.hovered);
+}
+
+#[test]
+fn deferred_left_followed_by_same_turn_moved_emits_pointer_once() {
+    use std::time::Instant;
+
+    use crate::{
+        seat::Input,
+        view::{Finger, WidgetInput},
+    };
+
+    let bar = crate::row![
+        empty()
+            .min_size(60.0, 40.0)
+            .on_hover(PopupHoverEvent::Anchor)
+    ]
+    .align(Align::Start, Align::Start)
+    .on_hover(PopupHoverEvent::Bar)
+    .on_pointer(|at| PopupHoverEvent::BarPointer(at.is_some()));
+    let mut root = drawn(crate::overlay![bar].expand(), 200.0, 120.0);
+    let mut fingers = Fingers::default();
+    let mut told = Vec::new();
+    let mut lifts = Vec::new();
+    let now = Instant::now();
+
+    fingers.set_defer_hover_on_leave(true);
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 20.0,
+            y: 20.0,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    told.clear();
+
+    // Pointer leaves and re-enters in the same turn before sync_popup_hover runs.
+    let _ = fingers.take(&mut root, &Input::Left, now, now, &mut told, &mut lifts);
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 25.0,
+            y: 25.0,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    fingers.set_defer_hover_on_leave(false);
+    let changed = fingers.sync_popup_hover(&mut root, None, &mut told);
+    assert!(!changed);
+    assert_eq!(
+        told,
+        vec![PopupHoverEvent::BarPointer(true)],
+        "same-turn Moved after deferred Left must not emit a duplicate on_pointer(Some)"
+    );
+}

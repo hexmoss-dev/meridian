@@ -151,6 +151,42 @@ pub(crate) fn id_of<M>(node: &Node<M>) -> Option<NodeId> {
     node.sent.group.as_ref().map(|(id, _)| *id)
 }
 
+pub(in crate::input) fn path_of<M>(root: &Node<M>, id: NodeId) -> Option<Vec<usize>> {
+    if let Some(index) = root.sent.index.as_deref().filter(|index| index.valid) {
+        let steps = index.path(id)?;
+        let mut node = root;
+        for &idx in steps {
+            let child = node.children.get(idx)?;
+            if !node.shown.shows(child) {
+                return None;
+            }
+            node = child;
+        }
+        if id_of(node) == Some(id) {
+            return Some(steps.to_vec());
+        }
+    }
+    let mut steps = Vec::new();
+    path_of_dfs(root, id, &mut steps).then_some(steps)
+}
+
+fn path_of_dfs<M>(node: &Node<M>, id: NodeId, steps: &mut Vec<usize>) -> bool {
+    if id_of(node) == Some(id) {
+        return true;
+    }
+    for (idx, child) in node.children.iter().enumerate() {
+        if !node.shown.shows(child) {
+            continue;
+        }
+        steps.push(idx);
+        if path_of_dfs(child, id, steps) {
+            return true;
+        }
+        steps.pop();
+    }
+    false
+}
+
 #[cfg(test)]
 fn keyed_frame<M>(
     node: &Node<M>,

@@ -305,6 +305,47 @@ impl Drawn {
         }
     }
 
+    pub(super) fn pointer_active(&self) -> bool {
+        self.fingers.has_pointer()
+            || self.popups.iter().any(|popup| {
+                !popup.dismissed && !popup.surface.closed() && popup.drawn.pointer_active()
+            })
+    }
+
+    pub(super) fn has_open_popover<M>(&self, root: &Node<M>) -> bool {
+        self.popups.iter().any(|popup| {
+            !popup.dismissed && !popup.surface.closed() && !is_tooltip_anchor(root, popup.anchor)
+        })
+    }
+
+    pub(super) fn hovered_popup_anchor<M>(&self, root: &Node<M>) -> Option<NodeId> {
+        self.popups
+            .iter()
+            .find(|popup| {
+                !popup.dismissed
+                    && !popup.surface.closed()
+                    && !is_tooltip_anchor(root, popup.anchor)
+                    && popup.drawn.pointer_active()
+            })
+            .map(|popup| popup.anchor)
+    }
+
+    pub(in crate::app) fn sync_popup_hover_tree<M>(
+        &mut self,
+        root: &mut Node<M>,
+        told: &mut Vec<M>,
+    ) -> bool {
+        let mut changed = false;
+        for popup in &mut self.popups {
+            if let Some(popover) = popover(root, popup.anchor) {
+                changed |= popup.drawn.sync_popup_hover_tree(&mut popover.root, told);
+            }
+        }
+        let anchor = self.hovered_popup_anchor(root);
+        changed |= self.fingers.sync_popup_hover(root, anchor, told);
+        changed
+    }
+
     pub(super) fn tooltips<M: 'static>(&mut self, root: &mut Node<M>, style: &Style) {
         self.fingers.prune_tooltips(root);
         let has_open_tooltip = self

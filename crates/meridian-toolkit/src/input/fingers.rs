@@ -43,6 +43,30 @@ impl Fingers {
         self.touch_active
     }
 
+    pub(crate) fn has_pointer(&self) -> bool {
+        self.pointer.is_some()
+    }
+
+    pub(crate) fn set_defer_hover_on_leave(&mut self, defer: bool) {
+        self.defer_hover_on_leave = defer;
+    }
+
+    pub(crate) fn sync_popup_hover<M>(
+        &mut self,
+        root: &mut Node<M>,
+        anchor: Option<meridian_canvas::NodeId>,
+        told: &mut Vec<M>,
+    ) -> bool {
+        let changed = self.popup_hover_anchor != anchor;
+        let deferred = std::mem::take(&mut self.deferred_hover_sync);
+        self.popup_hover_anchor = anchor;
+        if changed || deferred {
+            let pointer = self.pointer.filter(|_| self.direct_hover.is_none());
+            pointed(root, Frame::SURFACE, pointer, self.popup_hover_anchor, told);
+        }
+        changed
+    }
+
     fn update_input_modality(&mut self, input: &Input) {
         match *input {
             Input::Down {
@@ -253,7 +277,7 @@ impl Fingers {
                     && self.respond_direct_button(root, (x, y), PointerButton::Primary, true, at)
                 {
                     if self.direct_hover.is_none() {
-                        pointed(root, Frame::SURFACE, None, told);
+                        pointed(root, Frame::SURFACE, None, self.popup_hover_anchor, told);
                     }
                     return None;
                 }
@@ -387,8 +411,10 @@ impl Fingers {
             cancel_press(root, &mut press, (now, now), pace, told, &mut self.felt);
         }
         self.notched = (0.0, 0.0);
+        self.popup_hover_anchor = None;
+        self.deferred_hover_sync = false;
         if self.pointer.take().is_some() {
-            pointed(root, Frame::SURFACE, None, told);
+            pointed(root, Frame::SURFACE, None, None, told);
         }
         self.let_go_of_pages(root, now, now);
     }
@@ -418,13 +444,22 @@ impl Fingers {
                 let prev_hover = self.direct_hover;
                 if self.direct_pointer_move(root, (x, y), keys) {
                     self.direct_consumed = true;
-                    if prev_hover != self.direct_hover {
-                        pointed(root, Frame::SURFACE, None, told);
+                    if prev_hover != self.direct_hover || self.deferred_hover_sync {
+                        self.deferred_hover_sync = false;
+                        pointed(root, Frame::SURFACE, None, self.popup_hover_anchor, told);
                     }
                     return;
                 }
             }
-            pointed_with(root, Frame::SURFACE, self.pointer, path, told);
+            self.deferred_hover_sync = false;
+            pointed_with(
+                root,
+                Frame::SURFACE,
+                self.pointer,
+                self.popup_hover_anchor,
+                path,
+                told,
+            );
         }
         for press in self.presses.iter_mut().filter(|press| press.by == by) {
             press.at = (x, y);
@@ -474,7 +509,11 @@ impl Fingers {
         }
         self.pointer = None;
         self.notched = (0.0, 0.0);
-        pointed(root, Frame::SURFACE, None, told);
+        if self.defer_hover_on_leave {
+            self.deferred_hover_sync = true;
+        } else {
+            pointed(root, Frame::SURFACE, None, self.popup_hover_anchor, told);
+        }
         self.let_go_of_pages(root, at, now);
     }
 
@@ -934,6 +973,7 @@ impl Fingers {
             root,
             Frame::SURFACE,
             self.pointer,
+            self.popup_hover_anchor,
             &self.presses,
             &self.torn_off,
             false,

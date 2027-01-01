@@ -325,6 +325,8 @@ impl Drawn {
         }
         let mut inputs = self.keys_to_menu(surface.take_input()).into_iter();
         let drawn_for_keys = std::mem::take(&mut self.keys) == KeysHeld::Drawn;
+        self.fingers
+            .set_defer_hover_on_leave(self.has_open_popover(root));
         while let Some((input, at)) = inputs.next() {
             if matches!(input, Input::Key(_) | Input::Composed { .. })
                 && !drawn_for_keys
@@ -451,7 +453,12 @@ impl Drawn {
             .extend(self.focus.take_primary().map(Clip::Primary));
         heard.felt.append(&mut self.fingers.felt);
         heard.felt.extend(self.focus.take_touch_felt());
+        self.fingers.set_defer_hover_on_leave(false);
         self.take_popups(root, heard);
+        let hovered_anchor = self.hovered_popup_anchor(root);
+        let _ = self
+            .fingers
+            .sync_popup_hover(root, hovered_anchor, heard.told);
         self.drain_text_actions(root, heard);
         surface.set_text_loupe(self.focus.text_loupe());
     }

@@ -18,16 +18,18 @@ pub(super) fn pointed<M>(
     node: &mut Node<M>,
     parent: Frame,
     pointer: Option<(f32, f32)>,
+    popup_anchor: Option<NodeId>,
     told: &mut Vec<M>,
 ) {
     let mut path = None;
-    pointed_with(node, parent, pointer, &mut path, told);
+    pointed_with(node, parent, pointer, popup_anchor, &mut path, told);
 }
 
 pub(super) fn pointed_with<M>(
     node: &mut Node<M>,
     parent: Frame,
     pointer: Option<(f32, f32)>,
+    popup_anchor: Option<NodeId>,
     path: &mut Option<Vec<usize>>,
     told: &mut Vec<M>,
 ) {
@@ -38,27 +40,29 @@ pub(super) fn pointed_with<M>(
         path.get_or_insert_with(|| hit::pointer_taker_path(node, at))
             .as_slice()
     });
-    pointed_in(node, parent, pointer, resolved, told);
+    let popup_path = popup_anchor.and_then(|anchor| hit::path_of(node, anchor));
+    pointed_in(node, parent, pointer, resolved, popup_path.as_deref(), told);
 }
 
-fn pointed_in<M>(
+fn notify_pointed_node<M>(
     node: &mut Node<M>,
-    parent: Frame,
+    frame: Frame,
     pointer: Option<(f32, f32)>,
-    path: Option<&[usize]>,
+    pointer_over: bool,
+    over: bool,
     told: &mut Vec<M>,
 ) {
-    if !node.holds.pointer_hover {
-        return;
-    }
-    let frame = parent.of(node);
-    let pointer = pointer.filter(|_| !node.handlers.insensitive() && !node.handlers.inert());
-    let over = pointer.is_some_and(|at| frame.covers(node, at));
     if let Some(handlers) = node.handlers.get() {
         if let Some(follows) = &handlers.pointer {
-            match pointer.filter(|_| over) {
-                Some(at) => told.push(follows(Some(at))),
-                None if node.touched.hovered => told.push(follows(None)),
+            match pointer.filter(|_| pointer_over) {
+                Some(at) => {
+                    node.pointer_told = true;
+                    told.push(follows(Some(at)));
+                }
+                None if node.pointer_told => {
+                    node.pointer_told = false;
+                    told.push(follows(None));
+                }
                 None => {}
             }
         }
@@ -70,7 +74,9 @@ fn pointed_in<M>(
         }
     }
     if let crate::tree::Shown::RichText(rich) = &mut node.shown {
-        let local = pointer.filter(|_| over).and_then(|at| frame.local(at));
+        let local = pointer
+            .filter(|_| pointer_over)
+            .and_then(|at| frame.local(at));
         let (visual_changed, hovered_msg) = rich.update_hover(local, node.place, node.layout.align);
         if visual_changed {
             node.sent.subtree_clean = false;
@@ -79,9 +85,30 @@ fn pointed_in<M>(
             told.push(msg);
         }
     }
+}
+
+fn pointed_in<M>(
+    node: &mut Node<M>,
+    parent: Frame,
+    pointer: Option<(f32, f32)>,
+    path: Option<&[usize]>,
+    popup_path: Option<&[usize]>,
+    told: &mut Vec<M>,
+) {
+    if !node.holds.pointer_hover {
+        return;
+    }
+    let frame = parent.of(node);
+    let active = !node.handlers.insensitive() && !node.handlers.inert();
+    let pointer = pointer.filter(|_| active);
+    let popup_path = popup_path.filter(|_| active);
+    let pointer_over = pointer.is_some_and(|at| frame.covers(node, at));
+    let over = pointer_over || popup_path.is_some();
+    notify_pointed_node(node, frame, pointer, pointer_over, over, told);
     let pointer_inside = pointer.filter(|&at| frame.may_hold(node, at));
     let taken = pointer_inside.and_then(|_| path.and_then(|p| p.first().copied()));
     let rest = path.and_then(|p| p.get(1..));
+    let popup_next = popup_path.and_then(|p| p.split_first());
     for at in 0..node.children.len() {
         if !node.shown.shows(&node.children[at]) {
             continue;
@@ -90,11 +117,15 @@ fn pointed_in<M>(
         let child_pointer =
             pointer_inside.filter(|_| taken.is_none_or(|over| !hit::drawn_under(node, at, over)));
         let child_path = if taken == Some(at) { rest } else { None };
+        let child_popup = popup_next
+            .filter(|&(&idx, _)| idx == at)
+            .map(|(_, tail)| tail);
         pointed_in(
             &mut node.children[at],
             child_frame,
             child_pointer,
             child_path,
+            child_popup,
             told,
         );
     }
@@ -275,21 +306,28 @@ struct LensCarry {
     scrub_drag_x: Option<f32>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "surface mark carries pointer, popup anchor, presses, torn-off slots, held flag, and drop target"
+)]
 pub(super) fn mark<M>(
     node: &mut Node<M>,
     parent: Frame,
     pointer: Option<(f32, f32)>,
+    popup_anchor: Option<NodeId>,
     presses: &[Press],
     torn_off: &[(NodeId, Weak<Cell<bool>>)],
     held: bool,
     taking: Option<(NodeId, (f32, f32))>,
 ) -> bool {
     let path = pointer.map(|at| hit::pointer_taker_path(node, at));
+    let popup_path = popup_anchor.and_then(|anchor| hit::path_of(node, anchor));
     mark_in(
         node,
         parent,
         pointer,
         path.as_deref(),
+        popup_path.as_deref(),
         presses,
         torn_off,
         LensCarry {
@@ -305,13 +343,14 @@ pub(super) fn mark<M>(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "recursive tree mark carries pointer path, presses, torn-off slots, lens state, and drop target"
+    reason = "recursive tree mark carries pointer path, popup hover path, presses, torn-off slots, lens state, and drop target"
 )]
 fn mark_in<M>(
     node: &mut Node<M>,
     parent: Frame,
     pointer: Option<(f32, f32)>,
     path: Option<&[usize]>,
+    popup_path: Option<&[usize]>,
     presses: &[Press],
     torn_off: &[(NodeId, Weak<Cell<bool>>)],
     carry: LensCarry,
@@ -321,7 +360,8 @@ fn mark_in<M>(
     let was = node.touched;
     let own_id = id_of(node);
     let is_scroll = matches!(node.shown, Shown::Scroll(_));
-    node.touched.hovered = pointer.is_some_and(|at| frame.covers(node, at));
+    let popup_path = popup_path.filter(|_| !node.handlers.insensitive() && !node.handlers.inert());
+    node.touched.hovered = pointer.is_some_and(|at| frame.covers(node, at)) || popup_path.is_some();
     node.touched.taking = taking.is_some_and(|(id, _)| own_id == Some(id));
     node.touched.pressed = own_id.is_some_and(|id| {
         presses.iter().any(|press| {
@@ -361,6 +401,7 @@ fn mark_in<M>(
     let mut dirty = node.touched != was;
     if reached
         || node.touched_within
+        || popup_path.is_some()
         || has_active_lens_press
         || (node.touched.held && node.holds.held_scaled)
     {
@@ -368,6 +409,7 @@ fn mark_in<M>(
         // a dialog's shade does from the window.
         let taken = pointer.and_then(|_| path.and_then(|p| p.first().copied()));
         let rest = path.and_then(|p| p.get(1..));
+        let popup_next = popup_path.and_then(|p| p.split_first());
         let child_carry = LensCarry {
             held: !is_scroll && node.touched.held,
             in_scroll: carry.in_scroll || is_scroll,
@@ -379,11 +421,15 @@ fn mark_in<M>(
             let child_pointer =
                 pointer.filter(|_| taken.is_none_or(|over| !hit::drawn_under(node, at, over)));
             let child_path = if taken == Some(at) { rest } else { None };
+            let child_popup = popup_next
+                .filter(|&(&idx, _)| idx == at)
+                .map(|(_, tail)| tail);
             let (child_within, child_dirty) = mark_in(
                 &mut node.children[at],
                 child_frame,
                 child_pointer,
                 child_path,
+                child_popup,
                 presses,
                 torn_off,
                 child_carry,
