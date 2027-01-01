@@ -84,6 +84,7 @@ impl Tty {
             return None;
         }
         let plane = self.primary_plane(objects, crtc)?;
+        self.drain_retiring_matching(|screen| screen.plane.handle == plane.handle);
         let modes = &connector.modes;
         let shown = (connector.crtc == Some(crtc.handle))
             .then_some(crtc.mode)
@@ -166,16 +167,22 @@ impl Tty {
         screen.scanout = self
             .gpu
             .scanout_feedback(self.card, &screen.plane_formats());
-        if let Some(plane) = cursor_plane(objects, crtc, &self.screens) {
-            screen.take_cursor_plane(&self.device, &mut self.gpu, plane);
-        }
-        // One each, for every display to have one where the card has few.
-        if let Some((plane, zpos)) = overlay_plane(objects, crtc, &screen, &self.screens) {
-            screen.overlays.push(Overlay::new(plane, zpos));
-        }
+        self.attach_screen_planes(objects, crtc, &mut screen);
         adopt(&mut screen, self.sdr_white, self.warmth);
         self.screens.push(screen);
         Some(output)
+    }
+
+    fn attach_screen_planes(&mut self, objects: &Objects, crtc: &Crtc, screen: &mut Screen) {
+        if let Some(plane) = cursor_plane(objects, crtc, &self.screens, &self.retiring_screens) {
+            screen.take_cursor_plane(&self.device, &mut self.gpu, plane);
+        }
+        // One each, for every display to have one where the card has few.
+        if let Some((plane, zpos)) =
+            overlay_plane(objects, crtc, screen, &self.screens, &self.retiring_screens)
+        {
+            screen.overlays.push(Overlay::new(plane, zpos));
+        }
     }
 
     fn init_screen_swapchain(
@@ -221,22 +228,34 @@ impl Tty {
         Committer::new(
             Arc::clone(self.device.card()),
             crtc.handle,
-            self.failed.clone(),
+            self.commit_events.clone(),
         )
+    }
+
+    fn drain_retiring_matching(&mut self, matches: impl Fn(&Screen) -> bool) {
+        drain_retiring_matching(
+            &mut self.retiring_screens,
+            matches,
+            Screen::wait_for_commits,
+        );
     }
 
     fn disconnect(&mut self, index: usize) -> Output {
         let mut screen = self.screens.remove(index);
-        // Its CRTC is let go of before the framebuffers it shows go.
-        if self.session.is_active()
-            && let Err(error) = screen.turn_off(&self.device)
-        {
-            warn!("{} did not turn off: {error}", screen.output.name());
-        }
-        for capture in screen.captures {
+        for capture in screen.captures.drain(..) {
             capture.fail("the output is gone");
         }
-        screen.output
+        let output = screen.output.clone();
+        // Keep the retiring screen alive until its asynchronous turn-off commit
+        // finishes so KMS framebuffers drop after CRTC detach without blocking
+        // the main thread on `Committer::drop`'s `thread.join()`.
+        if self.session.is_active() {
+            match screen.turn_off() {
+                Ok(serial) => self.retiring_screens.push((screen, serial)),
+                Err(error) => warn!("{} did not turn off: {error}", output.name()),
+            }
+        }
+        output
     }
 
     pub(super) fn scan(&mut self) -> ScanOutcome {
@@ -310,7 +329,9 @@ impl Tty {
             .collect();
         let mut plugged = Vec::new();
         for (connector, crtc) in kms::pair(&possible, &current, taken) {
-            plugged.extend(self.connect(&objects, undriven[connector], &objects.crtcs[crtc]));
+            let target_crtc = &objects.crtcs[crtc];
+            self.drain_retiring_matching(|screen| screen.crtc.handle == target_crtc.handle);
+            plugged.extend(self.connect(&objects, undriven[connector], target_crtc));
         }
         ScanOutcome {
             plugged,
@@ -503,6 +524,10 @@ impl Tty {
                     .iter()
                     .any(|screen| screen.crtc.handle == crtc.handle)
                     && !self
+                        .retiring_screens
+                        .iter()
+                        .any(|(screen, _)| screen.crtc.handle == crtc.handle)
+                    && !self
                         .leases
                         .given()
                         .iter()
@@ -510,6 +535,35 @@ impl Tty {
             })
             .filter_map(|crtc| Some((crtc, self.primary_plane(objects, crtc)?.handle)))
             .collect()
+    }
+}
+
+pub(super) fn complete_retiring<T>(
+    retiring: &mut Vec<(T, u64)>,
+    crtc: crtc::Handle,
+    serial: u64,
+    crtc_of: impl Fn(&T) -> crtc::Handle,
+) -> Option<T> {
+    let index = retiring
+        .iter()
+        .position(|(screen, expected)| crtc_of(screen) == crtc && *expected == serial)?;
+    Some(retiring.swap_remove(index).0)
+}
+
+pub(super) fn drain_retiring_matching<T>(
+    retiring: &mut Vec<(T, u64)>,
+    matches: impl Fn(&T) -> bool,
+    mut wait: impl FnMut(&T),
+) {
+    let mut index = 0;
+    while index < retiring.len() {
+        if matches(&retiring[index].0) {
+            let (screen, _) = retiring.swap_remove(index);
+            wait(&screen);
+            drop(screen);
+        } else {
+            index += 1;
+        }
     }
 }
 
@@ -545,19 +599,27 @@ fn apply_edid_hdr(
     }
 }
 
-fn cursor_plane(objects: &Objects, crtc: &Crtc, screens: &[Screen]) -> Option<Plane> {
+fn cursor_plane(
+    objects: &Objects,
+    crtc: &Crtc,
+    screens: &[Screen],
+    retiring: &[(Screen, u64)],
+) -> Option<Plane> {
     objects
         .planes
         .iter()
         .find(|plane| {
             plane.kind == PlaneType::Cursor
                 && plane.shows_on(crtc)
-                && !screens.iter().any(|screen| {
-                    screen
-                        .cursor
-                        .as_ref()
-                        .is_some_and(|cursor| cursor.plane.handle == plane.handle)
-                })
+                && !screens
+                    .iter()
+                    .chain(retiring.iter().map(|(screen, _)| screen))
+                    .any(|screen| {
+                        screen
+                            .cursor
+                            .as_ref()
+                            .is_some_and(|cursor| cursor.plane.handle == plane.handle)
+                    })
         })
         .cloned()
 }
@@ -567,6 +629,7 @@ fn overlay_plane(
     crtc: &Crtc,
     screen: &Screen,
     screens: &[Screen],
+    retiring: &[(Screen, u64)],
 ) -> Option<(Plane, AssignedZpos)> {
     let primary_zpos = Zpos::of(&screen.plane)?;
     let cursor_zpos = screen.cursor.as_ref().and_then(|c| Zpos::of(&c.plane));
@@ -575,11 +638,14 @@ fn overlay_plane(
         if plane.kind != PlaneType::Overlay || !plane.shows_on(crtc) {
             return None;
         }
-        let taken = screens.iter().any(|seen| {
-            seen.overlays
-                .iter()
-                .any(|overlay| overlay.plane.handle == plane.handle)
-        });
+        let taken = screens
+            .iter()
+            .chain(retiring.iter().map(|(seen, _)| seen))
+            .any(|seen| {
+                seen.overlays
+                    .iter()
+                    .any(|overlay| overlay.plane.handle == plane.handle)
+            });
         if taken {
             return None;
         }

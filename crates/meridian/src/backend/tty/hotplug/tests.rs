@@ -334,3 +334,38 @@ fn edid_dropping_or_updating_hdr_retargets_metadata_and_sdr_lut() {
         Some(signal::ramps_lut(&night_light::ramps(3500.0, 256)))
     );
 }
+
+#[test]
+fn retiring_screens_complete_on_matching_serial_and_drain_only_replugged_crtc() {
+    use meridian_kms::drm::control::{crtc, from_u32};
+
+    use super::{complete_retiring, drain_retiring_matching};
+
+    let crtc_a: crtc::Handle = from_u32(10).expect("crtc a");
+    let crtc_b: crtc::Handle = from_u32(20).expect("crtc b");
+
+    let mut retiring = vec![((crtc_a, "DP-1"), 100), ((crtc_b, "HDMI-1"), 200)];
+
+    // An earlier frame failure serial must not prematurely drop a retiring screen.
+    assert!(complete_retiring(&mut retiring, crtc_a, 99, |entry| entry.0).is_none());
+    assert_eq!(retiring.len(), 2);
+
+    // Matching (crtc, serial) removes and returns the retired screen.
+    assert_eq!(
+        complete_retiring(&mut retiring, crtc_a, 100, |entry| entry.0),
+        Some((crtc_a, "DP-1"))
+    );
+    assert_eq!(retiring, vec![((crtc_b, "HDMI-1"), 200)]);
+
+    // Rapid replug of crtc_b drains and waits on crtc_b alone, leaving crtc_c untouched.
+    let crtc_c: crtc::Handle = from_u32(30).expect("crtc c");
+    retiring.push(((crtc_c, "eDP-1"), 300));
+    let mut waited = Vec::new();
+    drain_retiring_matching(
+        &mut retiring,
+        |entry| entry.0 == crtc_b,
+        |entry| waited.push(entry.1),
+    );
+    assert_eq!(waited, vec!["HDMI-1"]);
+    assert_eq!(retiring, vec![((crtc_c, "eDP-1"), 300)]);
+}

@@ -367,6 +367,8 @@ pub(super) struct Screen {
     pub scanout: Option<Feedback>,
     /// Turned off, until a frame is queued again.
     pub dark: bool,
+    /// Serial of an in-flight asynchronous `turn_off` modeset commit, if any.
+    pub turning_off: Option<u64>,
     /// Set whenever swapchain/damage state was reset so an unchanged scene
     /// still repaints and commits once.
     pub(super) needs_redraw: bool,
@@ -485,6 +487,7 @@ impl Screen {
             ahead_tried: false,
             scanout: None,
             dark: false,
+            turning_off: None,
             needs_redraw: true,
             last_clear: None,
             lock_present: LockPresentation::default(),
@@ -687,6 +690,19 @@ impl Screen {
             .map(|format| (format.fourcc, format.modifier))
             .collect()
     }
+
+    /// Completes an asynchronous `turn_off` modeset commit that succeeded.
+    pub fn turn_off_done(&mut self, serial: u64) -> bool {
+        finish_turn_off_done(self.dark, &mut self.turning_off, serial, || {
+            self.retired.clear();
+        })
+    }
+
+    /// Records a failed asynchronous `turn_off` commit, returning whether the
+    /// display is still dark and should schedule a retry.
+    pub fn turn_off_failed(&mut self, serial: u64) -> Option<bool> {
+        finish_turn_off_failed(&mut self.dark, &mut self.turning_off, serial)
+    }
 }
 
 fn renders(drawn: &[Format], format: Format) -> bool {
@@ -740,6 +756,38 @@ pub(super) fn reset_for_wake(dark: &mut bool, wanted: &mut Signal, policy: &mut 
     *dark = false;
     policy.invalidate_probe();
     wanted.mode = Some(policy.configured());
+}
+
+pub(super) fn finish_turn_off_done(
+    dark: bool,
+    turning_off: &mut Option<u64>,
+    serial: u64,
+    clear_retired: impl FnOnce(),
+) -> bool {
+    if *turning_off != Some(serial) {
+        return false;
+    }
+    *turning_off = None;
+    if dark {
+        clear_retired();
+    }
+    true
+}
+
+pub(super) fn finish_turn_off_failed(
+    dark: &mut bool,
+    turning_off: &mut Option<u64>,
+    serial: u64,
+) -> Option<bool> {
+    if *turning_off != Some(serial) {
+        return None;
+    }
+    *turning_off = None;
+    if !*dark {
+        return Some(false);
+    }
+    *dark = false;
+    Some(true)
 }
 
 pub(super) fn can_probe_seamless(

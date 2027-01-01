@@ -193,11 +193,10 @@ impl Screen {
         Some(made.at)
     }
 
-    pub(super) fn cursor_off(&mut self, device: &Device) -> Result<(), KmsError> {
-        self.commits.idle();
+    pub(super) fn cursor_off(&mut self) -> Result<(), KmsError> {
         let mut request = Request::new();
         self.build_cursor(&mut request, true)?;
-        device.commit(&request, Commit::default())?;
+        self.commits.commit(request, Commit::default(), (), None)?;
         self.committed_cursor = CursorShown::Off;
         Ok(())
     }
