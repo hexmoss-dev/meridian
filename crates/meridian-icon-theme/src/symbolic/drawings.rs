@@ -1312,6 +1312,12 @@ pub const LINKS: &[(&str, &str, &str)] = &[
         "utilities-terminal",
         "../mimetypes/application-x-executable",
     ),
+    ("categories", "web-browser", "../places/folder-remote"),
+    (
+        "categories",
+        "internet-web-browser",
+        "../places/folder-remote",
+    ),
     ("actions", "application-exit", "system-log-out"),
     ("actions", "document-open", "../places/folder-open"),
     ("actions", "document-open-recent", "../emotes/emoji-recent"),

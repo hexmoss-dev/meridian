@@ -380,6 +380,9 @@ fn meridians_theme_has_icons_for_file_types_devices_and_its_own_names() {
         shown(&["preferences-system-time-symbolic"], 16),
         "emoji-recent-symbolic"
     );
+    for name in ["web-browser-symbolic", "internet-web-browser-symbolic"] {
+        assert_eq!(shown(&[name], 16), "folder-remote-symbolic");
+    }
 }
 
 #[test]
