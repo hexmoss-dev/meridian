@@ -53,6 +53,8 @@ pub struct Wants {
     pub release: bool,
     /// Asks which GPU the portal renders on before offering anything.
     pub device: bool,
+    /// Maximum framerate negotiated with the portal, as `(num, denom)`.
+    pub max_framerate: Option<(u32, u32)>,
 }
 
 impl Default for Wants {
@@ -62,6 +64,7 @@ impl Default for Wants {
             sync: false,
             release: true,
             device: false,
+            max_framerate: None,
         }
     }
 }
@@ -72,6 +75,7 @@ pub struct Format {
     pub size: (u32, u32),
     /// Only for GPU buffers.
     pub modifier: Option<u64>,
+    pub max_framerate: (u32, u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +146,7 @@ pub struct Heard {
     /// The GPU the portal said the buffers are on.
     pub device: Option<u64>,
     pub frames: Vec<Frame>,
+    pub frame_times: Vec<Instant>,
     /// Buffers that came with nothing new to see.
     pub empty: usize,
     /// What each buffer said had changed, in order.
@@ -339,7 +344,7 @@ fn run(
                 let device = negotiates
                     .then(|| state.gpu.as_ref().map(Gpu::number))
                     .flatten();
-                let formats = formats(state.gpu.is_some(), device);
+                let formats = formats(state.gpu.is_some(), device, state.wants.max_framerate);
                 let mut params = pods(&formats);
                 let _ = stream.update_params(&mut params);
                 let _ = stream.set_active(true);
@@ -353,9 +358,9 @@ fn run(
     // Nothing is offered for real before the portal says whether it
     // negotiates devices.
     let first = if wants.device {
-        vec![format_pod(false, None, false), capability()]
+        vec![format_pod(false, None, false, None), capability()]
     } else {
-        formats(wants.gpu, None)
+        formats(wants.gpu, None, wants.max_framerate)
     };
     let mut flags = StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS;
     if wants.device {
@@ -404,16 +409,21 @@ fn int_range(default: usize, min: usize, max: usize) -> Value {
     )))
 }
 
-fn formats(gpu: bool, device: Option<u64>) -> Vec<Vec<u8>> {
+fn formats(gpu: bool, device: Option<u64>, max_framerate: Option<(u32, u32)>) -> Vec<Vec<u8>> {
     let mut formats = Vec::new();
     if gpu {
-        formats.push(format_pod(true, device, true));
+        formats.push(format_pod(true, device, true, max_framerate));
     }
-    formats.push(format_pod(false, None, true));
+    formats.push(format_pod(false, None, true, max_framerate));
     formats
 }
 
-fn format_pod(gpu: bool, device: Option<u64>, choices: bool) -> Vec<u8> {
+fn format_pod(
+    gpu: bool,
+    device: Option<u64>,
+    choices: bool,
+    max_framerate: Option<(u32, u32)>,
+) -> Vec<u8> {
     let video_format = if gpu || !choices {
         Value::Id(Id(sys::SPA_VIDEO_FORMAT_BGRx))
     } else {
@@ -478,6 +488,12 @@ fn format_pod(gpu: bool, device: Option<u64>, choices: bool) -> Vec<u8> {
                 },
             ))),
         ));
+        if let Some((num, denom)) = max_framerate {
+            properties.push(Property::new(
+                sys::SPA_FORMAT_VIDEO_maxFramerate,
+                Value::Fraction(Fraction { num, denom }),
+            ));
+        }
     }
     if let Some(device) = device {
         properties.push(Property {
@@ -590,10 +606,12 @@ fn chose(stream: &pipewire::stream::Stream, state: &mut State, param: &Pod) {
         state.heard().device = Some(u64::from_ne_bytes(number));
     }
     let size = state.info.size();
+    let max_framerate = state.info.max_framerate();
     state.heard().formats.push(Format {
         video_format: state.info.format().as_raw(),
         size: (size.width, size.height),
         modifier: gpu.then(|| state.info.modifier()),
+        max_framerate: (max_framerate.num, max_framerate.denom),
     });
     let types = if gpu {
         1 << sys::SPA_DATA_DmaBuf
@@ -743,6 +761,7 @@ fn process(stream: &pipewire::stream::Stream, state: &mut State) {
         gpu,
         middle: picture.pixel(width / 2, height / 2),
     });
+    heard.frame_times.push(Instant::now());
     heard.picture = Some(picture);
 }
 

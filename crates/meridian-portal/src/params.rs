@@ -1,6 +1,6 @@
 //! The parameters a stream is negotiated with, as PipeWire pods.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, time::Duration};
 
 use pipewire::spa::{
     pod::{
@@ -19,6 +19,9 @@ pub const CURSOR_META_SIZE: usize = size_of::<sys::spa_meta_cursor>()
 /// Frames with more changed rectangles than this are described by one box
 /// around all of them.
 pub const DAMAGE_REGIONS: usize = 16;
+/// Bounds extreme low-rate fractions so a malformed peer cannot stall
+/// captures indefinitely while still honoring rates down to 1/60 Hz.
+pub const MAX_FRAME_INTERVAL: Duration = Duration::from_secs(60);
 
 pub const DEVICE_ID_NEGOTIATION: &str = "pipewire.device-id-negotiation";
 const DEVICE_IDS: &str = "pipewire.device-ids";
@@ -336,6 +339,52 @@ pub fn modifiers(format: &Pod) -> Modifiers {
         }
         _ => Modifiers::None,
     }
+}
+
+fn fraction_prop(format: &Pod, key: u32) -> Option<Fraction> {
+    let prop = format.as_object().ok()?.find_prop(Id(key))?;
+    match parse(prop.value())? {
+        Value::Fraction(fraction) => Some(fraction),
+        Value::Choice(ChoiceValue::Fraction(Choice(_, choice))) => match choice {
+            ChoiceEnum::None(fraction)
+            | ChoiceEnum::Range {
+                default: fraction, ..
+            }
+            | ChoiceEnum::Step {
+                default: fraction, ..
+            }
+            | ChoiceEnum::Enum {
+                default: fraction, ..
+            }
+            | ChoiceEnum::Flags {
+                default: fraction, ..
+            } => Some(fraction),
+        },
+        _ => None,
+    }
+}
+
+fn fraction_interval(fraction: Fraction) -> Option<Duration> {
+    if fraction.num == 0 || fraction.denom == 0 {
+        return None;
+    }
+    let nanos = (u128::from(fraction.denom) * 1_000_000_000)
+        .div_ceil(u128::from(fraction.num))
+        .min(MAX_FRAME_INTERVAL.as_nanos());
+    Some(Duration::from_nanos(
+        u64::try_from(nanos).unwrap_or(u64::MAX),
+    ))
+}
+
+/// Minimum interval between frames from a negotiated video format.
+/// A positive `framerate` fixes the rate; when `framerate` is variable
+/// (`0/1`) or absent, `maxFramerate` caps it instead.
+pub fn frame_interval(format: &Pod) -> Option<Duration> {
+    fraction_prop(format, sys::SPA_FORMAT_VIDEO_framerate)
+        .and_then(fraction_interval)
+        .or_else(|| {
+            fraction_prop(format, sys::SPA_FORMAT_VIDEO_maxFramerate).and_then(fraction_interval)
+        })
 }
 
 #[cfg(test)]

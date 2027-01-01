@@ -579,6 +579,53 @@ fn frames_keep_coming_while_the_screen_changes() {
 }
 
 #[test]
+fn negotiated_max_framerate_caps_delivered_frames() {
+    let cast = Cast::start();
+    let red = cast.open("red", RED, (100, 100));
+    cast.settle();
+    let (_sharing, streams) = cast.share(&[("types", value(2u32))]);
+    let consumer = cast.consume(
+        &streams[0],
+        Wants {
+            max_framerate: Some((5, 1)),
+            ..Wants::default()
+        },
+    );
+    consumer.wait_frames(1);
+    assert_eq!(
+        consumer
+            .heard()
+            .formats
+            .last()
+            .expect("a format")
+            .max_framerate,
+        (5, 1)
+    );
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(1);
+    let mut color = GREEN;
+    while Instant::now() < deadline {
+        red.paint(color);
+        color = if color == GREEN { RED } else { GREEN };
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let heard = consumer.heard();
+    let count = heard.frames.len();
+    assert!(
+        (2..=7).contains(&count),
+        "expected 5 fps cap to deliver 2..=7 frames in 1s, got {count}"
+    );
+    let first = *heard.frame_times.first().expect("first frame timestamp");
+    let last = *heard.frame_times.last().expect("last frame timestamp");
+    let intervals = u32::try_from(count - 1).expect("at least one interval");
+    let average = last.saturating_duration_since(first) / intervals;
+    assert!(
+        average >= Duration::from_millis(160),
+        "average frame interval {average:?} over {count} frames exceeded 5/1 maxFramerate"
+    );
+}
+
+#[test]
 fn a_turned_screen_comes_as_drawn_with_its_transform() {
     let cast = Cast::start();
     let _red = cast.open("red", RED, (20, 30));
@@ -611,6 +658,7 @@ mod gpu {
         sync: false,
         release: true,
         device: false,
+        max_framerate: None,
     };
 
     fn cast() -> (Cast, Window) {
