@@ -98,3 +98,11 @@ Adding a channel starts only its new subscription; removing one stops only that 
 ```
 
 `RemoteSender::send` queues the message onto the main loop and returns `false` once the app has stopped. For one-shot blocking work, `sender.spawn_blocking` remains the shortest option.
+
+## Command-line help and version
+
+`Program::run`, `Program::run_on`, and `Program::run_component` inspect command-line flags before connecting to the session D-Bus or Wayland display, so headless shells and packaging checks can query an app binary without a running compositor:
+
+- `-h` and `--help` print the app display name, optional version and description from `Program::about`, a usage line reflecting `on_open` or `on_arguments`, and the built-in flags to stdout, then exit with status `0`.
+- `-V` and `--version` print the app display name (plus version when configured on `Program::about`) to stdout and exit with status `0`.
+- Scanning stops at `--`, so literal arguments such as `-- --help` pass through to `on_arguments` and `on_open`. D-Bus service activations (`--service`) skip CLI flag handling.

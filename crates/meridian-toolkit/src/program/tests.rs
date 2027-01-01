@@ -376,3 +376,194 @@ fn bounded_call_queue_returns_limits_exceeded_when_full() {
     assert!(asked.try_recv().is_ok());
     assert!(enqueue(&asking, Asked::Activate(None)).is_ok());
 }
+
+#[test]
+fn cli_action_detects_help_and_version_and_stops_at_double_dash() {
+    let args = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| (*item).to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(cli_action(&args(&["--help"])), Some(CliAction::Help));
+    assert_eq!(cli_action(&args(&["-h"])), Some(CliAction::Help));
+    assert_eq!(cli_action(&args(&["--version"])), Some(CliAction::Version));
+    assert_eq!(cli_action(&args(&["-V"])), Some(CliAction::Version));
+    assert_eq!(
+        cli_action(&args(&["--verbose", "-h"])),
+        Some(CliAction::Help)
+    );
+    assert_eq!(
+        cli_action(&args(&["-V", "--help"])),
+        Some(CliAction::Version)
+    );
+    assert_eq!(cli_action(&args(&["--", "--help"])), None);
+    assert_eq!(cli_action(&args(&["--", "-h"])), None);
+    assert_eq!(cli_action(&args(&["--", "--version"])), None);
+    assert_eq!(cli_action(&args(&["--", "-V"])), None);
+    assert_eq!(cli_action(&args(&["file.txt", "--other"])), None);
+}
+
+#[test]
+fn format_help_and_version_use_program_metadata_and_handlers() {
+    let with_open = Program::<()>::new("org.example.Demo")
+        .name("Demo App")
+        .about(
+            About::default()
+                .version("2.4.0")
+                .comments("Inspect media files."),
+        )
+        .on_open(|_| Vec::new());
+
+    assert_eq!(with_open.format_version(), "Demo App 2.4.0\n");
+    assert_eq!(
+        with_open.format_help("/usr/bin/demo-app"),
+        "Demo App 2.4.0\n\
+         Inspect media files.\n\n\
+         Usage: demo-app [OPTIONS] [FILE|URI]...\n\n\
+         Options:\n  -h, --help     Print help\n  -V, --version  Print version\n"
+    );
+
+    let with_args = Program::<()>::new("org.example.Runner")
+        .name("Runner")
+        .on_arguments(|_| Vec::new());
+    assert_eq!(with_args.format_version(), "Runner\n");
+    assert_eq!(
+        with_args.format_help("runner"),
+        "Runner\n\n\
+         Usage: runner [OPTIONS] [ARGS]...\n\n\
+         Options:\n  -h, --help     Print help\n  -V, --version  Print version\n"
+    );
+
+    let bare = Program::<()>::new("org.example.Minimal");
+    assert_eq!(bare.format_version(), "org.example.Minimal\n");
+    assert_eq!(
+        bare.format_help(""),
+        "org.example.Minimal\n\n\
+         Usage: org.example.Minimal [OPTIONS]\n\n\
+         Options:\n  -h, --help     Print help\n  -V, --version  Print version\n"
+    );
+}
+
+#[test]
+fn start_with_args_handles_help_and_version_without_wayland_or_dbus() {
+    struct NeverRuns;
+    impl Component for NeverRuns {
+        type Message = ();
+        fn update(&mut self, (): ()) {}
+        fn view(&self, _: &crate::Context) -> Vec<crate::surface::Surface<()>> {
+            Vec::new()
+        }
+    }
+
+    for (flag, expected) in [
+        ("--help", "Usage: demo [OPTIONS] [FILE|URI]..."),
+        ("-h", "Usage: demo [OPTIONS] [FILE|URI]..."),
+        ("--version", "Demo 1.2.3\n"),
+        ("-V", "Demo 1.2.3\n"),
+    ] {
+        let mut program = Program::<()>::new("org.example.Demo")
+            .name("Demo")
+            .about(About::default().version("1.2.3"))
+            .on_open(|_| Vec::new());
+        // Mirrors Program::run calling made() before start_with_args.
+        let _made = program.made();
+        let launch = LaunchArgs::from_iter(["/usr/bin/demo".to_owned(), flag.to_owned()]);
+        let mut output = Vec::new();
+        let exit = program.start_with_args(
+            launch,
+            &mut output,
+            move |_, _| -> NeverRuns { panic!("build must not run for {flag}") },
+            Sender::clone,
+        );
+        assert_eq!(exit, ExitCode::SUCCESS, "{flag} must exit 0");
+        let printed = String::from_utf8(output).expect("utf-8 output");
+        assert!(
+            printed.contains(expected),
+            "expected {expected:?} in output for {flag}: {printed:?}"
+        );
+    }
+
+    let service_launch = LaunchArgs::from_iter([
+        "demo".to_owned(),
+        "--service".to_owned(),
+        "--help".to_owned(),
+    ]);
+    let program = Program::<()>::new("org.example.Demo");
+    let mut output = Vec::new();
+    assert_eq!(program.handle_cli(&service_launch, &mut output), None);
+    assert_eq!(output, Vec::<u8>::new());
+}
+
+const CLI_CHILD_ENV: &str = "MERIDIAN_TOOLKIT_CLI_CHILD";
+
+struct NeverApp;
+
+impl crate::App for NeverApp {
+    type Message = ();
+    fn update(&mut self, (): ()) {}
+    fn body(&self, _: &crate::Context) -> crate::Body<()> {
+        crate::Body::page(crate::Page::new(crate::empty()))
+    }
+}
+
+#[test]
+fn cli_help_child() {
+    let Ok(flag) = std::env::var(CLI_CHILD_ENV) else {
+        return;
+    };
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    assert!(std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none());
+
+    let mut program = Program::<()>::new("org.example.Headless")
+        .name("Headless App")
+        .about(About::default().version("0.9.0").comments("Runs CLI help."))
+        .on_open(|_| Vec::new());
+    let made = program.made();
+    let launch = LaunchArgs::from_iter(["headless-app".to_owned(), flag]);
+    let exit = program.start_with_args(
+        launch,
+        &mut io::stdout(),
+        move |sender, display| Windowed::new(&sender, Some(display), made, |_| NeverApp),
+        Sender::clone,
+    );
+    assert_eq!(exit, ExitCode::SUCCESS);
+}
+
+#[test]
+fn program_help_and_version_succeed_in_subprocess_without_wayland_or_dbus_env() {
+    for (flag, expected_snippet) in [
+        ("--help", "Usage: headless-app [OPTIONS] [FILE|URI]..."),
+        ("-h", "  -h, --help     Print help"),
+        ("--version", "Headless App 0.9.0"),
+        ("-V", "Headless App 0.9.0"),
+    ] {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "program::tests::cli_help_child",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CLI_CHILD_ENV, flag)
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("XDG_RUNTIME_DIR")
+            .output()
+            .expect("runs cli_help_child");
+        assert!(
+            output.status.success(),
+            "{flag} failed without Wayland/D-Bus:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(expected_snippet),
+            "expected {expected_snippet:?} in stdout for {flag}, got:\n{stdout}"
+        );
+    }
+}

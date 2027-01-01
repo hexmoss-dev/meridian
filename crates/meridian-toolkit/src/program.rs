@@ -15,6 +15,7 @@ mod bus;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     rc::Rc,
@@ -349,8 +350,8 @@ impl<M: Clone + 'static> Program<M> {
     }
 
     fn made(&mut self) -> Made {
-        let name = self.name.take().unwrap_or_else(|| self.id.clone());
-        let mut about = self.about.take().unwrap_or_default();
+        let name = self.name.clone().unwrap_or_else(|| self.id.clone());
+        let mut about = self.about.clone().unwrap_or_default();
         if about.name.is_empty() {
             about.name.clone_from(&name);
         }
@@ -394,6 +395,19 @@ impl<M: Clone + 'static> Program<M> {
         outward: impl FnOnce(&Sender<C::Message>) -> Sender<M>,
     ) -> ExitCode {
         let launch = LaunchArgs::from_env();
+        self.start_with_args(launch, &mut io::stdout(), build, outward)
+    }
+
+    fn start_with_args<C: Component + 'static>(
+        self,
+        launch: LaunchArgs,
+        output: &mut impl Write,
+        build: impl FnOnce(Sender<C::Message>, &Display) -> C + 'static,
+        outward: impl FnOnce(&Sender<C::Message>) -> Sender<M>,
+    ) -> ExitCode {
+        if let Some(exit) = self.handle_cli(&launch, output) {
+            return exit;
+        }
         let (asking, asked) = async_channel::bounded(MAX_PENDING_CALLS);
         let path = meridian_desktop::launch::object_path(&self.id);
         let validators: HashMap<String, TargetValidator> = self
@@ -405,11 +419,6 @@ impl<M: Clone + 'static> Program<M> {
             Ok(bus) => bus,
             Err(exit) => return exit,
         };
-        let actions: HashMap<String, OnAction<M>> = self
-            .actions
-            .into_iter()
-            .map(|(name, (handler, _))| (name, handler))
-            .collect();
         let mut looping = match meridian_loop::Loop::new() {
             Ok(looping) => looping,
             Err(error) => {
@@ -424,6 +433,29 @@ impl<M: Clone + 'static> Program<M> {
                 return ExitCode::FAILURE;
             }
         };
+        let session = SessionContext {
+            launch,
+            bus,
+            asked,
+            looping: &mut looping,
+            display: &display,
+        };
+        self.run_session(session, build, outward)
+    }
+
+    fn run_session<C: Component + 'static>(
+        self,
+        session: SessionContext<'_>,
+        build: impl FnOnce(Sender<C::Message>, &Display) -> C + 'static,
+        outward: impl FnOnce(&Sender<C::Message>) -> Sender<M>,
+    ) -> ExitCode {
+        let SessionContext {
+            launch,
+            bus,
+            asked,
+            looping,
+            display,
+        } = session;
         let running = MainLoop::default();
         if !crate::portal::sandboxed() && !self.id.is_empty() {
             meridian_loop::spawn(crate::portal::register_host_app(self.id.clone()));
@@ -431,23 +463,51 @@ impl<M: Clone + 'static> Program<M> {
         // Its windows gone with the compositor, it ends, to be started
         // again on the next one.
         display.on_lost(meridian_loop::quit);
-        let app = Running::new(&display, |sender| build(sender, &display));
+        let app = Running::new(display, |sender| build(sender, display));
         let outward_sender = outward(&app.sender());
         outward_sender
             .asks()
             .quit
             .replace(Some(Rc::new(meridian_loop::quit)));
-        let kept = self.keeps_running.then(|| running.hold());
+        let keeps_running = self.keeps_running;
+        let id = self.id.clone();
+        let kept = keeps_running.then(|| running.hold());
+        let waiting = self.track_showing(&app, &running, launch.service && bus.is_some());
+        let told = Rc::new(self.into_told(app, outward_sender, running.clone()));
+        if !launch.service {
+            told.start_initial(&launch.arguments, launch.cwd.as_deref(), launch.token);
+        }
+        let answering = bus
+            .is_some()
+            .then(|| spawn_answering(&told, asked, waiting));
+        if !keeps_running && !launch.service && running.held.get() == 0 {
+            tracing::warn!(
+                "{id} is exiting immediately because no window is shown and keeps_running() is not set"
+            );
+        }
+        running.run(looping);
+        // The component goes with it, before the program ends.
+        drop(answering);
+        drop(told);
+        drop(kept);
+        drop(bus);
+        ExitCode::SUCCESS
+    }
+
+    fn track_showing<C: Component + 'static>(
+        &self,
+        app: &Running<C>,
+        running: &MainLoop,
+        wait_for_service: bool,
+    ) -> Rc<RefCell<Option<Hold>>> {
         // Started by the bus, it is held until the call it was started for is
         // answered, or until it shows something: a call to another name it
         // serves of its own (a file manager's, say) is answered that way.
-        let waiting = Rc::new(RefCell::new(
-            (launch.service && bus.is_some()).then(|| running.hold()),
-        ));
+        let waiting = Rc::new(RefCell::new(wait_for_service.then(|| running.hold())));
         if !self.keeps_running {
             let held = RefCell::new(None);
             let holding = running.clone();
-            let waited = waiting.clone();
+            let waited = Rc::clone(&waiting);
             app.on_showing(move |showing| {
                 held.replace(showing.then(|| holding.hold()));
                 if showing {
@@ -455,8 +515,22 @@ impl<M: Clone + 'static> Program<M> {
                 }
             });
         }
-        let told = Rc::new(Told {
-            sender: outward_sender,
+        waiting
+    }
+
+    fn into_told<C: Component>(
+        self,
+        app: Running<C>,
+        sender: Sender<M>,
+        running: MainLoop,
+    ) -> Told<C, M> {
+        let actions: HashMap<String, OnAction<M>> = self
+            .actions
+            .into_iter()
+            .map(|(name, (handler, _))| (name, handler))
+            .collect();
+        Told {
+            sender,
             app,
             handlers: Handlers {
                 arguments: self.arguments,
@@ -464,34 +538,76 @@ impl<M: Clone + 'static> Program<M> {
                 started: self.started,
                 actions,
             },
-            running: running.clone(),
+            running,
             keep_in_background: self.keep_in_background,
-        });
-        if !launch.service {
-            told.start_initial(&launch.arguments, launch.cwd.as_deref(), launch.token);
         }
-        let answering = bus.is_some().then(|| {
-            let told = Rc::clone(&told);
-            meridian_loop::Task::start(async move {
-                while let Ok(asked) = asked.recv().await {
-                    told.answer(asked);
-                    waiting.take();
-                }
-            })
-        });
-        if !self.keeps_running && !launch.service && running.held.get() == 0 {
-            tracing::warn!(
-                "{} is exiting immediately because no window is shown and keeps_running() is not set",
-                self.id
-            );
+    }
+
+    fn handle_cli(&self, launch: &LaunchArgs, output: &mut impl Write) -> Option<ExitCode> {
+        if launch.service {
+            return None;
         }
-        running.run(&mut looping);
-        // The component goes with it, before the program ends.
-        drop(answering);
-        drop(told);
-        drop(kept);
-        drop(bus);
-        ExitCode::SUCCESS
+        let text = match cli_action(&launch.arguments)? {
+            CliAction::Help => self.format_help(&launch.program),
+            CliAction::Version => self.format_version(),
+        };
+        Some(write_cli_output(output, &text))
+    }
+
+    fn display_name(&self) -> &str {
+        if let Some(about) = &self.about
+            && !about.name.trim().is_empty()
+        {
+            return about.name.trim();
+        }
+        if let Some(name) = &self.name
+            && !name.trim().is_empty()
+        {
+            return name.trim();
+        }
+        &self.id
+    }
+
+    fn version_text(&self) -> Option<&str> {
+        self.about
+            .as_ref()
+            .map(|about| about.version.trim())
+            .filter(|version| !version.is_empty())
+    }
+
+    fn format_version(&self) -> String {
+        let name = self.display_name();
+        match self.version_text() {
+            Some(version) => format!("{name} {version}\n"),
+            None => format!("{name}\n"),
+        }
+    }
+
+    fn format_help(&self, invocation: &str) -> String {
+        let mut out = self.format_version();
+        if let Some(comments) = self
+            .about
+            .as_ref()
+            .map(|about| about.comments.trim())
+            .filter(|comments| !comments.is_empty())
+        {
+            out.push_str(comments);
+            out.push('\n');
+        }
+        let bin = invocation_name(invocation, &self.id);
+        let positional = if self.open.is_some() {
+            " [FILE|URI]..."
+        } else if self.arguments.is_some() {
+            " [ARGS]..."
+        } else {
+            ""
+        };
+        out.push_str("\nUsage: ");
+        out.push_str(bin);
+        out.push_str(" [OPTIONS]");
+        out.push_str(positional);
+        out.push_str("\n\nOptions:\n  -h, --help     Print help\n  -V, --version  Print version\n");
+        out
     }
 
     fn acquire_bus(
@@ -530,7 +646,72 @@ impl<M: Clone + 'static> Program<M> {
     }
 }
 
+struct SessionContext<'a> {
+    launch: LaunchArgs,
+    bus: Option<zbus::Connection>,
+    asked: async_channel::Receiver<Asked>,
+    looping: &'a mut meridian_loop::Loop,
+    display: &'a Display,
+}
+
+fn spawn_answering<C: Component + 'static, M: Clone + 'static>(
+    told: &Rc<Told<C, M>>,
+    asked: async_channel::Receiver<Asked>,
+    waiting: Rc<RefCell<Option<Hold>>>,
+) -> meridian_loop::Task {
+    let told = Rc::clone(told);
+    meridian_loop::Task::start(async move {
+        while let Ok(asked) = asked.recv().await {
+            told.answer(asked);
+            waiting.take();
+        }
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliAction {
+    Help,
+    Version,
+}
+
+fn cli_action(arguments: &[String]) -> Option<CliAction> {
+    for arg in arguments {
+        if arg == "--" {
+            break;
+        }
+        match arg.as_str() {
+            "-h" | "--help" => return Some(CliAction::Help),
+            "-V" | "--version" => return Some(CliAction::Version),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn invocation_name<'a>(invocation: &'a str, fallback: &'a str) -> &'a str {
+    Path::new(invocation)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(fallback)
+}
+
+fn write_cli_output(output: &mut impl Write, text: &str) -> ExitCode {
+    match output
+        .write_all(text.as_bytes())
+        .and_then(|()| output.flush())
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            report_fatal(&format!("cannot write command-line output: {error}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 struct LaunchArgs {
+    program: String,
     arguments: Vec<String>,
     service: bool,
     cwd: Option<PathBuf>,
@@ -539,12 +720,19 @@ struct LaunchArgs {
 
 impl LaunchArgs {
     fn from_env() -> Self {
-        let mut arguments: Vec<String> = std::env::args().skip(1).collect();
+        Self::from_iter(std::env::args())
+    }
+
+    fn from_iter(args: impl IntoIterator<Item = String>) -> Self {
+        let mut iter = args.into_iter();
+        let program = iter.next().unwrap_or_default();
+        let mut arguments: Vec<String> = iter.collect();
         let service = arguments.first().is_some_and(|first| first == SERVICE);
         if service {
             arguments.remove(0);
         }
         Self {
+            program,
             arguments,
             service,
             cwd: std::env::current_dir().ok(),
