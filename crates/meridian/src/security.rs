@@ -1,5 +1,6 @@
-//! Sandboxed clients, which connect through a security context and are kept
-//! from every global that reaches past their own windows.
+//! Sandboxed clients, identified through a security context or peer
+//! credentials on the main Wayland socket, are kept from every global that
+//! reaches past their own windows.
 //!
 //! A sandbox engine, itself not sandboxed, hands Meridian a listening
 //! socket for each sandbox and a file whose hangup ends it; every client
@@ -8,15 +9,18 @@
 use std::{
     fmt::Write,
     io,
-    os::{fd::OwnedFd, unix::net::UnixListener},
-    sync::{Arc, Mutex},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::net::{UnixListener, UnixStream},
+    },
+    sync::Mutex,
 };
 
 use calloop::{Interest, Mode, PostAction, generic::Generic};
 use rustix::{
     net::{
         AddressFamily, SocketType,
-        sockopt::{socket_acceptconn, socket_domain, socket_type},
+        sockopt::{socket_acceptconn, socket_domain, socket_peercred, socket_type},
     },
     rand::{GetRandomFlags, getrandom},
 };
@@ -30,27 +34,66 @@ use wayland_server::{Client, DataInit, DisplayHandle, New, Resource};
 use crate::{
     control::Sandbox,
     dispatch::{Binds, Requests},
-    state::{ClientState, Counted, State},
+    state::{ClientState, State},
 };
 
 const VERSION: u32 = 1;
+const DETECTED_ENGINE: &str = "detected";
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, WpSecurityContextManagerV1, _>(VERSION, ManagerGlobal);
 }
 
-/// Whether a client may see privileged globals: it did not come through a
-/// security context. Every such global Meridian makes is made with this.
+/// Whether a client may see privileged globals: it is neither inside a
+/// security context nor detected as sandboxed via peer credentials. Every
+/// privileged global Meridian creates gates visibility with this check.
 pub fn unsandboxed(client: &Client) -> bool {
     sandbox_of(client).is_none()
 }
 
-/// The sandbox a client connected from, if it came through a security
-/// context.
+/// The sandbox a client connected from, either through a security context or
+/// detected from its peer credentials on the main Wayland socket.
 pub fn sandbox_of(client: &Client) -> Option<&Sandbox> {
     client
         .get_data::<ClientState>()
         .and_then(|data| data.sandbox.as_ref())
+}
+
+/// Classifies a client accepted on the main Wayland socket via `SO_PEERCRED`,
+/// failing closed as sandboxed when credentials cannot be read.
+pub(crate) fn detected_sandbox(stream: &UnixStream) -> Option<Sandbox> {
+    detected_sandbox_for_fd(stream)
+}
+
+fn detected_sandbox_for_fd(fd: &impl AsFd) -> Option<Sandbox> {
+    let peer_pid = socket_peercred(fd)
+        .inspect_err(|error| warn!("could not read client peer credentials: {error}"))
+        .ok()
+        .and_then(|cred| u32::try_from(cred.pid.as_raw_nonzero().get()).ok());
+    detected_sandbox_for_peer(
+        peer_pid,
+        meridian_desktop::access::sandboxed,
+        meridian_desktop::access::app_id,
+    )
+}
+
+fn detected_sandbox_for_peer(
+    peer_pid: Option<u32>,
+    is_sandboxed: impl FnOnce(u32) -> bool,
+    app_id: impl FnOnce(u32) -> Option<String>,
+) -> Option<Sandbox> {
+    let Some(pid) = peer_pid else {
+        return Some(Sandbox {
+            engine: Some(DETECTED_ENGINE.to_owned()),
+            app_id: None,
+            instance_id: None,
+        });
+    };
+    is_sandboxed(pid).then(|| Sandbox {
+        engine: Some(DETECTED_ENGINE.to_owned()),
+        app_id: app_id(pid),
+        instance_id: None,
+    })
 }
 
 /// A name no one can guess, 128 random bits, for what a client hands
@@ -92,15 +135,7 @@ impl State {
                 loop {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let data = ClientState {
-                                sandbox: Some(sandbox.clone()),
-                                counted: Some(Counted::new(&state.clients)),
-                                ..ClientState::default()
-                            };
-                            if let Err(error) = state.display.insert_client(stream, Arc::new(data))
-                            {
-                                warn!("sandboxed client refused: {error}");
-                            }
+                            state.insert_client(stream, Some(sandbox.clone()));
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                         Err(error)
@@ -275,3 +310,6 @@ impl Requests<WpSecurityContextV1> for Context {
         *field = Some(value);
     }
 }
+
+#[cfg(test)]
+mod tests;
