@@ -171,7 +171,7 @@ fn network_manager(session: &Session) -> Service {
                 ("ActiveConnection", value(path("/"))),
             ],
         )
-        .properties(PHONE, NM_BLUETOOTH_XML, [("Name", value("Pixel"))])
+        .properties(PHONE, NM_BLUETOOTH_XML, [("Name", value("Handset"))])
         .properties(
             WIFI,
             DEVICE_XML,
@@ -546,7 +546,7 @@ case "$1" in
 net-list) echo default ;;
 net-info) printf 'Name: default\nActive: yes\nBridge: virbr0\n' ;;
 net-dumpxml) echo "<network><ip address='192.168.122.1' netmask='255.255.255.0'/></network>" ;;
-list) echo fedora ;;
+list) echo linux ;;
 domiflist) printf ' Interface Type Source Model MAC\n----\n vnet0 network default virtio 52:54:00:00:00:01\n' ;;
 esac
 "#;
@@ -556,14 +556,14 @@ fn a_virtual_network_shows_its_machines() {
     let page = open_prepared(super::Page::Network, |session| fake_virsh(session, VIRSH));
     // Listed once the page is shown and libvirt read.
     let network = page.settings.view(&[], Role::Button, "default");
-    let fedora = || {
+    let guest = || {
         let views = page.settings.access().views(APPLICATION);
-        views.into_iter().find(|view| view.name.contains("fedora"))
+        views.into_iter().find(|view| view.name.contains("linux"))
     };
-    assert_eq!(fedora(), None, "unfolded at first");
+    assert_eq!(guest(), None, "unfolded at first");
     page.settings.click(network.middle().0, network.middle().1);
-    wait_until("Fedora under it", || {
-        fedora().is_some_and(|fedora| fedora.y >= network.y + network.height)
+    wait_until("Linux under it", || {
+        guest().is_some_and(|guest| guest.y >= network.y + network.height)
     });
 }
 
@@ -855,7 +855,7 @@ fn a_phone_sharing_over_usb_is_taken_down() {
 #[test]
 fn a_phone_is_brought_up_over_bluetooth() {
     let page = open(super::Page::Network);
-    page.settings.click_on(Role::ToggleButton, "Pixel");
+    page.settings.click_on(Role::ToggleButton, "Handset");
     let (_, device, _): (OwnedObjectPath, OwnedObjectPath, OwnedObjectPath) =
         wait_call(&page.network, NM, "ActivateConnection").args();
     assert_eq!(device.as_str(), PHONE);

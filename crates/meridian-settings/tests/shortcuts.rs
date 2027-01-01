@@ -144,8 +144,8 @@ fn custom() -> Settings {
     let settings = Settings::start(Session::builder().size(1600, TALLER_HEIGHT).config(
         |kept: &mut Shortcuts| {
             kept.custom = customs(&[
-                ("Files", "nautilus --new-window", "<Super>n"),
-                ("", "foot -e htop", ""),
+                ("Files", "files --new-window", "<Super>n"),
+                ("", "term -e htop", ""),
             ]);
         },
     ))
@@ -162,14 +162,14 @@ fn adding_a_custom_one() {
     let compositor = settings.session.compositor();
     compositor.type_text("Top");
     settings.keys(&["Tab"]);
-    compositor.type_text("foot -e top");
+    compositor.type_text("term -e top");
     settings.keys(&["Return"]);
     wait_custom(
         &settings,
         &[
-            ("Files", "nautilus --new-window", "<Super>n"),
-            ("", "foot -e htop", ""),
-            ("Top", "foot -e top", ""),
+            ("Files", "files --new-window", "<Super>n"),
+            ("", "term -e htop", ""),
+            ("Top", "term -e top", ""),
         ],
     );
     compositor.settle();
@@ -178,9 +178,9 @@ fn adding_a_custom_one() {
     wait_custom(
         &settings,
         &[
-            ("Files", "nautilus --new-window", "<Super>n"),
-            ("", "foot -e htop", ""),
-            ("Top", "foot -e top", "<Super>t"),
+            ("Files", "files --new-window", "<Super>n"),
+            ("", "term -e htop", ""),
+            ("Top", "term -e top", "<Super>t"),
         ],
     );
 }
@@ -191,7 +191,7 @@ fn a_custom_one_takes_a_shortcut_from_a_window_action_on_replace() {
     let (x, y) = settings.place_within(
         &[(Role::Panel, "Custom Shortcuts")],
         Role::Panel,
-        "foot -e htop",
+        "term -e htop",
     );
     settings.click_to_open(x, y);
     settings.chord(&["Super_L", "h"]);
@@ -199,8 +199,8 @@ fn a_custom_one_takes_a_shortcut_from_a_window_action_on_replace() {
     wait_custom(
         &settings,
         &[
-            ("Files", "nautilus --new-window", "<Super>n"),
-            ("", "foot -e htop", "<Super>h"),
+            ("Files", "files --new-window", "<Super>n"),
+            ("", "term -e htop", "<Super>h"),
         ],
     );
     assert_eq!(of(&settings, "minimize"), [""; 0]);
@@ -216,8 +216,8 @@ fn a_window_action_takes_a_shortcut_from_a_custom_one_on_replace() {
     assert_eq!(
         kept(&settings).custom,
         customs(&[
-            ("Files", "nautilus --new-window", ""),
-            ("", "foot -e htop", "")
+            ("Files", "files --new-window", ""),
+            ("", "term -e htop", "")
         ])
     );
 }
@@ -225,15 +225,15 @@ fn a_window_action_takes_a_shortcut_from_a_custom_one_on_replace() {
 #[test]
 fn naming_a_custom_one_and_removing_another() {
     let settings = custom();
-    let (x, y) = settings.place_within(&custom_row("foot -e htop"), Role::Button, "Edit");
+    let (x, y) = settings.place_within(&custom_row("term -e htop"), Role::Button, "Edit");
     settings.click_to_open(x, y);
     settings.session.compositor().type_text("Htop");
     settings.keys(&["Return"]);
     wait_custom(
         &settings,
         &[
-            ("Files", "nautilus --new-window", "<Super>n"),
-            ("Htop", "foot -e htop", ""),
+            ("Files", "files --new-window", "<Super>n"),
+            ("Htop", "term -e htop", ""),
         ],
     );
     settings.session.compositor().settle();
@@ -244,14 +244,14 @@ fn naming_a_custom_one_and_removing_another() {
     assert_eq!(
         kept(&settings).custom,
         customs(&[
-            ("Files", "nautilus --new-window", "<Super>n"),
-            ("Htop", "foot -e htop", ""),
+            ("Files", "files --new-window", "<Super>n"),
+            ("Htop", "term -e htop", ""),
         ])
     );
     let (x, y) = settings.place_within(&custom_row("Files"), Role::Button, "Remove");
     settings.click_to_open(x, y);
     settings.click_within(&[(Role::Alert, "Remove “Files”?")], Role::Button, "Remove");
-    wait_custom(&settings, &[("Htop", "foot -e htop", "")]);
+    wait_custom(&settings, &[("Htop", "term -e htop", "")]);
 }
 
 const APPS: (Role, &str) = (Role::Panel, "Apps");

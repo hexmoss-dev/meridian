@@ -518,7 +518,7 @@ fn past_their_limits() -> Vec<Edit> {
         }),
         NodeData::Icon(Icon {
             rect,
-            names: vec![String::new(), "Firefox Web Browser".to_owned()],
+            names: vec![String::new(), "Example Web Browser".to_owned()],
             palette: [color; 4],
         }),
         NodeData::Image(Image {

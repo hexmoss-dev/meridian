@@ -3178,13 +3178,13 @@ fn now_playing_card_resolves_player_identity_switches_and_gates_seek() {
         dock.applets = list(&["apps", "separator", "now-playing"]);
     }));
     let dir = dock.session.directory();
-    install_colored_app(dir, "org.mozilla.firefox", "Firefox", [0, 220, 255, 255]);
+    install_colored_app(dir, "org.example.pilot", "Pilot", [0, 220, 255, 255]);
     install_colored_app(dir, "org.example.Jukebox", "Jukebox", [255, 220, 0, 255]);
     pause(700);
     dock.settle();
     let (_, bare) = dock.plate_ends();
 
-    let cover = dir.join("ff-cover.png");
+    let cover = dir.join("nav-cover.png");
     Image {
         width: 16,
         height: 16,
@@ -3192,11 +3192,11 @@ fn now_playing_card_resolves_player_identity_switches_and_gates_seek() {
     }
     .write_png(&cover)
     .expect("cover written");
-    let firefox = custom_mpris_player(
+    let pilot = custom_mpris_player(
         &dock.session,
-        "org.mpris.MediaPlayer2.firefox.instance_1_42",
-        "Mozilla org.mozilla.firefox",
-        "firefox",
+        "org.mpris.MediaPlayer2.pilot.instance_1_42",
+        "Example org.example.pilot",
+        "pilot",
         &Song {
             title: "Broadcast".to_owned(),
             artist: "Station".to_owned(),
@@ -3238,7 +3238,7 @@ fn now_playing_card_resolves_player_identity_switches_and_gates_seek() {
         .drag((slider_start, disabled_y), (slider_end, disabled_y));
     pause(250);
     assert!(
-        firefox.calls_to("SetPosition").is_empty(),
+        pilot.calls_to("SetPosition").is_empty(),
         "SetPosition sent while CanSeek=false"
     );
 
@@ -3258,7 +3258,7 @@ fn now_playing_card_resolves_player_identity_switches_and_gates_seek() {
         !jukebox.calls_to("PlayPause").is_empty()
     });
     assert!(
-        firefox.calls_to("PlayPause").is_empty(),
+        pilot.calls_to("PlayPause").is_empty(),
         "PlayPause went to inactive first player"
     );
 
@@ -3276,7 +3276,7 @@ fn now_playing_card_resolves_player_identity_switches_and_gates_seek() {
     );
 
     drop(jukebox);
-    drop(firefox);
+    drop(pilot);
     wait_until("the card dismissed after all players leave", || {
         card_bounds(&dock).is_none()
     });
