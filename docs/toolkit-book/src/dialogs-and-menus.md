@@ -30,6 +30,24 @@ Apps with more than a few preferences can show a tabbed `SettingsDialog` with `s
 
 Because `SettingsDialog` implements `Widget`, you can attach `.key(...)` or `.whole_window()` directly on it.
 
+Compact main windows (such as mini players or fixed-height utilities) can open the same `SettingsDialog` in a transient secondary window from `App::windows` with `SettingsDialog::into_extra_window`:
+
+```rust,ignore
+fn windows(&self) -> Vec<ExtraWindow<Msg>> {
+    if !self.prefs_open {
+        return Vec::new();
+    }
+    vec![
+        settings_dialog("Preferences", Msg::ClosePrefs)
+            .page("General", [self.general_section()])
+            .page("Audio", [self.audio_section()])
+            .into_extra_window("preferences"),
+    ]
+}
+```
+
+`into_extra_window` parents the window to the main window, sizes it from `.width(...)` and `.max_height(...)`, omits the built-in window menu (`⋯`), routes window close and Escape through the dialog's `close` message (preserving subpage-back and clear-search Escape precedence), and returns an `ExtraWindow` so you can chain `.modal(true)` or `.size(...)` when needed. When your settings content depends on the secondary window's `Context`, call `SettingsDialog::into_body` inside `ExtraWindow::new`.
+
 ## Menus and context menus
 
 `menu` builds a menu card from sections of `MenuItem` values. Attach a menu to any widget with `.context_menu(...)`, which opens on secondary click, touch long-press, or `Shift+F10` / `Menu` while focused. The closure runs only when the menu opens, keeping `body` cheap.
