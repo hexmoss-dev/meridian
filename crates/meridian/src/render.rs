@@ -67,6 +67,7 @@ pub struct Assets {
     pub theme_icons: icon::Icons,
     /// What glyphs and shapes are rasterized with.
     pub raster: std::cell::RefCell<raster::Rasterizer>,
+    pub loupe: loupe::Cache,
 }
 
 #[derive(Debug, Clone, Copy)]
