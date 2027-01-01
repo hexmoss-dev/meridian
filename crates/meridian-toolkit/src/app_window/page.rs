@@ -286,6 +286,38 @@ impl<M> Page<M> {
     }
 }
 
+impl Page<()> {
+    /// Logical bottom clearance needed for a [`Page::action_pill`] on this
+    /// window, combining the pill's height, bottom margin, breathing gap,
+    /// corner inset, and any larger live [`Context::bottom_clearance`](crate::Context::bottom_clearance).
+    ///
+    /// Use this with [`Scroll::scroll_insets`](crate::Scroll::scroll_insets) on
+    /// [`Page::under_toolbar`] pages (such as custom [`LazyList`](crate::LazyList)
+    /// or [`Table`](crate::Table) views) when showing an action pill so bottom
+    /// clearance is accurate from the first frame without duplicating pill
+    /// dimensions.
+    #[must_use]
+    pub fn action_pill_clearance(cx: &crate::Context) -> f32 {
+        let base = navigation::action_pill_clearance_at(cx.style().corner_scale);
+        let live = cx.bottom_clearance();
+        if live.is_finite() {
+            base.max(live)
+        } else {
+            base
+        }
+    }
+
+    /// Logical bottom clearance needed for a [`Page::action_pill`] (pill
+    /// height, bottom margin, and breathing gap) plus an additional
+    /// `bottom_safe_area` inset in logical pixels (for example from curved
+    /// display corners or extra bottom chrome). Non-finite and negative values
+    /// clamp to `0.0`.
+    #[must_use]
+    pub fn action_pill_clearance_for(bottom_safe_area: f32) -> f32 {
+        navigation::action_pill_clearance_for(bottom_safe_area)
+    }
+}
+
 impl<M: 'static> Page<M> {
     /// The same page, mapping its messages through `told`.
     pub fn map<N: 'static, F: Fn(M) -> N + 'static>(self, told: F) -> Page<N> {

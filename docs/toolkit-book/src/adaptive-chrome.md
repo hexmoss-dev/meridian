@@ -109,6 +109,21 @@ fn body(&self, cx: &Context) -> Body<Msg> {
 
 When no bottom controls are shown, `cx.bottom_clearance()` returns `0.0`.
 
+Pages using `Page::under_toolbar()` with a custom `Scroll`, `LazyList`, or `Table` that activate `Page::action_pill` can call `Page::action_pill_clearance(cx)` to reserve the exact bottom clearance for the pill (its 60 px height, 12 px bottom margin, breathing gap, corner inset, and any larger live `cx.bottom_clearance()`) starting on the first frame:
+
+```rust,ignore
+let bottom = if self.selecting {
+    Page::action_pill_clearance(cx)
+} else {
+    cx.bottom_clearance()
+};
+let list = scroll(Axis::Down, self.lazy_rows())
+    .scroll_insets(toolbar_height(cx.style().corner_scale), bottom)
+    .expand();
+```
+
+Outside `App::body` (or when adding an explicit curved-display safe area in logical pixels), call `Page::action_pill_clearance_for(bottom_safe_area)`.
+
 ## Scrolling pages under the toolbar
 
 Every vertically scrollable page belongs in `Page::scrolled` or

@@ -53,6 +53,25 @@ pub(crate) const PILL_ROOM: f32 = CAPSULE_ROOM;
 pub(crate) const PILL_SYMBOL: f32 = 18.0;
 const PILL_FONT: Font = Font::SMALL.weight(Weight::SEMI_BOLD);
 
+pub(crate) fn action_pill_clearance_for(bottom_safe_area: f32) -> f32 {
+    let safe = if bottom_safe_area.is_finite() {
+        bottom_safe_area.max(0.0)
+    } else {
+        0.0
+    };
+    PILL + PILL_BOTTOM + crate::app_window::BOTTOM_BAR_INSET + safe
+}
+
+pub(crate) fn action_pill_clearance_at(corner_scale: f32) -> f32 {
+    let scale = if corner_scale.is_finite() {
+        corner_scale.max(0.0)
+    } else {
+        1.0
+    };
+    let gap = crate::app_window::window_inset(scale).max(crate::app_window::BOTTOM_BAR_INSET);
+    PILL + PILL_BOTTOM + gap
+}
+
 /// `stacked` pages shown one over another, the last on top. Each one
 /// pushed has a back button at its top left; it, a finger or the pointer
 /// dragging the page right, Escape and Alt+Left take it back, telling what
