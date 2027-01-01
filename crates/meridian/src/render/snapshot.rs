@@ -1,6 +1,7 @@
 //! A window or a menu as it last showed, drawn into a texture, for what
 //! plays as it changes or once it is gone.
 
+mod picture;
 mod resized;
 
 use std::time::Instant;
@@ -10,7 +11,12 @@ use meridian_renderer::glass::pane::{Contrast, Optics};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
-pub use self::resized::Resized;
+#[cfg(test)]
+use self::picture::workspace_elements;
+pub use self::{
+    picture::{picture, record_picture, workspace},
+    resized::Resized,
+};
 use super::{Assets, OutputElement, Painter, Place, edges, shadow::Shadows, target::Target, whole};
 use crate::{
     animation::Pose,
@@ -454,134 +460,6 @@ fn draw(
     let texture = renderer::texture(renderer, "snapshot", (size.w, size.h))?;
     scene::draw_into(renderer, &texture, elements, size, Transform::Normal, CLEAR)?;
     Ok(texture)
-}
-
-fn picture_elements(
-    renderer: &mut Renderer,
-    assets: &Assets,
-    look: (&Look, &Typesetter),
-    window: &mut Window,
-    blocked: bool,
-    size: Size<i32, Logical>,
-) -> Vec<OutputElement> {
-    let frame = window.frame();
-    let pose = Pose {
-        frame: Rectangle::new(frame.loc.to_f64(), size.to_f64()),
-        ..window.rest_pose()
-    };
-    let place = Place {
-        origin: frame.loc,
-        scale: Scale::from(1.0),
-        area: None,
-    };
-    let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
-    painter.window(window, pose, f32::from(u8::from(blocked)));
-    painter.finished()
-}
-
-/// The window drawn whole, titlebar and all, scaled to fill `size`, with
-/// nothing around it, into `target`.
-///
-/// # Errors
-/// When the renderer cannot draw into the target.
-pub fn picture(
-    renderer: &mut Renderer,
-    assets: &Assets,
-    look: (&Look, &Typesetter),
-    window: &mut Window,
-    blocked: bool,
-    size: Size<i32, Logical>,
-    target: &Texture,
-) -> Result<(), VulkanError> {
-    let elements = picture_elements(renderer, assets, look, window, blocked, size);
-    let size: Size<i32, Physical> = (size.w, size.h).into();
-    scene::draw_into(renderer, target, elements, size, Transform::Normal, CLEAR)?;
-    Ok(())
-}
-
-/// Records the window picture into the renderer's open run so internal
-/// thumbnails batch with the frame.
-///
-/// # Errors
-/// When the renderer cannot record into the target.
-pub fn record_picture(
-    renderer: &mut Renderer,
-    assets: &Assets,
-    look: (&Look, &Typesetter),
-    window: &mut Window,
-    blocked: bool,
-    size: Size<i32, Logical>,
-    target: &Texture,
-) -> Result<(), VulkanError> {
-    let elements = picture_elements(renderer, assets, look, window, blocked, size);
-    let size: Size<i32, Physical> = (size.w, size.h).into();
-    scene::record_into(renderer, target, elements, size, Transform::Normal, CLEAR)?;
-    Ok(())
-}
-
-fn workspace_elements(
-    renderer: &mut Renderer,
-    assets: &Assets,
-    shell: &mut Shell,
-    output: &Output,
-    workspace: WorkspaceId,
-    hidden: &[WindowId],
-) -> (Vec<OutputElement>, Size<i32, Physical>) {
-    let area = output_area(output);
-    let place = Place::of(output);
-    let output_size = place.output_size(output);
-    let blocked: Vec<bool> = shell
-        .windows
-        .iter()
-        .map(|window| shell.modal_child(window.id).is_some())
-        .collect();
-    let bounds = shell
-        .outputs
-        .iter()
-        .map(output_area)
-        .reduce(Rectangle::merge)
-        .unwrap_or_default();
-    let look = (&shell.desktop.look, &shell.typesetter);
-    let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
-    for (window, blocked) in shell.windows.iter_mut().zip(blocked).rev() {
-        if shell.workspaces.holds(window, workspace)
-            && window.shown()
-            && window.frame().overlaps(area)
-            && !hidden.contains(&window.id)
-        {
-            let pose = window.rest_pose();
-            painter.window(window, pose, f32::from(u8::from(blocked)));
-        }
-    }
-    painter.wallpaper(output, shell, bounds);
-    (painter.finished(), output_size)
-}
-
-/// The windows of a workspace as they are at rest on an output, but those
-/// `hidden`, over its wallpaper, scaled to fill `target`.
-///
-/// # Errors
-/// When the renderer cannot draw into the target.
-pub fn workspace(
-    renderer: &mut Renderer,
-    assets: &Assets,
-    shell: &mut Shell,
-    output: &Output,
-    workspace: WorkspaceId,
-    hidden: &[WindowId],
-    target: &Texture,
-) -> Result<(), VulkanError> {
-    let (elements, drawn_size) =
-        workspace_elements(renderer, assets, shell, output, workspace, hidden);
-    scene::record_into(
-        renderer,
-        target,
-        elements,
-        drawn_size,
-        Transform::Normal,
-        CLEAR,
-    )?;
-    Ok(())
 }
 
 fn paint_windows_behind(

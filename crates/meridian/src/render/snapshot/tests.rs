@@ -475,3 +475,322 @@ fn draw_picture_texture_batches_dmabuf_window_into_open_run() {
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }
+
+mod striped_shm_window {
+    use std::{
+        io::Write as _,
+        os::{fd::AsFd as _, unix::net::UnixStream},
+        sync::mpsc,
+        thread,
+    };
+
+    use wayland_client::{
+        Connection, Dispatch, Proxy, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{
+            wl_buffer::WlBuffer,
+            wl_compositor::WlCompositor,
+            wl_registry::WlRegistry,
+            wl_shm::{self, WlShm},
+            wl_shm_pool::WlShmPool,
+            wl_surface::WlSurface,
+        },
+    };
+    use wayland_protocols::xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::XdgToplevel,
+        xdg_wm_base::{self, XdgWmBase},
+    };
+
+    #[derive(Default)]
+    struct Client;
+
+    impl Dispatch<WlRegistry, GlobalListContents> for Client {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: wayland_client::protocol::wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    macro_rules! noop_dispatch {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                impl Dispatch<$ty, ()> for Client {
+                    fn event(
+                        _: &mut Self,
+                        _: &$ty,
+                        _: <$ty as Proxy>::Event,
+                        (): &(),
+                        _: &Connection,
+                        _: &QueueHandle<Self>,
+                    ) {
+                    }
+                }
+            )+
+        };
+    }
+
+    noop_dispatch!(
+        WlCompositor,
+        WlSurface,
+        WlShm,
+        WlShmPool,
+        WlBuffer,
+        XdgToplevel
+    );
+
+    impl Dispatch<XdgWmBase, ()> for Client {
+        fn event(
+            _: &mut Self,
+            wm: &XdgWmBase,
+            event: xdg_wm_base::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                wm.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<XdgSurface, ()> for Client {
+        fn event(
+            _: &mut Self,
+            surface: &XdgSurface,
+            event: xdg_surface::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                surface.ack_configure(serial);
+            }
+        }
+    }
+
+    pub(super) fn spawn(
+        client_end: UnixStream,
+        (width, height): (i32, i32),
+        buffer_scale: i32,
+    ) -> (mpsc::Sender<()>, thread::JoinHandle<()>) {
+        let (go_tx, go_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let conn = Connection::from_socket(client_end).expect("connect");
+            let (globals, mut queue) = registry_queue_init::<Client>(&conn).expect("init");
+            let qh = queue.handle();
+            let comp: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("comp");
+            let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("shm");
+            let wm: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("wm");
+
+            let surface = comp.create_surface(&qh, ());
+            let xdg_surface = wm.get_xdg_surface(&surface, &qh, ());
+            let toplevel = xdg_surface.get_toplevel(&qh, ());
+            surface.commit();
+            queue.roundtrip(&mut Client).expect("configure");
+
+            let stride = width * 4;
+            let mut file = tempfile::tempfile().expect("shm file");
+            let mut row = Vec::with_capacity(stride as usize);
+            for x in 0..width {
+                let pixel: [u8; 4] = if ((x + 1) / 2) % 2 == 0 {
+                    [0, 0, 0, 255]
+                } else {
+                    [255, 255, 255, 255]
+                };
+                row.extend_from_slice(&pixel);
+            }
+            for _ in 0..height {
+                file.write_all(&row).expect("write shm row");
+            }
+            let pool = shm.create_pool(file.as_fd(), stride * height, &qh, ());
+            let buffer =
+                pool.create_buffer(0, width, height, stride, wl_shm::Format::Argb8888, &qh, ());
+            if buffer_scale > 1 {
+                surface.set_buffer_scale(buffer_scale);
+            }
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, width, height);
+            surface.commit();
+            queue.roundtrip(&mut Client).expect("map");
+
+            let _ = go_rx.recv();
+            drop((buffer, pool, toplevel, xdg_surface, surface));
+        });
+        (go_tx, worker)
+    }
+}
+
+#[test]
+fn workspace_and_picture_thumbnails_average_high_frequency_window_stripes() {
+    use std::os::unix::net::UnixStream;
+
+    use crate::handlers::tests::{headless_state, turn_until};
+
+    let (mut event_loop, mut state) = headless_state(1, (1024, 512), false);
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (go_tx, worker) = striped_shm_window::spawn(client_end, (1024, 512), 1);
+
+    turn_until(&mut state, &mut event_loop, |state| {
+        state
+            .shell
+            .windows
+            .first()
+            .is_some_and(|window| window.mapped)
+    });
+    let id = state.shell.windows[0].id;
+    let ws = state.shell.windows[0].workspace;
+    state.shell.windows[0].decorated = false;
+    state.shell.windows[0].location = (0, 0).into();
+
+    let output = state.shell.outputs[0].clone();
+    let thumb_size: Size<i32, Physical> = (64, 32).into();
+    let thumb_logical: Size<i32, Logical> = (64, 32).into();
+
+    let gpu = state.backend.gpu_mut();
+    gpu.renderer.flush().expect("flush initial");
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while gpu.renderer.running() && Instant::now() < deadline {
+        gpu.renderer.cleanup();
+        std::thread::yield_now();
+    }
+    assert!(!gpu.renderer.running());
+    let ws_target = renderer::texture(&mut gpu.renderer, "ws-striped", (64, 32)).expect("target");
+    workspace(
+        &mut gpu.renderer,
+        &gpu.assets,
+        &mut state.shell,
+        &output,
+        ws,
+        &[],
+        &ws_target,
+    )
+    .expect("workspace thumbnail");
+    assert!(
+        !gpu.renderer.running(),
+        "progressive workspace thumbnail must stay batched in the open run"
+    );
+
+    let rec_target = renderer::texture(&mut gpu.renderer, "rec-striped", (64, 32)).expect("target");
+    let pic_target = renderer::texture(&mut gpu.renderer, "pic-striped", (64, 32)).expect("target");
+    let look = (&state.shell.desktop.look, &state.shell.typesetter);
+    let window = &mut state.shell.windows[0];
+    record_picture(
+        &mut gpu.renderer,
+        &gpu.assets,
+        look,
+        window,
+        false,
+        thumb_logical,
+        &rec_target,
+    )
+    .expect("record_picture thumbnail");
+    assert!(
+        !gpu.renderer.running(),
+        "progressive record_picture must stay batched in the open run"
+    );
+    gpu.renderer.flush().expect("flush batched thumbnails");
+    picture(
+        &mut gpu.renderer,
+        &gpu.assets,
+        look,
+        window,
+        false,
+        thumb_logical,
+        &pic_target,
+    )
+    .expect("picture thumbnail");
+
+    for (label, target) in [
+        ("workspace", &ws_target),
+        ("record_picture", &rec_target),
+        ("picture", &pic_target),
+    ] {
+        let image = renderer::read(&mut gpu.renderer, target, Rectangle::from_size(thumb_size))
+            .expect("read thumbnail");
+        for y in 4..28 {
+            for x in 4..60 {
+                let at = (y * 64 + x) * 4;
+                let px = &image.pixels[at..at + 4];
+                assert!(
+                    px[0].abs_diff(128) <= 6
+                        && px[1].abs_diff(128) <= 6
+                        && px[2].abs_diff(128) <= 6
+                        && px[3] == 255,
+                    "{label} thumbnail aliased at ({x},{y}): got {px:?}, expected ~128 (id={id})"
+                );
+            }
+        }
+    }
+
+    let _ = go_tx.send(());
+    worker.join().expect("worker");
+}
+
+#[test]
+fn hidpi_picture_thumbnail_respects_buffer_scale_without_aliasing() {
+    use std::os::unix::net::UnixStream;
+
+    use crate::handlers::tests::{headless_state, turn_until};
+
+    // 512x256 logical window backed by a 1024x512 2x buffer into a 256x128 thumbnail:
+    // logical frame is 2x target, while buffer is 4x target.
+    let (mut event_loop, mut state) = headless_state(1, (1024, 512), false);
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (go_tx, worker) = striped_shm_window::spawn(client_end, (1024, 512), 2);
+
+    turn_until(&mut state, &mut event_loop, |state| {
+        state
+            .shell
+            .windows
+            .first()
+            .is_some_and(|window| window.mapped)
+    });
+    state.shell.windows[0].decorated = false;
+    assert_eq!(state.shell.windows[0].frame().size, Size::from((512, 256)));
+
+    let gpu = state.backend.gpu_mut();
+    let target = renderer::texture(&mut gpu.renderer, "hidpi-pic", (256, 128)).expect("target");
+    let look = (&state.shell.desktop.look, &state.shell.typesetter);
+    record_picture(
+        &mut gpu.renderer,
+        &gpu.assets,
+        look,
+        &mut state.shell.windows[0],
+        false,
+        (256, 128).into(),
+        &target,
+    )
+    .expect("record_picture hidpi");
+    gpu.renderer.flush().expect("flush hidpi");
+
+    let image = renderer::read(
+        &mut gpu.renderer,
+        &target,
+        Rectangle::from_size((256, 128).into()),
+    )
+    .expect("read hidpi thumbnail");
+    for y in 4..124 {
+        for x in 4..252 {
+            let at = (y * 256 + x) * 4;
+            let px = &image.pixels[at..at + 4];
+            assert!(
+                px[0].abs_diff(128) <= 6
+                    && px[1].abs_diff(128) <= 6
+                    && px[2].abs_diff(128) <= 6
+                    && px[3] == 255,
+                "2x buffer_scale thumbnail aliased at ({x},{y}): got {px:?}, expected ~128"
+            );
+        }
+    }
+
+    let _ = go_tx.send(());
+    worker.join().expect("worker");
+}
