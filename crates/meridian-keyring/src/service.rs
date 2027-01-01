@@ -437,9 +437,11 @@ impl Daemon {
     fn answer(self: &Rc<Self>, interface: &str, call: &Call<'_>) -> Answer {
         match interface {
             PEER => peer(call.member),
-            INTROSPECTABLE if call.member == "Introspect" => {
-                Ok(Return::with((self.introspect(call.path),)))
-            }
+            INTROSPECTABLE if call.member == "Introspect" => Ok(Return::with((self.introspect(
+                call.path,
+                call.caller,
+                call.sender,
+            )?,))),
             PROPERTIES => self.properties_call(call),
             _ => {
                 let at = self.interface_at(call.path).ok_or_else(|| {
@@ -470,12 +472,15 @@ impl Daemon {
         }
     }
 
-    fn introspect(&self, path: &str) -> String {
+    fn introspect(&self, path: &str, caller: &Caller, sender: &str) -> Result<String, Refusal> {
+        let app_id = caller.sandbox_app()?;
         let mut xml = String::from(
             "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\"\n\
              \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">\n<node>\n",
         );
-        if let Some(interface) = self.interface_at(path) {
+        if self.path_visible_to(path, app_id, sender)
+            && let Some(interface) = self.interface_at(path)
+        {
             xml.push_str(STANDARD_INTERFACES);
             let own = self
                 .others
@@ -488,29 +493,77 @@ impl Daemon {
                 xml.push('\n');
             }
         }
-        for child in self.children(path) {
+        for child in self.children(path, app_id, sender) {
             let _ = writeln!(xml, "<node name=\"{child}\"/>");
         }
         xml.push_str("</node>\n");
-        xml
+        Ok(xml)
     }
 
-    fn children(&self, path: &str) -> BTreeSet<String> {
+    fn path_visible_to(&self, path: &str, app_id: Option<&str>, sender: &str) -> bool {
+        let Some(app_id) = app_id else {
+            return true;
+        };
+        if let Some(Target::Item(id, number)) = self.resolve(path) {
+            return self.item_owned_by(&id, number, app_id);
+        }
+        if let Some(session) = self
+            .sessions
+            .borrow()
+            .iter()
+            .find(|session| session.path == path)
+        {
+            return session.sender == sender;
+        }
+        if let Some(prompt) = self
+            .prompts
+            .borrow()
+            .iter()
+            .find(|prompt| prompt.path == path)
+        {
+            return prompt.sender == sender;
+        }
+        if let Some(other) = self.others.borrow().get(path) {
+            return other.owner.as_deref() == Some(sender);
+        }
+        true
+    }
+
+    fn children(&self, path: &str, app_id: Option<&str>, sender: &str) -> BTreeSet<String> {
         let mut paths = vec![ROOT.to_owned()];
-        paths.extend(self.exported.borrow().keys().cloned());
+        paths.extend(
+            self.exported
+                .borrow()
+                .keys()
+                .filter(|known| match (app_id, self.resolve(known)) {
+                    (Some(app_id), Some(Target::Item(id, number))) => {
+                        self.item_owned_by(&id, number, app_id)
+                    }
+                    _ => true,
+                })
+                .cloned(),
+        );
         paths.extend(
             self.sessions
                 .borrow()
                 .iter()
+                .filter(|session| app_id.is_none() || session.sender == sender)
                 .map(|session| session.path.clone()),
         );
         paths.extend(
             self.prompts
                 .borrow()
                 .iter()
+                .filter(|prompt| app_id.is_none() || prompt.sender == sender)
                 .map(|prompt| prompt.path.clone()),
         );
-        paths.extend(self.others.borrow().keys().cloned());
+        paths.extend(
+            self.others
+                .borrow()
+                .iter()
+                .filter(|(_, other)| app_id.is_none() || other.owner.as_deref() == Some(sender))
+                .map(|(known, _)| known.clone()),
+        );
         let prefix = if path == "/" {
             "/".to_owned()
         } else {
@@ -723,3 +776,6 @@ fn access_denied() -> Refusal {
         "sandboxed application cannot access this keyring object".to_owned(),
     )
 }
+
+#[cfg(test)]
+mod tests;

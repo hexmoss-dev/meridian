@@ -7,8 +7,8 @@ use zbus::{OwnedObjectPath, Variant};
 
 use super::{
     APP_ATTRIBUTE, Answer, COLLECTION, Call, ChangeError, DEFAULT_ALIAS, Daemon, FAILED,
-    INVALID_ARGS, IS_LOCKED, ITEM, LOGIN_ID, NOT_SUPPORTED, ROOT, Refusal, Return, SERVICE,
-    SESSION_ID, Target, UNKNOWN_METHOD, access_denied, no_such_object,
+    INVALID_ARGS, IS_LOCKED, ITEM, LOGIN_ID, NOT_SUPPORTED, PROPERTIES, ROOT, Refusal, Return,
+    SERVICE, SESSION_ID, Target, UNKNOWN_METHOD, access_denied, no_such_object,
 };
 use crate::{
     keyring::{self, Attributes, Keyring, KeyringError},
@@ -178,20 +178,19 @@ impl Daemon {
                     ("Locked", Variant::from(keyring.is_locked())),
                     ("Label", Variant::from(keyring.label().to_owned())),
                     ("Modified", Variant::from(keyring.modified())),
-                    (
-                        "Items",
-                        Variant::from(object_paths(
-                            keyring
-                                .item_ids()
-                                .into_iter()
-                                .map(|number| item_path(id, number)),
-                        )),
-                    ),
                 ])
             })
             .unwrap_or_default();
-        for path in &paths {
-            self.outbox.properties_changed(path, COLLECTION, &changed);
+        if !changed.is_empty() {
+            let invalidated = ["Items"];
+            for path in &paths {
+                self.emit(
+                    path,
+                    PROPERTIES,
+                    "PropertiesChanged",
+                    &(COLLECTION, &changed, &invalidated[..]),
+                );
+            }
         }
         self.emit(
             ROOT,

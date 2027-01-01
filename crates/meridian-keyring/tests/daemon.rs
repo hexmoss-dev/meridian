@@ -548,8 +548,10 @@ print('denied')
 }
 
 fn assert_sandbox_app_b_isolated(home: &Home, host_item: &str, app_a_item: &str) {
+    let host_num = host_item.rsplit('/').next().expect("host item number");
+    let app_a_num = app_a_item.rsplit('/').next().expect("app A item number");
     let script_b = format!(
-        r"
+        r#"
 import sys, gi
 gi.require_version('Gio', '2.0')
 from gi.repository import Gio, GLib
@@ -563,6 +565,9 @@ _, sess_path = call('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service'
 unlocked, locked = call('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', 'SearchItems',
     GLib.Variant('(a{{ss}})', ({{}},))).unpack()
 assert unlocked == [] and locked == [], (unlocked, locked)
+xml = call('/org/freedesktop/secrets/collection/login', 'org.freedesktop.DBus.Introspectable', 'Introspect').unpack()[0]
+assert '<node name="{host_num}"/>' not in xml, xml
+assert '<node name="{app_a_num}"/>' not in xml, xml
 for target in [{host_item:?}, {app_a_item:?}]:
     try:
         call(target, 'org.freedesktop.Secret.Item', 'GetSecret', GLib.Variant('(o)', (sess_path,)))
@@ -575,7 +580,7 @@ for target in [{host_item:?}, {app_a_item:?}]:
     except GLib.Error as e:
         assert 'AccessDenied' in e.message, e.message
 print('ok')
-"
+"#
     );
     assert_eq!(
         run_in_sandbox(home, "org.example.AppB", true, &script_b).trim(),
@@ -598,9 +603,10 @@ fn sandboxed_callers_are_refused_on_keyring1_and_scoped_on_secret_service() {
         b"host-only",
     )
     .unwrap();
+    let host_num = host_item.rsplit('/').next().unwrap();
 
     let script_a = format!(
-        r"
+        r#"
 import sys, gi
 gi.require_version('Gio', '2.0')
 from gi.repository import Gio, GLib
@@ -627,7 +633,7 @@ secret = (sess_path, b'', b'app-a-secret', 'text/plain')
 item_path, _ = call('/org/freedesktop/secrets/collection/login', 'org.freedesktop.Secret.Collection', 'CreateItem',
     GLib.Variant('(a{{sv}}(oayays)b)', (props, secret, True))).unpack()
 
-# 3. SearchItems and Collection.Items only return AppA's own item.
+# 3. SearchItems, Collection.Items, and Introspect only return AppA's own item.
 unlocked, locked = call('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', 'SearchItems',
     GLib.Variant('(a{{ss}})', ({{}},))).unpack()
 assert unlocked == [item_path], f'unexpected search: {{unlocked}}'
@@ -635,6 +641,10 @@ assert locked == [], f'unexpected locked: {{locked}}'
 items_prop = call('/org/freedesktop/secrets/collection/login', 'org.freedesktop.DBus.Properties', 'Get',
     GLib.Variant('(ss)', ('org.freedesktop.Secret.Collection', 'Items'))).unpack()[0]
 assert items_prop == [item_path], f'unexpected items prop: {{items_prop}}'
+xml = call('/org/freedesktop/secrets/collection/login', 'org.freedesktop.DBus.Introspectable', 'Introspect').unpack()[0]
+own_num = item_path.rsplit('/', 1)[-1]
+assert f'<node name="{{own_num}}"/>' in xml, xml
+assert '<node name="{host_num}"/>' not in xml, xml
 
 # 4. Reading own item works and has verified app_id tag.
 got = call(item_path, 'org.freedesktop.Secret.Item', 'GetSecret', GLib.Variant('(o)', (sess_path,))).unpack()[0]
@@ -655,7 +665,7 @@ secrets_map = call('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service',
 assert list(secrets_map.keys()) == [item_path], secrets_map
 
 print(item_path)
-"
+"#
     );
     let app_a_item = run_in_sandbox(&home, "org.example.AppA", true, &script_a)
         .trim()
