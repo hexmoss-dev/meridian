@@ -320,14 +320,7 @@ impl<M: Clone + 'static> From<SettingsDialog<M>> for View<M> {
                     bottom: 6.0,
                     left: PAGE_SIDES,
                 });
-                let sub_body = scroll(Axis::Down, sub_content)
-                    .bar_ends_with_corners(
-                        (0.0, crate::view::CornerClearance::None),
-                        (
-                            0.0,
-                            crate::view::CornerClearance::Scaled(crate::dialog::SHEET_RADIUS),
-                        ),
-                    )
+                let sub_body = settings_scroll(scroll(Axis::Down, sub_content))
                     .max_content_size(max_height)
                     .expand();
                 let sub_view: View<M> = crate::column![sub_header, sub_body].key("subpage").into();
@@ -355,6 +348,19 @@ impl<M: Clone + 'static> From<SettingsDialog<M>> for View<M> {
     }
 }
 
+const SETTINGS_SCROLL_FADE: f32 = 16.0;
+
+fn settings_scroll<M>(view: crate::Scroll<M>) -> crate::Scroll<M> {
+    view.bar_ends_with_corners(
+        (0.0, crate::view::CornerClearance::None),
+        (
+            0.0,
+            crate::view::CornerClearance::Scaled(crate::dialog::SHEET_RADIUS),
+        ),
+    )
+    .edge_fade(SETTINGS_SCROLL_FADE)
+}
+
 fn settings_search<M: 'static>(
     pages: Vec<SettingsPage<M>>,
     query: String,
@@ -376,15 +382,7 @@ fn settings_search<M: 'static>(
                 .min_size(0.0, 220.0)
                 .into()
         } else {
-            sections(matched)
-                .scrolled()
-                .bar_ends_with_corners(
-                    (0.0, crate::view::CornerClearance::None),
-                    (
-                        0.0,
-                        crate::view::CornerClearance::Scaled(crate::dialog::SHEET_RADIUS),
-                    ),
-                )
+            settings_scroll(sections(matched).scrolled())
                 .max_content_size(max_height)
                 .into()
         }
@@ -398,24 +396,13 @@ fn settings_tabs<M: 'static>(
 ) -> View<M> {
     let several = pages.len() > 1;
     let names: Vec<String> = pages.iter().map(|p| p.name().to_owned()).collect();
-    let sheet_end = (
-        0.0,
-        crate::view::CornerClearance::Scaled(crate::dialog::SHEET_RADIUS),
-    );
     let page_views: Vec<(String, crate::Scroll<M>)> = pages
         .into_iter()
         .map(|page| match page {
-            SettingsPage::Sections { name, sections: s } => (
-                name,
-                sections(s)
-                    .scrolled()
-                    .bar_ends_with_corners((0.0, crate::view::CornerClearance::None), sheet_end),
-            ),
-            SettingsPage::Scroll { name, scroll } => (
-                name,
-                (*scroll)
-                    .bar_ends_with_corners((0.0, crate::view::CornerClearance::None), sheet_end),
-            ),
+            SettingsPage::Sections { name, sections: s } => {
+                (name, settings_scroll(sections(s).scrolled()))
+            }
+            SettingsPage::Scroll { name, scroll } => (name, settings_scroll(*scroll)),
         })
         .collect();
     if let Some((shown, on_show)) = controlled {

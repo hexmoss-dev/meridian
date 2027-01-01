@@ -426,4 +426,5 @@ pub(crate) struct Scroll<M> {
     pub(crate) preserve_anchor: bool,
     pub(crate) hide_scrollbar: bool,
     pub(crate) cross_bleed: (f32, f32),
+    pub(crate) edge_fade: f32,
 }

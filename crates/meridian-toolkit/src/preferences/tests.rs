@@ -702,3 +702,71 @@ fn sidebar_item_builder_supports_suffix_badge_and_dot_preserving_metrics() {
         });
     }
 }
+
+#[test]
+fn settings_dialog_scroll_views_emit_vertical_edge_fade_while_plain_scroll_stays_crisp() {
+    use meridian_canvas::{Edit, NodeData};
+
+    use crate::draw::drawn_edits;
+
+    fn scroll_cut_fades(edits: &[Edit]) -> Vec<f32> {
+        edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Edit::Node {
+                    node: NodeData::Group(group),
+                    ..
+                } => group
+                    .clip
+                    .filter(|clip| clip.fade.y > 0.0)
+                    .map(|clip| clip.fade.y),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let plain: View<()> = scroll(Axis::Down, crate::empty().min_size(200.0, 900.0))
+        .min_size(200.0, 200.0)
+        .into();
+    assert!(
+        scroll_cut_fades(&drawn_edits(plain, 300.0, 240.0)).is_empty(),
+        "general scroll views outside SettingsDialog must keep crisp 0 px edges"
+    );
+
+    let tall_rows = (0..12).map(|i| crate::list_row(format!("Setting {i}")));
+    let tabbed: View<()> = settings_dialog("Preferences", ())
+        .page("General", [section("Items").rows(tall_rows)])
+        .page("Other", [section("Extra").content(label("Short"))])
+        .max_height(260.0)
+        .into();
+    let tabbed_fades = scroll_cut_fades(&drawn_edits(tabbed, 640.0, 520.0));
+    assert!(
+        tabbed_fades.iter().any(|fade| (*fade - 16.0).abs() < 1e-4),
+        "SettingsDialog page scroll must emit 16 px vertical edge fade: {tabbed_fades:?}"
+    );
+
+    let searched: View<()> = settings_dialog("Preferences", ())
+        .page(
+            "General",
+            [section("Items").rows((0..12).map(|i| crate::list_row(format!("Match {i}"))))],
+        )
+        .search("Match", |_| ())
+        .max_height(260.0)
+        .into();
+    let search_fades = scroll_cut_fades(&drawn_edits(searched, 640.0, 520.0));
+    assert!(
+        search_fades.iter().any(|fade| (*fade - 16.0).abs() < 1e-4),
+        "SettingsDialog search scroll must emit 16 px vertical edge fade: {search_fades:?}"
+    );
+
+    let subpaged: View<()> = settings_dialog("Preferences", ())
+        .page("General", [section("Items").content(label("Main"))])
+        .subpage("Details", (), crate::empty().min_size(300.0, 900.0))
+        .max_height(260.0)
+        .into();
+    let subpage_fades = scroll_cut_fades(&drawn_edits(subpaged, 640.0, 520.0));
+    assert!(
+        subpage_fades.iter().any(|fade| (*fade - 16.0).abs() < 1e-4),
+        "SettingsDialog subpage scroll must emit 16 px vertical edge fade: {subpage_fades:?}"
+    );
+}

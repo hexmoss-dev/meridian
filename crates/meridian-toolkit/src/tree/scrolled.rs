@@ -16,7 +16,7 @@ impl Scrolled {
         paged: Option<usize>,
         (bar_ends, covered, covered_bottom, clip_top): ((f32, f32), f32, f32, bool),
         scroll_to: Option<ScrollOffsetTarget>,
-        (preserve_anchor, hide_scrollbar, cross_bleed): (bool, bool, (f32, f32)),
+        (preserve_anchor, hide_scrollbar, cross_bleed, edge_fade): (bool, bool, (f32, f32), f32),
     ) -> Self {
         Self {
             axis,
@@ -55,6 +55,7 @@ impl Scrolled {
             preserve_anchor,
             hide_scrollbar,
             cross_bleed,
+            edge_fade,
             anchors: Vec::new(),
             pace: crate::draw::Pace::default(),
         }

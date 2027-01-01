@@ -371,6 +371,10 @@ impl<M> Scroll<M> {
         Self(self.0.scroll_cross_bleed(start, end))
     }
 
+    pub(crate) fn edge_fade(self, fade: f32) -> Self {
+        Self(self.0.scroll_edge_fade(fade))
+    }
+
     /// Has the component told `pulled` as a finger drags its content on
     /// past its start by `at`, once a drag: a list pulled down past its
     /// top.

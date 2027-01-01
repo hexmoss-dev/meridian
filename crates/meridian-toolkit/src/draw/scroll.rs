@@ -146,19 +146,33 @@ impl Drawing<'_> {
     }
 
     fn cut_clip_group<M>(node: &Node<M>) -> NodeData {
-        let (covered_top, bleed_x, bleed_y) = match &node.shown {
-            Shown::Scroll(scrolled) if scrolled.axis == Axis::Across => {
-                (0.0, (0.0, 0.0), scrolled.cross_bleed)
-            }
+        let (fade, covered_top, bleed_x, bleed_y) = match &node.shown {
+            Shown::Scroll(scrolled) if scrolled.axis == Axis::Across => (
+                Point {
+                    x: scrolled.edge_fade,
+                    y: 0.0,
+                },
+                0.0,
+                (0.0, 0.0),
+                scrolled.cross_bleed,
+            ),
             Shown::Scroll(scrolled) => {
                 let clip_top = if scrolled.clip_top || scrolled.pinned_height > 0.0 {
                     scrolled.covered
                 } else {
                     0.0
                 };
-                (clip_top, scrolled.cross_bleed, (0.0, 0.0))
+                (
+                    Point {
+                        x: 0.0,
+                        y: scrolled.edge_fade,
+                    },
+                    clip_top,
+                    scrolled.cross_bleed,
+                    (0.0, 0.0),
+                )
             }
-            _ => (0.0, (0.0, 0.0), (0.0, 0.0)),
+            _ => (Point::default(), 0.0, (0.0, 0.0), (0.0, 0.0)),
         };
         let mut radii = node.look.drawn_radii(node.place.width, node.place.height);
         if covered_top > 0.0 {
@@ -174,7 +188,7 @@ impl Drawing<'_> {
                     height: (node.place.height - covered_top + bleed_y.0 + bleed_y.1).max(0.0),
                 },
                 radii,
-                fade: Point::default(),
+                fade,
             }),
             ..Group::default()
         })

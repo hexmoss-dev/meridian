@@ -436,6 +436,13 @@ impl<M> View<M> {
         self
     }
 
+    pub(crate) fn scroll_edge_fade(mut self, fade: f32) -> Self {
+        if let Kind::Scroll(scroll) = &mut self.kind {
+            scroll.edge_fade = if fade.is_finite() { fade.max(0.0) } else { 0.0 };
+        }
+        self
+    }
+
     pub(crate) fn hover_scope(mut self) -> Self {
         self.look_mut().hover_scope = true;
         self

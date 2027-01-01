@@ -225,6 +225,7 @@ fn map_scroll<M: 'static, N: 'static>(
         preserve_anchor: scroll.preserve_anchor,
         hide_scrollbar: scroll.hide_scrollbar,
         cross_bleed: scroll.cross_bleed,
+        edge_fade: scroll.edge_fade,
     }
 }
 

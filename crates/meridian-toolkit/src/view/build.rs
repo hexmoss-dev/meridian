@@ -362,6 +362,7 @@ pub fn scroll<M>(axis: Axis, content: impl IntoView<M>) -> widgets::Scroll<M> {
         preserve_anchor: false,
         hide_scrollbar: false,
         cross_bleed: (0.0, 0.0),
+        edge_fade: 0.0,
     }))))
 }
 
@@ -394,6 +395,7 @@ pub fn carousel<M>(
         preserve_anchor: false,
         hide_scrollbar: false,
         cross_bleed: (0.0, 0.0),
+        edge_fade: 0.0,
     }))))
 }
 

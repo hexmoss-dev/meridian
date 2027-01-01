@@ -101,6 +101,7 @@ pub(crate) struct Scrolled {
     pub(crate) preserve_anchor: bool,
     pub(crate) hide_scrollbar: bool,
     pub(crate) cross_bleed: (f32, f32),
+    pub(crate) edge_fade: f32,
     pub(crate) anchors: Vec<ScrollAnchor>,
     pub(crate) pace: crate::draw::Pace,
 }

@@ -197,7 +197,8 @@ pub(super) fn update_scroll(scrolled: &mut Scrolled, new: &Scrolled) -> (bool, b
         || scrolled.clip_top != new.clip_top
         || scrolled.hide_scrollbar != new.hide_scrollbar
         || scrolled.cross_bleed.0.to_bits() != new.cross_bleed.0.to_bits()
-        || scrolled.cross_bleed.1.to_bits() != new.cross_bleed.1.to_bits();
+        || scrolled.cross_bleed.1.to_bits() != new.cross_bleed.1.to_bits()
+        || scrolled.edge_fade.to_bits() != new.edge_fade.to_bits();
     let mut changed = scroll_changed || covered_changed;
     let mut dirty = changed;
     scrolled.axis = new.axis;
@@ -212,6 +213,7 @@ pub(super) fn update_scroll(scrolled: &mut Scrolled, new: &Scrolled) -> (bool, b
     scrolled.preserve_anchor = new.preserve_anchor;
     scrolled.hide_scrollbar = new.hide_scrollbar;
     scrolled.cross_bleed = new.cross_bleed;
+    scrolled.edge_fade = new.edge_fade;
     if !scrolled.preserve_anchor || axis_changed {
         scrolled.anchors.clear();
     }
@@ -387,6 +389,7 @@ fn split_scroll<M>(scroll: crate::view::Scroll<M>) -> (Shown<M>, Vec<View<M>>) {
             scroll.preserve_anchor,
             scroll.hide_scrollbar,
             scroll.cross_bleed,
+            scroll.edge_fade,
         ),
     );
     (Shown::Scroll(Box::new(scrolled)), children)
