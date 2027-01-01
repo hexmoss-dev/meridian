@@ -76,6 +76,32 @@ fn meter_view(handle: &LevelsHandle) -> View<()> {
 
 Use `.track_color(...)` or `.no_track()` to style the silent bar background, `.peak_color(...)` for peak-hold caps, and `.min_bar_height(...)` to keep silent bars visible as a baseline.
 
+## Custom bitmap cursors
+
+Widgets that display remote-desktop guest pointers or custom painting tools can attach a [`Cursor::Bitmap`] via `WidgetLook::cursor(...)` or update it live without rebuilding `App::body` via `WidgetLook::dynamic_cursor(&CursorHandle)`:
+
+```rust,no_run
+use meridian_toolkit::{Cursor, CursorBitmap, CursorHandle, View, prelude::*};
+
+fn stage_view(handle: &CursorHandle) -> View<()> {
+    empty()
+        .expand()
+        .dynamic_cursor(handle.clone())
+        .into()
+}
+
+fn update_guest_cursor(handle: &CursorHandle, width: u32, height: u32, hotspot: (i32, i32), rgba: &[u8]) {
+    let cursor = CursorBitmap::new(width, height, hotspot, rgba)
+        .map(Cursor::Bitmap)
+        .unwrap_or(Cursor::Default);
+    handle.set(cursor);
+}
+```
+
+- `CursorBitmap::new` validates non-zero dimensions up to `MAX_CURSOR_BITMAP_SIZE` (256 px) and exact `width * height * 4` straight RGBA8 byte length, converting once into premultiplied Wayland `Argb8888` pixels backed by `Arc`.
+- Call `CursorBitmap::with_scale(scale)` for HiDPI bitmap cursors whose dimensions are multiples of `scale`; buffer-pixel hotspot coordinates divide cleanly by `scale` on `wl_pointer::set_cursor`.
+- Unchanged bitmaps compare equal by pointer identity and pixel content, skipping redundant `wl_shm` uploads while cached Wayland cursor surfaces and double-buffered slots reuse buffers as soon as the compositor releases them.
+
 ## Optional audio, camera, and video features
 
 Four optional Cargo features layer media pipelines onto `FrameSink` and `Subscription`:

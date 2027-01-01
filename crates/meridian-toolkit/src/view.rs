@@ -3,6 +3,7 @@
 //! painted.
 
 mod build;
+mod cursor;
 mod events;
 mod handlers;
 mod layout;
@@ -22,6 +23,7 @@ pub use build::{
     marquee, memo, overlay, password_entry, path, picture, picture_bytes, pixel_path, responsive,
     row, scroll, spinner, stack, themed_icon, thumbnail, tinted_image, with_style, wrap_box,
 };
+pub use cursor::{Cursor, CursorBitmap, CursorHandle, MAX_CURSOR_BITMAP_SIZE};
 pub(crate) use events::Carry;
 pub use events::{
     Band, Drag, DragData, DragPhase, DragPreview, DropAction, DropData, DropEvent, DropPhase,
@@ -55,7 +57,6 @@ pub use widget::{
 };
 
 use std::{
-    fmt,
     hash::{BuildHasher, Hash},
     panic::Location,
     rc::Rc,
@@ -94,85 +95,6 @@ pub enum WindowControl {
     Maximize,
     /// Out of sight, until it is brought back.
     Minimize,
-}
-
-/// What the pointer looks like: the arrow, a hand over what opens, a
-/// caret over text, a cross to choose a point, arrows to move or to resize
-/// by an edge or a corner, and a hand to grab and holding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Cursor {
-    #[default]
-    Default,
-    Pointer,
-    Text,
-    Crosshair,
-    Move,
-    Grab,
-    Grabbing,
-    NotAllowed,
-    NorthResize,
-    NorthEastResize,
-    EastResize,
-    SouthEastResize,
-    SouthResize,
-    SouthWestResize,
-    WestResize,
-    NorthWestResize,
-    /// Across, to widen or narrow a column.
-    ColumnResize,
-    /// Down, to heighten or shorten a row.
-    RowResize,
-    /// All-direction scroll cursor.
-    AllScroll,
-    /// None: the pointer hidden while it rests over what is watched.
-    Hidden,
-}
-
-#[derive(Default)]
-struct CursorHandleInner {
-    cursor: std::cell::Cell<Cursor>,
-    on_change: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
-}
-
-/// Handle to update a hovered widget's pointer cursor without rebuilding views.
-#[derive(Clone, Default)]
-pub struct CursorHandle(Rc<CursorHandleInner>);
-
-impl fmt::Debug for CursorHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CursorHandle")
-            .field("cursor", &self.get())
-            .finish()
-    }
-}
-
-impl CursorHandle {
-    /// Creates a dynamic cursor handle initialized to `cursor`.
-    pub fn new(cursor: Cursor) -> Self {
-        Self(Rc::new(CursorHandleInner {
-            cursor: std::cell::Cell::new(cursor),
-            on_change: std::cell::RefCell::new(None),
-        }))
-    }
-
-    /// Returns the currently active [`Cursor`] shape.
-    pub fn get(&self) -> Cursor {
-        self.0.cursor.get()
-    }
-
-    /// Updates the active [`Cursor`] shape and notifies the compositor when changed.
-    pub fn set(&self, cursor: Cursor) {
-        if self.0.cursor.replace(cursor) != cursor
-            && let Some(notify) = self.0.on_change.borrow().clone()
-        {
-            notify();
-        }
-    }
-
-    pub(crate) fn bind(&self, notify: Rc<dyn Fn()>) {
-        *self.0.on_change.borrow_mut() = Some(notify);
-    }
 }
 
 pub(crate) enum Kind<M> {

@@ -59,7 +59,7 @@ impl Showing for WindowSurface {
 
     fn take_input(&self) -> Vec<(Input, Instant)> {
         let input = std::mem::take(&mut self.painted.told().input);
-        let before = self.on_frame.get();
+        let before = self.on_frame.borrow().clone();
         let input = input
             .into_iter()
             .filter(|(input, _)| match *input {
@@ -77,18 +77,19 @@ impl Showing for WindowSurface {
                     x,
                     y,
                 } => {
-                    self.on_frame.set(self.edge_at((x, y)).map(edge_cursor));
+                    *self.on_frame.borrow_mut() = self.edge_at((x, y)).map(edge_cursor);
                     true
                 }
                 Input::Left => {
-                    self.on_frame.set(None);
+                    *self.on_frame.borrow_mut() = None;
                     true
                 }
                 _ => true,
             })
             .collect();
-        if self.on_frame.get() != before {
-            self.want_cursor(self.cursor.get());
+        if *self.on_frame.borrow() != before {
+            let cursor = self.cursor.borrow().clone();
+            self.want_cursor(cursor);
             self.painted.display.show_cursors();
         }
         input
@@ -124,8 +125,9 @@ impl Showing for WindowSurface {
     }
 
     fn want_cursor(&self, cursor: Option<Cursor>) {
-        self.cursor.set(cursor);
-        self.painted.told().cursor = self.on_frame.get().or(cursor);
+        let effective = self.on_frame.borrow().clone().or_else(|| cursor.clone());
+        *self.cursor.borrow_mut() = cursor;
+        self.painted.told().cursor = effective;
     }
 
     fn set_text_loupe(&self, loupe: Option<(f64, f64, f64)>) {
@@ -251,8 +253,8 @@ impl WindowSurface {
             content: Cell::default(),
             geometry: Cell::default(),
             opaque_region: RefCell::default(),
-            cursor: Cell::default(),
-            on_frame: Cell::default(),
+            cursor: RefCell::default(),
+            on_frame: RefCell::default(),
         }
     }
 

@@ -6,8 +6,10 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
     protocol::{
+        wl_compositor::WlCompositor,
         wl_pointer::{self, ButtonState, WlPointer},
         wl_seat::WlSeat,
+        wl_shm::WlShm,
         wl_surface::WlSurface,
     },
 };
@@ -16,7 +18,10 @@ use wayland_protocols::wp::{
     pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
 };
 
-use super::{Devices, Input, Stamps, happened, queue, queue_at, text_input::pressed_by};
+use super::{
+    Devices, Input, Stamps, cursor::BitmapCursorSurface, happened, queue, queue_at,
+    text_input::pressed_by,
+};
 use crate::{
     display::Heard,
     surface::{self, Shared},
@@ -39,6 +44,7 @@ pub(super) fn release_pointer(heard: &mut Heard, gone: &WlPointer) {
             pinch.destroy();
         }
         pointing.stamps.destroy();
+        pointing.bitmap_cursor = None;
         pointing.clear_transient();
         pointing.shown = None;
         pointing.over.take()
@@ -63,6 +69,7 @@ pub(crate) struct Pointing {
     pub(super) shape: Option<WpCursorShapeDeviceV1>,
     entered: u32,
     shown: Option<Cursor>,
+    bitmap_cursor: Option<BitmapCursorSurface>,
     closing: Vec<u32>,
     pub(super) pinch: Option<ZwpPointerGesturePinchV1>,
 }
@@ -289,7 +296,12 @@ fn pointer_button(
     Some((when, input))
 }
 
-pub(crate) fn show_cursor(seat: &WlSeat) {
+pub(crate) fn show_cursor(
+    seat: &WlSeat,
+    compositor: &WlCompositor,
+    shm: Option<&WlShm>,
+    handle: &QueueHandle<Heard>,
+) {
     let Some(pointer) = seat.data::<Mutex<Devices>>().and_then(|devices| {
         devices
             .lock()
@@ -314,19 +326,35 @@ pub(crate) fn show_cursor(seat: &WlSeat) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .cursor
+        .clone()
         .unwrap_or_default();
-    if pointing.shown == Some(wanted) {
+    if pointing.shown.as_ref() == Some(&wanted) {
         return;
     }
-    match (shape_of(wanted), &pointing.shape) {
-        (None, _) => pointer.set_cursor(pointing.entered, None, 0, 0),
-        (Some(wanted), Some(shape)) => shape.set_shape(pointing.entered, wanted),
-        (Some(_), None) => return,
+    let serial = pointing.entered;
+    match &wanted {
+        Cursor::Hidden => pointer.set_cursor(serial, None, 0, 0),
+        Cursor::Bitmap(bitmap) => {
+            let Some(shm) = shm else {
+                tracing::warn!("cannot show custom bitmap cursor without wl_shm");
+                return;
+            };
+            let surface = pointing
+                .bitmap_cursor
+                .get_or_insert_with(|| BitmapCursorSurface::new(compositor, handle));
+            if !surface.present(&pointer, serial, bitmap, shm, handle) {
+                return;
+            }
+        }
+        named => match (shape_of(named), &pointing.shape) {
+            (Some(shape_id), Some(shape)) => shape.set_shape(serial, shape_id),
+            _ => return,
+        },
     }
     pointing.shown = Some(wanted);
 }
 
-fn shape_of(cursor: Cursor) -> Option<Shape> {
+fn shape_of(cursor: &Cursor) -> Option<Shape> {
     Some(match cursor {
         Cursor::Default => Shape::Default,
         Cursor::Pointer => Shape::Pointer,
@@ -347,7 +375,7 @@ fn shape_of(cursor: Cursor) -> Option<Shape> {
         Cursor::ColumnResize => Shape::ColResize,
         Cursor::RowResize => Shape::RowResize,
         Cursor::AllScroll => Shape::AllScroll,
-        Cursor::Hidden => return None,
+        Cursor::Hidden | Cursor::Bitmap(_) => return None,
     })
 }
 
