@@ -477,6 +477,120 @@ mod settings {
         portal.session.compositor().quit();
         assert_eq!(portal.wait().code(), Some(1));
     }
+
+    #[test]
+    fn headless_portal_recovers_when_display_appears() {
+        let mut portal = Portal::launch(Session::start(), |session, mut command| {
+            command.env("WAYLAND_DISPLAY", "wayland-late");
+            session.program(command)
+        });
+        assert!(portal.read_one(APPEARANCE, "color-scheme").is_ok());
+        let early = portal.call("Access", "AccessDialog", dialog(1, "Camera", Props::new()));
+        let refusal = early
+            .recv_timeout(PATIENCE)
+            .expect("early access answered")
+            .expect_err("early access refused without display");
+        assert!(refusal.to_string().contains("no display"), "{refusal}");
+
+        let runtime = portal.session.directory().join("runtime");
+        std::os::unix::fs::symlink(runtime.join("wayland-0"), runtime.join("wayland-late"))
+            .expect("late wayland socket symlinked");
+
+        let asked = portal.call("Access", "AccessDialog", dialog(2, "Camera", Props::new()));
+        portal.answer("Camera", &["Tab", "space"]);
+        assert_eq!(response(&asked).0, 0);
+
+        let shot_options = HashMap::from([
+            ("interactive".to_owned(), value(false)),
+            ("permission_store_checked".to_owned(), value(true)),
+        ]);
+        let shot = portal.call(
+            "Screenshot",
+            "Screenshot",
+            (
+                object_path(&format!("{OBJECT}/request/test/3")),
+                "org.example.App".to_owned(),
+                String::new(),
+                shot_options,
+            ),
+        );
+        let (code, results) = response(&shot);
+        assert_eq!(code, 0);
+        let uri = get::<String>(&results["uri"]).expect("screenshot uri");
+        assert!(uri.starts_with("file://"), "{uri}");
+
+        portal.session.compositor().quit();
+        assert_eq!(portal.wait().code(), Some(1));
+    }
+
+    #[test]
+    fn headless_portal_recovers_from_systemd_environment_display() {
+        let session = Session::start();
+        let systemd_xml = r#"<node><interface name="org.freedesktop.systemd1.Manager">
+          <property name="Environment" type="as" access="read"/>
+        </interface></node>"#;
+        let systemd = meridian_testing::Service::builder("org.freedesktop.systemd1")
+            .object_with_properties(
+                "/org/freedesktop/systemd1",
+                systemd_xml,
+                [("Environment", value(Vec::<String>::new()))],
+                |_, _| Ok(meridian_testing::Reply::empty()),
+            )
+            .start(session.session_bus().address());
+
+        let mut portal = Portal::launch(session, |session, mut command| {
+            command
+                .env("WAYLAND_DISPLAY", "wayland-stale")
+                .env("INVOCATION_ID", "portal-recovery-test");
+            session.program(command)
+        });
+        assert!(portal.read_one(APPEARANCE, "color-scheme").is_ok());
+        let early = portal.call(
+            "Access",
+            "AccessDialog",
+            dialog(1, "Microphone", Props::new()),
+        );
+        let refusal = early
+            .recv_timeout(PATIENCE)
+            .expect("early access answered")
+            .expect_err("early access refused before systemd updates display");
+        assert!(refusal.to_string().contains("no display"), "{refusal}");
+
+        systemd.properties("/org/freedesktop/systemd1").set(
+            "Environment",
+            value(vec!["WAYLAND_DISPLAY=wayland-0".to_owned()]),
+        );
+
+        let asked = portal.call(
+            "Access",
+            "AccessDialog",
+            dialog(2, "Microphone", Props::new()),
+        );
+        portal.answer("Microphone", &["Tab", "space"]);
+        assert_eq!(response(&asked).0, 0);
+
+        portal.session.compositor().quit();
+        assert_eq!(portal.wait().code(), Some(1));
+    }
+
+    #[test]
+    fn headless_portal_attaches_on_socket_appearance_without_portal_call() {
+        let mut portal = Portal::launch(Session::start(), |session, mut command| {
+            command
+                .env("WAYLAND_DISPLAY", "wayland-late")
+                .env("RUST_LOG", "xdg_desktop_portal_meridian::compositor=info");
+            session.program(command)
+        });
+        assert!(portal.read_one(APPEARANCE, "color-scheme").is_ok());
+
+        let runtime = portal.session.directory().join("runtime");
+        std::os::unix::fs::symlink(runtime.join("wayland-0"), runtime.join("wayland-late"))
+            .expect("late wayland socket symlinked");
+
+        portal.wait_for_log("connected to the compositor");
+        portal.session.compositor().quit();
+        assert_eq!(portal.wait().code(), Some(1));
+    }
 }
 
 mod access {

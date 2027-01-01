@@ -17,7 +17,9 @@ use meridian_toolkit::accelerator;
 use zbus::{ObjectPath, OwnedObjectPath};
 
 use crate::{
-    clipboard, options,
+    clipboard,
+    compositor::Compositor,
+    options,
     portal::{self, Bus, Call, OBJECT_PATH, Properties, Refusal, Registration, Response, Return},
     protocols::input_capture::{
         meridian_input_capture_session_v1::{self, MeridianInputCaptureSessionV1},
@@ -261,17 +263,17 @@ pub struct InputCapture {
 
 struct Captures {
     bus: Bus,
-    wayland: Option<Rc<Wayland>>,
+    compositor: Rc<Compositor>,
     sessions: RefCell<HashMap<String, Rc<CaptureSession>>>,
     creating: RefCell<HashSet<String>>,
     weak: Weak<Self>,
 }
 
 impl InputCapture {
-    pub fn export(bus: &Bus, wayland: Option<&Rc<Wayland>>) -> Result<Self, Refusal> {
+    pub fn export(bus: &Bus, compositor: &Rc<Compositor>) -> Result<Self, Refusal> {
         let captures = Rc::new_cyclic(|weak| Captures {
             bus: bus.clone(),
-            wayland: wayland.cloned(),
+            compositor: Rc::clone(compositor),
             sessions: RefCell::default(),
             creating: RefCell::default(),
             weak: weak.clone(),
@@ -400,7 +402,7 @@ impl Captures {
             answered
         };
         session.compositor.connect();
-        if let Some(wayland) = &self.wayland {
+        if let Some(wayland) = self.compositor.wayland_if_connected() {
             wayland.flush();
         }
         meridian_loop::spawn(async move {
@@ -441,7 +443,7 @@ impl Captures {
         owner: Option<String>,
     ) -> Result<Return, Refusal> {
         let none = || portal::Results::new();
-        let Some(wayland) = self.wayland.clone() else {
+        let Some(wayland) = self.compositor.ensure_wayland().await else {
             return Ok(portal::response(Response::Other, none()));
         };
         {
@@ -479,7 +481,7 @@ impl Captures {
                     session.destroy();
                     drop(session);
                 }
-                if let Some(wayland) = &captures.wayland {
+                if let Some(wayland) = captures.compositor.wayland_if_connected() {
                     wayland.flush();
                 }
             }
@@ -585,8 +587,8 @@ impl Captures {
     fn zones(&self, path: &str) -> Result<Return, Refusal> {
         let session = self.session(path)?;
         let zones: Vec<(u32, u32, i32, i32)> = self
-            .wayland
-            .as_ref()
+            .compositor
+            .wayland_if_connected()
             .map(|wayland| wayland.outputs())
             .unwrap_or_default()
             .iter()
@@ -635,7 +637,7 @@ impl Captures {
                         }
                     }
                     session.compositor.commit_barriers();
-                    if let Some(wayland) = &self.wayland {
+                    if let Some(wayland) = self.compositor.wayland_if_connected() {
                         wayland.flush();
                     }
                     true
@@ -670,7 +672,7 @@ impl Captures {
                 }
             }
         }
-        if let Some(wayland) = &self.wayland {
+        if let Some(wayland) = self.compositor.wayland_if_connected() {
             wayland.flush();
         }
         Ok(())

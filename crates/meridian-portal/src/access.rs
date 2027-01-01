@@ -2,15 +2,18 @@
 //! microphone" question, asked on behalf of whichever portal needs an
 //! answer.
 
+use std::rc::Rc;
+
 use zbus::OwnedObjectPath;
 
 use crate::{
+    compositor::Compositor,
     options,
     portal::{
         self, Bus, Call, ConcurrencyLimit, OBJECT_PATH, Properties, Refusal, Registration,
         Response, Return,
     },
-    question::{self, Answer, Choice, Extra, Question, Text},
+    question::{Answer, Choice, Extra, Question, Text},
     request::Request,
 };
 
@@ -90,8 +93,9 @@ impl Dialog {
 }
 
 impl Access {
-    pub fn export(bus: &Bus) -> Result<Self, Refusal> {
+    pub fn export(bus: &Bus, compositor: &Rc<Compositor>) -> Result<Self, Refusal> {
         let limit = ConcurrencyLimit::new(MAX_ACCESS_REQUESTS);
+        let compositor = Rc::clone(compositor);
         let registration = bus.register(
             OBJECT_PATH,
             (NAME, INTERFACE),
@@ -105,15 +109,16 @@ impl Access {
                     Ok(dialog) => dialog,
                     Err(refused) => return call.reply(Err(refused)),
                 };
-                if !question::can_ask() {
-                    return call.reply(Err(portal::failed("there is no display to ask on")));
-                }
-                let request = match Request::export(call.bus(), &dialog.handle) {
-                    Ok(request) => request,
-                    Err(refused) => return call.reply(Err(refused)),
-                };
+                let compositor = Rc::clone(&compositor);
                 meridian_loop::spawn(async move {
                     let _guard = guard;
+                    if !compositor.ensure_question().await {
+                        return call.reply(Err(portal::failed("there is no display to ask on")));
+                    }
+                    let request = match Request::export(call.bus(), &dialog.handle) {
+                        Ok(request) => request,
+                        Err(refused) => return call.reply(Err(refused)),
+                    };
                     let answer = ask(request, dialog).await;
                     call.reply(answer);
                 });

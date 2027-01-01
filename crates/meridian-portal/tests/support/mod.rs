@@ -94,6 +94,10 @@ impl Portal {
         self.portal.wait()
     }
 
+    pub fn wait_for_log(&self, text: &str) {
+        self.portal.wait_for(text);
+    }
+
     /// Calls `method` of the portal's `interface` on a thread of its own,
     /// since some only return once someone answers a dialog.
     pub fn call<B: Serialize + DynamicType + Send + 'static>(

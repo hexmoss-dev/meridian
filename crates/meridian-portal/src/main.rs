@@ -3,6 +3,7 @@
 
 mod access;
 mod clipboard;
+mod compositor;
 mod global_shortcuts;
 mod gpu;
 mod inhibit;
@@ -38,8 +39,8 @@ use std::{
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
 use crate::{
+    compositor::Compositor,
     portal::{Bus, Portal},
-    wayland::Wayland,
 };
 
 fn main() -> ExitCode {
@@ -56,42 +57,20 @@ fn main() -> ExitCode {
         tracing::warn!("the portal ends without leaving the bus on SIGTERM and SIGINT: {error}");
     }
 
-    // Settings can be answered without a display, and a session that has
-    // not started the compositor yet is exactly when a toolkit asks for it.
-    let display = meridian_toolkit::Display::connect()
-        .inspect_err(|error| {
-            tracing::warn!(
-                "no display: the portal can read settings but cannot ask anything: {error}"
-            );
-        })
-        .ok();
-    // The toolkit first: it takes the connection the portal may have been
-    // started with, and this one then finds the compositor by name.
-    let wayland = display.as_ref().and_then(|_| {
-        Wayland::connect()
-            .inspect_err(|error| {
-                tracing::warn!("cannot take pictures of the screen: {error}");
-            })
-            .ok()
-    });
-    if let Some(display) = &display {
-        question::start(display);
-    }
-
     let portal: Rc<RefCell<Option<(Bus, Portal)>>> = Rc::default();
     let failed = Rc::new(Cell::new(false));
-    // The compositor gone, it can ask nothing more: it ends with status 1
-    // as the session's other parts do.
-    if let Some(display) = &display {
+    // Settings can be answered without a display; once a compositor becomes
+    // reachable it attaches and exits with status 1 if that compositor leaves.
+    let compositor = {
         let failure = Rc::clone(&failed);
-        display.on_lost(move || {
+        Compositor::connect(move || {
             failure.set(true);
             meridian_loop::quit();
-        });
-    }
+        })
+    };
     let (exported, failure) = (Rc::clone(&portal), Rc::clone(&failed));
     meridian_loop::spawn(async move {
-        if let Err(error) = serve(&exported, wayland.as_ref(), display.as_ref()).await {
+        if let Err(error) = serve(&exported, &compositor).await {
             tracing::warn!("cannot put the portal on the bus: {error}");
             failure.set(true);
             meridian_loop::quit();
@@ -122,13 +101,12 @@ enum ServeError {
 
 async fn serve(
     exported: &RefCell<Option<(Bus, Portal)>>,
-    wayland: Option<&Rc<Wayland>>,
-    display: Option<&meridian_toolkit::Display>,
+    compositor: &Rc<Compositor>,
 ) -> Result<(), ServeError> {
     let (bus, answering) = Bus::connect().await?;
     meridian_loop::spawn(answering);
-    let portal =
-        Portal::export(&bus, wayland, display).map_err(|(_, why)| ServeError::Export(why))?;
+    compositor.attach_bus(bus.connection()).await;
+    let portal = Portal::export(&bus, compositor).map_err(|(_, why)| ServeError::Export(why))?;
     let names = DBusProxy::new(bus.connection()).await?;
     let reply = names
         .request_name(
