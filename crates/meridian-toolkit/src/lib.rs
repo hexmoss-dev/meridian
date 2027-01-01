@@ -79,6 +79,7 @@
 //! - [`annotate`]: shared image-space crop and annotation engine (brushes, undo/redo, live views, and pixel rasterization).
 //!
 //! Desktop services and utilities:
+//! - [`global_shortcuts`]: global keyboard shortcuts through `org.freedesktop.portal.GlobalShortcuts`.
 //! - [`notifications`]: desktop notifications with actions and inline replies.
 //! - [`secrets`]: session keyring storage using redacted [`SecretBytes`].
 //! - [`settings`]: live settings store and portal-backed configuration.
@@ -151,6 +152,7 @@ mod export;
 pub mod files;
 mod focus;
 mod fonts;
+pub mod global_shortcuts;
 mod haptics;
 #[cfg(all(feature = "testing", feature = "own-drawing"))]
 #[doc(hidden)]

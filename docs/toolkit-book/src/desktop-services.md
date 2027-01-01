@@ -52,6 +52,29 @@ Subscribe to `notifier.actions()` in `App::subscriptions` to receive `Notificati
 
 Returned buffers live in `SecretBytes`, which wipes its memory on drop and prints `<redacted, N bytes>` in `Debug` output.
 
+## Global shortcuts
+
+`global_shortcuts::GlobalShortcuts` registers system-wide keyboard shortcuts through `org.freedesktop.portal.GlobalShortcuts` (version 2) without blocking the main loop.
+
+```rust,ignore
+use meridian_toolkit::global_shortcuts::{
+    GlobalShortcuts, ShortcutEvent, ShortcutSpec,
+};
+
+// Inside sender.spawn(async move { ... }):
+let session = GlobalShortcuts::open().await?;
+let specs = [
+    ShortcutSpec::new("play-pause", "Play or pause playback")
+        .preferred_trigger("CTRL+SHIFT+p"),
+];
+let bound = session.bind_shortcuts(&specs, None).await?;
+```
+
+- Pass `None` as `parent_window` to `bind_shortcuts` to export the active app window automatically when available, `Some(handle)` to forward an explicit window handle, or `Some("")` for an unparented portal dialog.
+- Call `session.list_shortcuts().await` to inspect the shortcuts currently bound to the session, and `session.configure_shortcuts(parent_window, activation_token).await` to open the desktop shortcut configuration UI (`GlobalShortcutsError::Unsupported` on version 1 portals).
+- Subscribe to `session.events()` in `App::subscriptions` to receive `ShortcutEvent::Activated`, `ShortcutEvent::Deactivated`, `ShortcutEvent::ShortcutsChanged`, and `ShortcutEvent::Closed`. Pass `activation_token` from `Activated` or `Deactivated` to `sender.activate(token)` when raising the app window.
+- Dropping the last clone of `GlobalShortcuts` closes the portal session automatically, or call `session.close().await` to close it explicitly.
+
 ## App settings
 
 Define a typed settings group deriving `Serialize`, `Deserialize`, and `Keys`, then implement `Group` with its file stem.

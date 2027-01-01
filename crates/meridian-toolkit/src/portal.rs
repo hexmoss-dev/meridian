@@ -19,8 +19,8 @@ use zbus::{
 
 use crate::{error::ArcError, export::Exported};
 
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+pub(crate) const PORTAL: &str = "org.freedesktop.portal.Desktop";
+pub(crate) const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const HOST_REGISTRY: &str = "org.freedesktop.host.portal.Registry";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 /// Caps buffered `Response` signals arriving while a portal method call is in
@@ -248,7 +248,7 @@ pub(crate) async fn request_on<B: Serialize + DynamicType>(
     }
 }
 
-async fn portal_owner(
+pub(crate) async fn portal_owner(
     bus: &zbus::Connection,
     interface: &str,
     method: &str,
