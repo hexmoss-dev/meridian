@@ -12,6 +12,7 @@ use std::{
 };
 
 use futures_channel::mpsc;
+use futures_util::StreamExt as _;
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::WaylandError,
@@ -388,6 +389,14 @@ impl Wayland {
     pub fn sync(&self, sink: Sink<wl_callback::Event>) {
         self.connection.display().sync(&self.handle(), sink);
         self.flush();
+    }
+
+    /// Waits asynchronously for the compositor to process prior requests on
+    /// this connection.
+    pub async fn roundtrip(&self) {
+        let (sink, mut answered) = Sink::channel();
+        self.sync(sink);
+        answered.next().await;
     }
 
     /// The types `offer` was announced with, once.

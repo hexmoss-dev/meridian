@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use futures_util::StreamExt;
 use meridian_config::{
     Store,
     groups::{self, AppShortcut},
@@ -106,12 +105,6 @@ pub(super) fn bind_keys(wayland: &Wayland, session: &AppSession, which: impl Fn(
     }
 }
 
-pub(super) async fn wayland_sync(wayland: &Wayland) {
-    let (sink, mut answered) = Sink::channel();
-    wayland.sync(sink);
-    answered.next().await;
-}
-
 pub(super) async fn take_keys(
     wayland: &Wayland,
     session: &AppSession,
@@ -121,7 +114,7 @@ pub(super) async fn take_keys(
     // a chord from a later entry to an earlier one never hits compositor Refused.
     release_keys(session, &which);
     bind_keys(wayland, session, &which);
-    wayland_sync(wayland).await;
+    wayland.roundtrip().await;
 }
 
 pub(super) async fn sync_kept_sessions(weak: Weak<Shortcuts>, bus: Bus, wayland: Rc<Wayland>) {
@@ -152,7 +145,7 @@ async fn rebind_sessions(wayland: &Wayland, batch: &[(Rc<AppSession>, Vec<String
     for (session, ids) in batch {
         bind_keys(wayland, session, |id| ids.iter().any(|item| item == id));
     }
-    if meridian_loop::within(SYNC_TIMEOUT, wayland_sync(wayland))
+    if meridian_loop::within(SYNC_TIMEOUT, wayland.roundtrip())
         .await
         .is_none()
     {
