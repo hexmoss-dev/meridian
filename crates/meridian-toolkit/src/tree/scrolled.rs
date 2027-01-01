@@ -47,6 +47,7 @@ impl Scrolled {
             covered,
             base_covered: covered,
             covered_bottom,
+            laid_covered_bottom: covered_bottom,
             clip_top,
             overscroll: 0.0,
             pinned_height: 0.0,

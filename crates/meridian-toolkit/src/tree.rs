@@ -92,6 +92,7 @@ pub(crate) struct Scrolled {
     /// Base top clearance before adding any pinned header's height.
     pub(crate) base_covered: f32,
     pub(crate) covered_bottom: f32,
+    pub(crate) laid_covered_bottom: f32,
     pub(crate) clip_top: bool,
     pub(crate) overscroll: f32,
     /// Laid-out height of the optional pinned header (`children[1]`).

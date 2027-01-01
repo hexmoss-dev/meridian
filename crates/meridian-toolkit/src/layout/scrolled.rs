@@ -229,6 +229,60 @@ fn lay_out_pinned<M>(
     pinned.place.height + pinned.layout.margin.along(Axis::Down)
 }
 
+#[derive(Clone, Copy)]
+enum LazyGoal {
+    Keep,
+    PinEnd,
+    Target(ScrollOffsetTarget, bool),
+}
+
+fn stays_at_end(scrolled: &Scrolled, shown: f32) -> bool {
+    let room_changed = (shown - scrolled.shown).abs() > 0.5
+        || (scrolled.axis == Axis::Down
+            && (scrolled.covered_bottom - scrolled.laid_covered_bottom).abs() > 0.5);
+    // One at its end stays there as its room changes, showing what it
+    // leads to, as a path does.
+    scrolled.paged.is_none()
+        && scrolled.glide.is_none()
+        && scrolled.most > 0.0
+        && scrolled.offset >= scrolled.most - 0.5
+        && room_changed
+}
+
+fn settle_scroll_offset(
+    scrolled: &mut Scrolled,
+    shown: f32,
+    was_laid: bool,
+    was_offset: f32,
+    ended: bool,
+) -> LazyGoal {
+    let pending_target = (shown > 0.0)
+        .then_some(scrolled.scroll_to)
+        .flatten()
+        .filter(|target| scrolled.applied_target != Some(target.generation));
+    if let Some(target) = pending_target {
+        apply_offset_target(scrolled, target, was_laid);
+        return LazyGoal::Target(target, was_laid);
+    }
+    scrolled.offset = if ended {
+        scrolled.most
+    } else {
+        scrolled.offset.clamp(0.0, scrolled.most)
+    };
+    if scrolled
+        .glide
+        .is_some_and(|glide| (glide.to - scrolled.offset).abs() > 0.5)
+    {
+        scrolled.cancel_glide();
+    }
+    rest(scrolled, shown, was_offset);
+    if ended {
+        LazyGoal::PinEnd
+    } else {
+        LazyGoal::Keep
+    }
+}
+
 pub(super) fn lay_out_scrolled<M>(
     scrolled: &mut Scrolled,
     children: &mut [Node<M>],
@@ -252,57 +306,29 @@ pub(super) fn lay_out_scrolled<M>(
         Some(_) => shown * content.children.len().max(1) as f32,
         None => (content.measure(scrolled.axis, Some(across), typesetter).1 + pinned_h).max(shown),
     };
-    // One at its end stays there as its room changes, showing what it
-    // leads to, as a path does.
-    let ended = scrolled.paged.is_none()
-        && scrolled.glide.is_none()
-        && scrolled.most > 0.0
-        && scrolled.offset >= scrolled.most - 0.5
-        && (shown - scrolled.shown).abs() > 0.5;
+    let ended = stays_at_end(scrolled, shown);
     let was_laid = scrolled.shown > 0.0;
     let was_offset = scrolled.offset;
     scrolled.shown = shown;
+    scrolled.laid_covered_bottom = scrolled.covered_bottom;
     let overflow = length - shown;
     scrolled.most = if overflow.is_finite() && overflow >= 0.5 {
         overflow
     } else {
         0.0
     };
-    let pending_target = (shown > 0.0)
-        .then_some(scrolled.scroll_to)
-        .flatten()
-        .filter(|target| scrolled.applied_target != Some(target.generation));
-    if let Some(target) = pending_target {
-        apply_offset_target(scrolled, target, was_laid);
-    } else {
-        scrolled.offset = if ended {
-            scrolled.most
-        } else {
-            scrolled.offset.clamp(0.0, scrolled.most)
-        };
-        if scrolled
-            .glide
-            .is_some_and(|glide| (glide.to - scrolled.offset).abs() > 0.5)
-        {
-            scrolled.cancel_glide();
-        }
-        rest(scrolled, shown, was_offset);
-    }
+    let goal = settle_scroll_offset(scrolled, shown, was_laid, was_offset, ended);
+    let has_target = matches!(goal, LazyGoal::Target(_, _));
     place_scrolled(scrolled, content, whole, length, typesetter);
     length = converge_lazy(
         scrolled,
         content,
         whole,
         (across, pinned_h, shown, length),
-        pending_target.map(|target| (target, was_laid)),
+        goal,
         typesetter,
     );
-    if scrolled.preserve_anchor
-        && was_laid
-        && !ended
-        && pending_target.is_none()
-        && scrolled.paged.is_none()
-    {
+    if scrolled.preserve_anchor && was_laid && !ended && !has_target && scrolled.paged.is_none() {
         length = adjust_for_anchor(
             scrolled,
             content,
@@ -313,7 +339,7 @@ pub(super) fn lay_out_scrolled<M>(
         );
     }
     scrolled.record_laid();
-    if pending_target.is_some() {
+    if has_target {
         content.consume_initial_lazy_scroll_targets(scrolled.axis);
     }
     // A lazy grid or list in it asking for cells is laid out first to find them.
@@ -362,7 +388,7 @@ fn adjust_for_anchor<M>(
         content,
         whole,
         (across, pinned_h, shown, length),
-        None,
+        LazyGoal::Keep,
         typesetter,
     )
 }
@@ -426,7 +452,7 @@ fn apply_sought_target<M>(
         content,
         whole,
         (across, pinned_h, shown, length),
-        None,
+        LazyGoal::Keep,
         typesetter,
     );
 }
@@ -458,7 +484,7 @@ fn converge_lazy<M>(
     content: &mut Node<M>,
     whole: Place,
     (across, pinned_h, shown, mut length): (f32, f32, f32, f32),
-    target: Option<(ScrollOffsetTarget, bool)>,
+    goal: LazyGoal,
     typesetter: &mut Typesetter,
 ) -> f32 {
     for _ in 0..8 {
@@ -472,12 +498,12 @@ fn converge_lazy<M>(
         } else {
             0.0
         };
-        let next = target
-            .map_or(scrolled.offset, |(target, _)| {
-                sanitize_offset(target.offset)
-            })
-            .clamp(0.0, scrolled.most);
-        if let Some((target, was_laid)) = target
+        let next = match goal {
+            LazyGoal::Target(target, _) => sanitize_offset(target.offset).clamp(0.0, scrolled.most),
+            LazyGoal::PinEnd => scrolled.most,
+            LazyGoal::Keep => scrolled.offset.clamp(0.0, scrolled.most),
+        };
+        if let LazyGoal::Target(target, was_laid) = goal
             && target.animate
             && was_laid
             && scrolled.glide.is_none()
