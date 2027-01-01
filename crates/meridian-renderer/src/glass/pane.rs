@@ -749,5 +749,36 @@ pub fn match_glass_tint(
     same_radii.then_some(color)
 }
 
+/// Composites a matching preceding translucent glass tint element onto an
+/// opaque `fallback` backing, zeroing out the consumed tint element so only
+/// one anti-aliased rounded rectangle renders.
+#[must_use]
+pub fn fuse_glass_fallback(
+    elements: &mut [OutputElement],
+    index: Option<usize>,
+    placed: &Placed,
+    clip: Option<Rectangle<i32, Physical>>,
+    fallback: [f32; 4],
+) -> [f32; 4] {
+    let Some(index) = index.filter(|&i| i > 0) else {
+        return fallback;
+    };
+    let Some(tint) = match_glass_tint(&elements[index - 1], placed, clip) else {
+        return fallback;
+    };
+    let fill = &mut elements[index - 1];
+    fill.geometry.size = (0, 0).into();
+    fill.opaque.clear();
+    fill.hole = None;
+    fill.alpha = 0.0;
+    let inv = 1.0 - tint[3];
+    [
+        tint[0] + fallback[0] * inv,
+        tint[1] + fallback[1] * inv,
+        tint[2] + fallback[2] * inv,
+        tint[3] + fallback[3] * inv,
+    ]
+}
+
 #[cfg(test)]
 mod tests;
