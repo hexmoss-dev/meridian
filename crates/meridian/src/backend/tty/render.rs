@@ -141,6 +141,13 @@ impl Tty {
         self.wake.set_in_flight(screens + virtuals);
     }
 
+    /// Whether `output` currently holds an uncommitted frame drawn ahead.
+    pub fn has_ahead_on(&self, output: &Output) -> bool {
+        self.screens
+            .iter()
+            .any(|screen| screen.output == *output && screen.ahead.is_some())
+    }
+
     /// Queues a frame on every display that shows what it did and has
     /// shown its last one, those `later` aside, and hands out the pictures
     /// waiting for a frame. The outputs whose picture changed.
@@ -391,13 +398,19 @@ impl Tty {
             FrameAction::Held
         } else {
             let screen = &mut self.screens[index];
-            let cursor_changed = screen.frames.note_cursor(&frame.painted);
+            let cursor_parts = crate::backend::gpu::Frames::cursor_parts_of(&frame.painted);
+            let (cursor_changed, ahead_cursor_parts) = if frame.ahead {
+                (screen.frames.cursor_differs(&cursor_parts), cursor_parts)
+            } else {
+                (screen.frames.note_cursor_parts(cursor_parts), Vec::new())
+            };
             if let Some(queued) = queue_screen_frame(
                 screen,
                 &self.device,
                 &mut self.gpu,
                 shell,
                 &mut frame.painted,
+                ahead_cursor_parts,
                 QueuePlan {
                     clear: frame.clear,
                     at: frame.at,
@@ -438,7 +451,7 @@ impl Tty {
                 changed.push(screen.output.clone());
                 FrameAction::Queued
             } else {
-                if cursor_changed {
+                if !frame.ahead && cursor_changed {
                     changed.push(screen.output.clone());
                 }
                 FrameAction::Skipped
@@ -451,7 +464,9 @@ impl Tty {
         } else if frame.ahead {
             screen.ahead_tried = true;
         }
-        hand_out_screen_captures(&mut self.gpu, screen, shell, frame.at, &frame.painted);
+        if !screen.captures.is_empty() {
+            hand_out_screen_captures(&mut self.gpu, screen, shell, frame.at, &frame.painted);
+        }
         outcome
     }
 

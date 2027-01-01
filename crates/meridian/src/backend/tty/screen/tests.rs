@@ -9,7 +9,7 @@ use super::{
         fit_cursor_state, unheld_cursor_moved,
     },
     direct::{DirectChanges, DirectMode, direct_source_rect, submit_direct_commit},
-    frame::{CompositedChanges, composited_queue_outcome},
+    frame::{AheadCheck, AheadCommitCheck, CompositedChanges, composited_queue_outcome},
     swapchain::{CandidateError, raw_damage_bounds, select_swapchain},
     *,
 };
@@ -1054,4 +1054,179 @@ fn lock_presentation_requires_pageflip_completion_for_lit_outputs() {
     state.clear_shown();
     assert!(!state.presented(8, false));
     assert!(state.needs_commit(8));
+}
+
+#[test]
+fn ahead_check_allows_pipelining_without_immediate_captures_and_blocks_guards() {
+    let base = AheadCheck {
+        queued: true,
+        has_ahead: false,
+        ahead_tried: false,
+        dark: false,
+        following: false,
+        pace_allows: true,
+        signal_matched: true,
+        client_primary_queued: false,
+        direct_shown: false,
+        overlays_off: true,
+        captures_empty: true,
+        hardware_swapchain: true,
+    };
+    assert!(base.allows());
+    assert!(
+        !AheadCheck {
+            captures_empty: false,
+            ..base
+        }
+        .allows(),
+        "pending immediate captures on this render pass must block draw-ahead"
+    );
+    for blocked in [
+        AheadCheck {
+            queued: false,
+            ..base
+        },
+        AheadCheck {
+            has_ahead: true,
+            ..base
+        },
+        AheadCheck {
+            ahead_tried: true,
+            ..base
+        },
+        AheadCheck { dark: true, ..base },
+        AheadCheck {
+            following: true,
+            ..base
+        },
+        AheadCheck {
+            pace_allows: false,
+            ..base
+        },
+        AheadCheck {
+            signal_matched: false,
+            ..base
+        },
+        AheadCheck {
+            client_primary_queued: true,
+            ..base
+        },
+        AheadCheck {
+            direct_shown: true,
+            ..base
+        },
+        AheadCheck {
+            overlays_off: false,
+            ..base
+        },
+        AheadCheck {
+            hardware_swapchain: false,
+            ..base
+        },
+    ] {
+        assert!(!blocked.allows());
+    }
+}
+
+#[test]
+fn ahead_commit_allowed_rejects_stale_capture_cursor_mode_changes() {
+    let base = AheadCommitCheck {
+        queued: false,
+        dark: false,
+        signal_matched: true,
+        transform_matched: true,
+        captured_matched: true,
+    };
+    assert!(base.allows());
+    for blocked in [
+        AheadCommitCheck {
+            captured_matched: false,
+            ..base
+        },
+        AheadCommitCheck {
+            queued: true,
+            ..base
+        },
+        AheadCommitCheck { dark: true, ..base },
+        AheadCommitCheck {
+            signal_matched: false,
+            ..base
+        },
+        AheadCommitCheck {
+            transform_matched: false,
+            ..base
+        },
+    ] {
+        assert!(!blocked.allows());
+    }
+}
+
+#[test]
+fn deferred_cursor_parts_preserve_drawn_frame_consistency_until_ahead_commit() {
+    use crate::{
+        backend::{Gpu, gpu::Frames},
+        cursor::{CursorIcon, CursorImage},
+        outputs::{Mode, PhysicalProperties, Subpixel},
+        render::{glass::Panes, target::Target},
+        renderer,
+        settings::Desktop,
+        state::Shell,
+    };
+
+    let mut gpu = Gpu::vulkan(None).expect("software Vulkan GPU");
+    let output = Output::new(
+        "HEAD-1".to_owned(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: String::new(),
+            model: String::new(),
+            serial_number: String::new(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (128, 128).into(),
+            refresh: 60_000,
+        }),
+        Some(Transform::Normal),
+        None,
+        None,
+    );
+    let now = Instant::now();
+    let mut shell = Shell::new(Desktop::default());
+    shell.cursor.set(CursorImage::Named(CursorIcon::Default));
+    shell.pointer = (20.0, 20.0).into();
+    let mut panes = Panes::default();
+    let mut frames = Frames::default();
+
+    let painted_first =
+        gpu.output_elements(&output, &Target::SDR, &mut shell, now, true, &mut panes);
+    let parts_first = Frames::cursor_parts_of(&painted_first);
+    assert!(frames.note_cursor_parts(parts_first));
+    let serial_first = frames.cursor_serial();
+    let tex_first =
+        renderer::texture(&mut gpu.renderer, "primary-1", (128, 128)).expect("primary 1");
+    frames.drawn(&tex_first, now, None, Some(false), Transform::Normal);
+
+    // Drawing Frame 2 ahead inspects cursor_differs without mutating frames.cursor_serial.
+    shell.pointer = (84.0, 72.0).into();
+    let painted_ahead =
+        gpu.output_elements(&output, &Target::SDR, &mut shell, now, true, &mut panes);
+    let parts_ahead = Frames::cursor_parts_of(&painted_ahead);
+    assert!(frames.cursor_differs(&parts_ahead));
+    assert_eq!(
+        frames.cursor_serial(),
+        serial_first,
+        "queue_ahead must not mutate committed Frames cursor_serial before commit_ahead"
+    );
+
+    // When Frame 2 commits in commit_ahead, cursor_serial and frames.drawn advance together.
+    assert!(frames.note_cursor_parts(parts_ahead));
+    let serial_second = frames.cursor_serial();
+    assert_ne!(serial_second, serial_first);
+    let tex_second =
+        renderer::texture(&mut gpu.renderer, "primary-2", (128, 128)).expect("primary 2");
+    frames.drawn(&tex_second, now, None, Some(false), Transform::Normal);
+    assert!(frames.newest().expect("second frame") > 1);
 }

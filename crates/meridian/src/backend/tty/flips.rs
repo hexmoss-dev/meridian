@@ -262,6 +262,7 @@ impl State {
             self.finish_shown_refresh(shown.refreshed, shown.followed, shown.seamless_discovered);
             // Its commit held back, the cursor goes where the pointer is.
             if shown.followed {
+                self.outputs_drawn(std::slice::from_ref(&shown.output));
                 let leads = self.cursor_leads();
                 self.backend.pointer_moved(&self.shell, leads);
             }
@@ -292,6 +293,7 @@ impl State {
 }
 
 struct ShownFlip {
+    output: Output,
     drawn: Instant,
     refreshed: Instant,
     late: bool,
@@ -391,6 +393,7 @@ fn finish_tty_flip(tty: &mut super::Tty, flip: KmsFlip) -> Option<ShownFlip> {
         tty.wake.cancelled();
     }
     Some(ShownFlip {
+        output: screen.output.clone(),
         drawn: screen.flip.ended,
         refreshed: screen.refreshed,
         late,

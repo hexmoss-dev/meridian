@@ -178,6 +178,7 @@ fn hdr_capture_reuses_sdr_panes_across_frames_and_clears_on_drop_caches() {
     };
 
     use crate::color::Description;
+    use meridian_kms::drm::buffer::DrmFourcc;
 
     let mut gpu = Gpu::vulkan(None).expect("software Vulkan GPU");
     let output = test_output();
@@ -194,8 +195,13 @@ fn hdr_capture_reuses_sdr_panes_across_frames_and_clears_on_drop_caches() {
             as_shown: true,
             into: CaptureInto::Memory {
                 region: Rectangle::new((0, 0).into(), (4, 4).into()),
-                done: Box::new(move |image| {
-                    assert!(image.is_ok(), "HDR capture frame {frame} failed");
+                fourcc: DrmFourcc::Abgr8888,
+                done: Box::new(move |readback| {
+                    let readback = readback.expect("HDR capture frame should submit");
+                    assert!(
+                        readback.rgba().is_ok(),
+                        "HDR capture frame {frame} readback failed"
+                    );
                     done_count.fetch_add(1, Ordering::Relaxed);
                 }),
             },
@@ -520,4 +526,270 @@ fn active_gauge_canvases_skips_during_overview_animation_and_filters_app_windows
             .len(),
         1
     );
+}
+
+fn capture_target_count(gpu: &Gpu) -> usize {
+    gpu.renderer
+        .gpu_memory()
+        .0
+        .iter()
+        .find(|holding| holding.what == "capture target")
+        .map_or(0, |holding| holding.textures)
+}
+
+#[test]
+fn capture_target_cache_reuses_argb_target_and_evicts_on_size_idle_budget_and_drop() {
+    use super::capture::{CAPTURE_TARGET_IDLE, MAX_CAPTURE_TARGET_BYTES, MAX_CAPTURE_TARGETS};
+    use meridian_kms::drm::buffer::DrmFourcc;
+
+    let mut gpu = Gpu::vulkan(None).expect("software Vulkan GPU");
+    let first = gpu
+        .capture_target(DrmFourcc::Argb8888, (128, 64))
+        .expect("first target");
+    let second = gpu
+        .capture_target(DrmFourcc::Argb8888, (128, 64))
+        .expect("cached target");
+    assert_eq!(first.size(), second.size());
+    assert_eq!(gpu.capture_targets.len(), 1);
+    drop((first, second));
+    assert_eq!(capture_target_count(&gpu), 1);
+
+    gpu.evict_capture_target((128, 64));
+    assert_eq!(gpu.capture_targets.len(), 0);
+    assert_eq!(capture_target_count(&gpu), 0);
+
+    for step in 0..(MAX_CAPTURE_TARGETS + 3) {
+        let side = 32 + i32::try_from(step).expect("small step");
+        let _ = gpu
+            .capture_target(DrmFourcc::Argb8888, (side, side))
+            .expect("small cached target");
+    }
+    assert_eq!(gpu.capture_targets.len(), MAX_CAPTURE_TARGETS);
+
+    // Large targets must stay under MAX_CAPTURE_TARGET_BYTES.
+    gpu.clear_capture_targets();
+    for step in 0..5 {
+        let w = 2560 + step;
+        let _ = gpu
+            .capture_target(DrmFourcc::Argb8888, (w, 1600))
+            .expect("large cached target");
+    }
+    let held_bytes: u64 = gpu
+        .renderer
+        .gpu_memory()
+        .0
+        .iter()
+        .find(|holding| holding.what == "capture target")
+        .map_or(0, |holding| holding.bytes);
+    assert!(
+        held_bytes <= MAX_CAPTURE_TARGET_BYTES,
+        "capture target cache exceeded byte budget: {held_bytes} > {MAX_CAPTURE_TARGET_BYTES}"
+    );
+    assert!(gpu.capture_targets.len() >= 1);
+
+    gpu.cleanup_at(Instant::now() + CAPTURE_TARGET_IDLE + Duration::from_secs(1));
+    assert_eq!(gpu.capture_targets.len(), 0);
+    assert_eq!(capture_target_count(&gpu), 0);
+
+    let _ = gpu
+        .capture_target(DrmFourcc::Argb8888, (64, 64))
+        .expect("recreated target");
+    assert_eq!(gpu.capture_targets.len(), 1);
+    gpu.drop_caches();
+    assert_eq!(gpu.capture_targets.len(), 0);
+    assert_eq!(capture_target_count(&gpu), 0);
+}
+
+#[test]
+fn output_readback_clips_color_pick_to_one_pixel_target() {
+    use crate::settings::Desktop;
+    use meridian_kms::drm::buffer::DrmFourcc;
+
+    let mut gpu = Gpu::vulkan(None).expect("software Vulkan GPU");
+    let mut desktop = Desktop::default();
+    desktop.look.wallpaper.primary = [208.0 / 255.0, 80.0 / 255.0, 32.0 / 255.0, 1.0];
+    let mut shell = Shell::new(desktop);
+    let now = Instant::now();
+
+    let output = test_output();
+    let pick_region = Rectangle::new((120, 90).into(), (1, 1).into());
+    let mut captures = vec![Capture {
+        cursor: false,
+        as_shown: false,
+        into: CaptureInto::Memory {
+            region: pick_region,
+            fourcc: DrmFourcc::Abgr8888,
+            done: Box::new(|readback| {
+                let rgba = readback
+                    .expect("color pick readback")
+                    .rgba()
+                    .expect("color pick bytes");
+                assert_eq!(rgba, vec![208, 80, 32, 255]);
+            }),
+        },
+    }];
+    let mut panes = Panes::default();
+    let painted = gpu.output_elements(&output, &Target::SDR, &mut shell, now, false, &mut panes);
+    gpu.hand_out(
+        &mut captures,
+        &output,
+        &Target::SDR,
+        &mut shell,
+        now,
+        &painted,
+        Some(1),
+    );
+    assert_eq!(gpu.capture_targets.len(), 1);
+    let target_bytes: u64 = gpu
+        .renderer
+        .gpu_memory()
+        .0
+        .iter()
+        .find(|holding| holding.what == "capture target")
+        .map_or(0, |holding| holding.bytes);
+    assert!(
+        target_bytes < 640 * 480 * 4,
+        "1x1 Pick::Color must not allocate a full-output texture (bytes={target_bytes})"
+    );
+
+    // Non-8-bit formats fail fast and never match direct wl_shm readback.
+    assert!(
+        gpu.output_readback(
+            &output,
+            [0.0; 4],
+            Vec::new(),
+            pick_region,
+            DrmFourcc::Nv12,
+            true,
+            None,
+        )
+        .is_none()
+    );
+    let half = renderer::texture_of(
+        &mut gpu.renderer,
+        "half-direct-check",
+        DrmFourcc::Abgr16161616f,
+        (4, 4),
+    )
+    .expect("half texture");
+    assert!(!super::capture::can_read_directly(
+        &half,
+        DrmFourcc::Abgr16161616f as u32
+    ));
+}
+
+fn rotated_output(size: (i32, i32), transform: Transform) -> Output {
+    use crate::outputs::{Mode, PhysicalProperties, Subpixel};
+
+    let output = Output::new(
+        "ROT-1".to_owned(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: String::new(),
+            model: String::new(),
+            serial_number: String::new(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: size.into(),
+            refresh: 60_000,
+        }),
+        Some(transform),
+        None,
+        None,
+    );
+    output
+}
+
+#[test]
+fn output_readback_subregion_matches_full_frame_across_transforms() {
+    use crate::{
+        geometry::{Point, Size},
+        settings::Desktop,
+    };
+    use meridian_kms::drm::buffer::DrmFourcc;
+
+    let mut gpu = Gpu::vulkan(None).expect("software Vulkan GPU");
+    let mut desktop = Desktop::default();
+    desktop.look.wallpaper.primary = [208.0 / 255.0, 80.0 / 255.0, 32.0 / 255.0, 1.0];
+    let mut shell = Shell::new(desktop);
+    let now = Instant::now();
+    let mut panes = Panes::default();
+    let sub_size = Size::from((24, 16));
+    let sub_loc = Point::from((12, 10));
+
+    for transform in [
+        Transform::Normal,
+        Transform::_90,
+        Transform::_180,
+        Transform::_270,
+    ] {
+        let rotated = rotated_output((96, 64), transform);
+        let full_size = transform.transform_size((96, 64).into());
+        let painted =
+            gpu.output_elements(&rotated, &Target::SDR, &mut shell, now, false, &mut panes);
+        let full_bytes = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sub_bytes = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let full_out = Rc::clone(&full_bytes);
+        let sub_out = Rc::clone(&sub_bytes);
+        let mut captures = vec![
+            Capture {
+                cursor: false,
+                as_shown: false,
+                into: CaptureInto::Memory {
+                    region: Rectangle::from_size(full_size),
+                    fourcc: DrmFourcc::Argb8888,
+                    done: Box::new(move |rb| {
+                        *full_out.borrow_mut() = rb
+                            .expect("full readback")
+                            .stored()
+                            .expect("full stored")
+                            .to_vec();
+                    }),
+                },
+            },
+            Capture {
+                cursor: false,
+                as_shown: false,
+                into: CaptureInto::Memory {
+                    region: Rectangle::new(sub_loc, sub_size),
+                    fourcc: DrmFourcc::Argb8888,
+                    done: Box::new(move |rb| {
+                        *sub_out.borrow_mut() = rb
+                            .expect("sub readback")
+                            .stored()
+                            .expect("sub stored")
+                            .to_vec();
+                    }),
+                },
+            },
+        ];
+        gpu.hand_out(
+            &mut captures,
+            &rotated,
+            &Target::SDR,
+            &mut shell,
+            now,
+            &painted,
+            Some(2),
+        );
+        let full = full_bytes.borrow();
+        let sub = sub_bytes.borrow();
+        let full_w = usize::try_from(full_size.w).expect("full width");
+        let sub_w = usize::try_from(sub_size.w).expect("sub width");
+        let sub_h = usize::try_from(sub_size.h).expect("sub height");
+        let x0 = usize::try_from(sub_loc.x).expect("x0");
+        let y0 = usize::try_from(sub_loc.y).expect("y0");
+        for row in 0..sub_h {
+            let full_start = ((y0 + row) * full_w + x0) * 4;
+            let sub_start = row * sub_w * 4;
+            assert_eq!(
+                &sub[sub_start..sub_start + sub_w * 4],
+                &full[full_start..full_start + sub_w * 4],
+                "subregion readback diverged from full-frame capture at row {row} for {transform:?}"
+            );
+        }
+    }
 }

@@ -30,7 +30,7 @@ use super::{
     super::{
         Pointing,
         flip_log::Flip,
-        gpu::{Capture, Frames},
+        gpu::{Capture, CursorPart, Frames},
         rhythm::Rhythm,
         signal::{HdrInfo, OutputMetadata},
     },
@@ -271,6 +271,12 @@ pub(super) struct Ahead {
     transform: Transform,
     /// Cursor plane state staged for when this frame commits.
     cursor: CursorShown,
+    /// Cursor fingerprint deferred until this frame commits to `frames`.
+    cursor_parts: Vec<CursorPart>,
+    /// Damage computed for this frame when queued ahead.
+    damage: Option<Vec<Rectangle<i32, Physical>>>,
+    /// Output capture state when this frame was drawn ahead.
+    captured: Option<bool>,
     /// Magnified viewport rendered into this frame, if any.
     view: Option<crate::scene::View>,
     clear: [f32; 4],

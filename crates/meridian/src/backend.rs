@@ -31,7 +31,7 @@ use crate::{
     state::Shell,
 };
 
-pub use gpu::{BufferCopy, Capture, CaptureInto, Drawn, Gpu, Seen};
+pub use gpu::{BufferCopy, Capture, CaptureInto, CopyEnd, Drawn, Gpu, Seen};
 use headless::Headless;
 use nested::Nested;
 use tty::Tty;
@@ -258,6 +258,7 @@ impl Backend {
             crate::render::wallpaper::let_go_of_all_kept(output);
         }
         let gpu = self.gpu_mut();
+        gpu.clear_capture_targets();
         gpu.renderer.flush_idle();
         gpu.renderer.let_go_of_all_spares();
     }
@@ -650,6 +651,14 @@ impl Backend {
             Self::Headless(_) => false,
             Self::Nested(nested) => nested.awaits_frame_on(output),
             Self::Tty(tty) => tty.awaits_frame_on(output),
+        }
+    }
+
+    /// Whether an output currently holds an uncommitted frame drawn ahead.
+    pub fn has_ahead_on(&self, output: &Output) -> bool {
+        match self {
+            Self::Headless(_) | Self::Nested(_) => false,
+            Self::Tty(tty) => tty.has_ahead_on(output),
         }
     }
 

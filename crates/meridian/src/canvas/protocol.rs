@@ -763,9 +763,13 @@ impl State {
         match gpu.copy(buffer, &seen, elements, [0.0; 4]) {
             Ok(Some(drawn)) => {
                 let copy = copy.clone();
-                crate::capture::when_reached(drawn.end, &self.loop_handle, move || {
+                let buffer = buffer.clone();
+                crate::capture::finish_copy(drawn.end, buffer, &self.loop_handle, move |result| {
                     if copy.is_alive() {
-                        copy.done();
+                        match result {
+                            Ok(()) => copy.done(),
+                            Err(why) => copy.failed(why.to_owned()),
+                        }
                     }
                 });
             }

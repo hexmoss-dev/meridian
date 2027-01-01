@@ -5,7 +5,7 @@ mod capture;
 mod recovery;
 mod snapshots;
 
-pub use capture::{BufferCopy, Capture, CaptureInto, Drawn, Frames, Seen, captured_on};
+pub use capture::{BufferCopy, Capture, CaptureInto, CopyEnd, Drawn, Frames, Seen, captured_on};
 pub(crate) use capture::{CursorPart, cursor_parts};
 pub use recovery::{LossAction, Recovery};
 
@@ -54,6 +54,9 @@ pub struct Gpu {
     allocator: Option<gbm::Device<File>>,
     pub assets: Assets,
     targets: HashMap<WeakDmabuf, Texture>,
+    /// Bounded cache of native-format offscreen render targets for `wl_shm`
+    /// captures and region readbacks, avoiding per-frame allocations.
+    capture_targets: capture::CaptureTargets,
     /// Persistent SDR glass pane caches for HDR screencasts and color picking,
     /// keyed by output name so glass backdrops are not recreated every frame.
     sdr_capture_panes: HashMap<String, (Panes, Instant)>,
@@ -86,6 +89,7 @@ impl Gpu {
             allocator,
             assets: Assets::default(),
             targets: HashMap::new(),
+            capture_targets: capture::CaptureTargets::default(),
             sdr_capture_panes: HashMap::new(),
             last_frame: None,
             #[cfg(test)]
@@ -165,11 +169,22 @@ impl Gpu {
         Ok(texture)
     }
 
-    /// Drops cached client render targets and SDR capture glass panes held on
-    /// the current GPU device.
+    /// Drops cached client render targets, capture render targets, and SDR
+    /// capture glass panes held on the current GPU device.
     pub fn drop_caches(&mut self) {
         self.targets.clear();
+        self.capture_targets.clear();
         self.sdr_capture_panes.clear();
+    }
+
+    /// Drops all cached offscreen capture render targets immediately.
+    pub(crate) fn clear_capture_targets(&mut self) {
+        self.capture_targets.clear();
+    }
+
+    /// Evicts cached offscreen capture render targets of `size` after a resize.
+    pub(crate) fn evict_capture_target(&mut self, size: (i32, i32)) {
+        self.capture_targets.evict_size(size);
     }
 
     /// Records when the compositor last rendered a frame so idle cleanup waits
@@ -204,10 +219,16 @@ impl Gpu {
                 .filter(|&due| due > now)
                 .unwrap_or(now + IDLE_DRAIN_AFTER)
         });
-        [sdr_due, sdr_spare, gpu_idle, self.renderer.spares_until()]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            sdr_due,
+            sdr_spare,
+            self.capture_targets.until(),
+            gpu_idle,
+            self.renderer.spares_until(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Removes cached SDR capture glass panes for a disconnected output.
@@ -224,6 +245,7 @@ impl Gpu {
     /// Same as [`Self::cleanup`] evaluated at `now`.
     pub(crate) fn cleanup_at(&mut self, now: Instant) {
         self.targets.retain(|dmabuf, _| !dmabuf.is_gone());
+        self.capture_targets.evict_idle(now);
         self.sdr_capture_panes
             .retain(|_, (_, used)| now.saturating_duration_since(*used) < SDR_CAPTURE_PANES_IDLE);
         for (panes, _) in self.sdr_capture_panes.values_mut() {
