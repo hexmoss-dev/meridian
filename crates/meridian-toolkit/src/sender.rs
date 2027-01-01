@@ -89,6 +89,13 @@ pub(crate) type OnToast = Rc<dyn Fn(ToastCommand)>;
 pub(crate) type OnCloseWindow = Rc<dyn Fn(Key)>;
 pub(crate) type OnFullscreenWindow = Rc<dyn Fn(Key, bool)>;
 
+#[derive(Default)]
+pub(crate) struct ClipboardPresence {
+    pub(crate) text: Cell<bool>,
+    pub(crate) image: Cell<bool>,
+    pub(crate) files: Cell<bool>,
+}
+
 pub(crate) struct Asks {
     pub(crate) commands: RefCell<Vec<Command>>,
     wake: Weak<dyn Wake>,
@@ -99,6 +106,7 @@ pub(crate) struct Asks {
     pub(crate) not_opened: RefCell<Option<NotOpened>>,
     pub(crate) toast: RefCell<Option<OnToast>>,
     pub(crate) display: RefCell<Option<Display>>,
+    pub(crate) clipboard: ClipboardPresence,
     pub(crate) keep_in_background: Cell<Option<bool>>,
 }
 
@@ -148,6 +156,7 @@ impl<M: 'static> Sender<M> {
                 not_opened: RefCell::default(),
                 toast: RefCell::default(),
                 display: RefCell::default(),
+                clipboard: ClipboardPresence::default(),
                 keep_in_background: Cell::new(None),
             }),
         }
@@ -386,6 +395,37 @@ impl<M> Sender<M> {
             display.frame_sink()
         } else {
             crate::image::FrameSink::headless()
+        }
+    }
+
+    /// Whether the session clipboard currently offers plain text.
+    #[must_use]
+    pub fn has_clipboard_text(&self) -> bool {
+        if let Some(display) = self.asks.display.borrow().as_ref() {
+            display.has_clipboard_text()
+        } else {
+            self.asks.clipboard.text.get()
+        }
+    }
+
+    /// Whether the session clipboard currently offers file URIs.
+    #[must_use]
+    pub fn has_clipboard_files(&self) -> bool {
+        if let Some(display) = self.asks.display.borrow().as_ref() {
+            display.has_clipboard_files()
+        } else {
+            self.asks.clipboard.files.get()
+        }
+    }
+
+    /// Whether the session clipboard currently holds an image and no files, as
+    /// a copied screenshot does.
+    #[must_use]
+    pub fn has_clipboard_image(&self) -> bool {
+        if let Some(display) = self.asks.display.borrow().as_ref() {
+            display.has_clipboard_image()
+        } else {
+            self.asks.clipboard.image.get() && !self.asks.clipboard.files.get()
         }
     }
 

@@ -62,7 +62,10 @@ impl<C: Component + 'static> Driver<C> {
 
     pub(super) fn apply_clip(&mut self, at: usize, clip: Option<Clip>, told: &mut Vec<C::Message>) {
         match clip {
-            Some(Clip::Copy(text)) => self.clipboard_text = Some(text),
+            Some(Clip::Copy(text)) => {
+                self.clipboard_text = Some(text);
+                self.sync_clipboard_presence();
+            }
             Some(Clip::Primary(text)) => self.primary_text = Some(text),
             Some(Clip::Paste(id)) => {
                 if let Some(text) = self.clipboard_text.clone() {

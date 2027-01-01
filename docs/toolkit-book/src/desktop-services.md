@@ -28,6 +28,7 @@ Both functions return `Result<_, PortalError>`. An empty `Vec` from `files::open
 
 - `Sender::copy_text` copies plain UTF-8 text.
 - `Sender::copy_files` copies file URIs and takes a `cut` flag indicating whether the files are marked for moving.
+- `Sender::has_clipboard_text`, `has_clipboard_image`, and `has_clipboard_files` synchronously report what the current clipboard offer advertises.
 - `Sender::read_clipboard_text`, `read_clipboard_image`, and `read_clipboard_files` deliver `Option<_>` to the callback once the current clipboard owner replies.
 
 ## Desktop notifications
