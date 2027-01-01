@@ -1,4 +1,5 @@
 mod drm;
+mod profile;
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -20,6 +21,8 @@ pub(crate) use self::drm::{
     AV_DRM_MAX_PLANES, AvDrmFrameDescriptor, AvDrmLayerDescriptor, AvDrmObjectDescriptor,
     AvDrmPlaneDescriptor, DRM_FORMAT_MOD_INVALID, validate_drm_descriptor,
 };
+#[cfg(test)]
+pub(crate) use self::profile::{select_vld_profile, va_profiles_for_codec_name};
 use super::{
     AV_NOPTS_VALUE, Api, AvBufferRefHead, AvFrameHeadV60, AvcodecError, SendStatus, Session,
     load_api, load_symbol, video::validated_dimensions,
@@ -217,7 +220,8 @@ impl VaapiSession {
         if find_vaapi_codec_for_video(api, vaapi, codec).is_err() {
             return false;
         }
-        open_vaapi_device(vaapi, None).is_ok()
+        let codec_name = codec_name_for_video(codec).to_str().ok();
+        open_vaapi_device(vaapi, codec_name, None).is_ok()
     }
 
     pub(crate) fn open_codec(
@@ -226,7 +230,8 @@ impl VaapiSession {
     ) -> Result<Self, AvcodecError> {
         let (api, vaapi) = load_vaapi_api()?;
         let codec_ptr = find_vaapi_codec_for_video(api, vaapi, codec)?;
-        Self::open_with_codec(api, vaapi, codec_ptr, None, preferred_device)
+        let codec_name = codec_name_for_video(codec).to_str().ok();
+        Self::open_with_codec(api, vaapi, codec_ptr, codec_name, None, preferred_device)
     }
 
     // SAFETY contract: `codecpar` must point to a valid `AVCodecParameters` matching `avcodec_major`.
@@ -250,17 +255,26 @@ impl VaapiSession {
             });
         }
         let codec_ptr = find_vaapi_codec_by_id(api, vaapi, codec_id)?;
-        Self::open_with_codec(api, vaapi, codec_ptr, Some(codecpar), preferred_device)
+        let codec_name = codec_name_by_id(vaapi, codec_id);
+        Self::open_with_codec(
+            api,
+            vaapi,
+            codec_ptr,
+            codec_name,
+            Some(codecpar),
+            preferred_device,
+        )
     }
 
     fn open_with_codec(
         api: &'static Api,
         vaapi: &'static VaapiApi,
         codec_ptr: *const c_void,
+        codec_name: Option<&str>,
         codecpar: Option<*const c_void>,
         preferred_device: Option<u64>,
     ) -> Result<Self, AvcodecError> {
-        let device_ref = open_vaapi_device(vaapi, preferred_device)?;
+        let device_ref = open_vaapi_device(vaapi, codec_name, preferred_device)?;
         let mut discovered = None;
         let session = Session::open_codec(api, codec_ptr, |api, ctx| {
             if let Some(par) = codecpar {
@@ -482,8 +496,45 @@ fn find_vaapi_codec_by_id(
     )))
 }
 
+fn codec_name_by_id(vaapi: &'static VaapiApi, codec_id: c_int) -> Option<&'static str> {
+    // SAFETY: pure lookup returning a static NUL-terminated codec name or null.
+    let raw = unsafe { (vaapi.codec_get_name)(codec_id) };
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: `raw` is a static NUL-terminated C string from `libavcodec`.
+    unsafe { CStr::from_ptr(raw) }.to_str().ok()
+}
+
+fn create_hw_device(
+    vaapi: &'static VaapiApi,
+    path: &std::path::Path,
+) -> Option<Result<OwnedBufferRef, c_int>> {
+    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut device_ctx = ptr::null_mut();
+    // SAFETY: `c_path` is a valid NUL-terminated path and `device_ctx` receives an owned ref.
+    let status = unsafe {
+        (vaapi.hwdevice_ctx_create)(
+            &raw mut device_ctx,
+            vaapi.vaapi_device_type,
+            c_path.as_ptr(),
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if status == 0 && !device_ctx.is_null() {
+        Some(Ok(OwnedBufferRef {
+            vaapi,
+            raw: device_ctx,
+        }))
+    } else {
+        Some(Err(status))
+    }
+}
+
 fn open_vaapi_device(
     vaapi: &'static VaapiApi,
+    codec_name: Option<&str>,
     preferred_device: Option<u64>,
 ) -> Result<OwnedBufferRef, AvcodecError> {
     let nodes = render_nodes(preferred_device);
@@ -492,33 +543,32 @@ fn open_vaapi_device(
             "no /dev/dri/renderD* node found".to_owned(),
         ));
     }
-    let mut last_code = -libc::ENODEV;
+    let mut last_code = None;
+    let mut skipped_for_profile = false;
     for (path, _) in nodes {
-        let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        if let Some(name) = codec_name
+            && profile::node_supports_codec(&path, name) == Some(false)
+        {
+            skipped_for_profile = true;
             continue;
-        };
-        let mut device_ctx = ptr::null_mut();
-        // SAFETY: `c_path` is a valid NUL-terminated path and `device_ctx` receives an owned ref.
-        let status = unsafe {
-            (vaapi.hwdevice_ctx_create)(
-                &raw mut device_ctx,
-                vaapi.vaapi_device_type,
-                c_path.as_ptr(),
-                ptr::null_mut(),
-                0,
-            )
-        };
-        if status == 0 && !device_ctx.is_null() {
-            return Ok(OwnedBufferRef {
-                vaapi,
-                raw: device_ctx,
-            });
         }
-        last_code = status;
+        match create_hw_device(vaapi, &path) {
+            Some(Ok(device)) => return Ok(device),
+            Some(Err(status)) => last_code = Some(status),
+            None => {}
+        }
+    }
+    if skipped_for_profile
+        && last_code.is_none()
+        && let Some(name) = codec_name
+    {
+        return Err(AvcodecError::Unavailable(format!(
+            "no VA-API device supports VLD decode for '{name}'"
+        )));
     }
     Err(AvcodecError::Call {
         what: "av_hwdevice_ctx_create(vaapi)",
-        code: last_code,
+        code: last_code.unwrap_or(-libc::ENODEV),
     })
 }
 

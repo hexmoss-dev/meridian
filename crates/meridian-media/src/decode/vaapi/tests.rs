@@ -16,7 +16,8 @@ use crate::{
         vaapi::{
             AV_DRM_MAX_PLANES, AvDrmFrameDescriptor, AvDrmLayerDescriptor, AvDrmObjectDescriptor,
             AvDrmPlaneDescriptor, DRM_FORMAT_MOD_INVALID, compute_hw_context_offsets,
-            parse_va_surface_id, probe_live_hw_context_offsets, validate_drm_descriptor,
+            parse_va_surface_id, probe_live_hw_context_offsets, select_vld_profile,
+            va_profiles_for_codec_name, validate_drm_descriptor,
         },
     },
     avformat::AvformatDemuxer,
@@ -770,4 +771,34 @@ fn vaapi_hardware_vp9_decodes_via_avformat_webm() {
         frame_count >= 1,
         "VP9 WebM VA-API must decode at least 1 frame"
     );
+}
+
+#[test]
+fn va_profile_mapping_and_vld_selection_filter_unsupported_codecs() {
+    let vp8 = va_profiles_for_codec_name("vp8").expect("vp8 profiles");
+    assert_eq!(vp8, &[14]);
+    assert!(va_profiles_for_codec_name("h264").is_some_and(|p| p.contains(&7)));
+    assert!(va_profiles_for_codec_name("hevc").is_some_and(|p| p.contains(&17)));
+    assert!(va_profiles_for_codec_name("vp9").is_some_and(|p| p.contains(&19)));
+    assert!(va_profiles_for_codec_name("av1").is_some_and(|p| p.contains(&32)));
+    assert!(va_profiles_for_codec_name("unknown_codec").is_none());
+
+    // Driver advertising H.264/HEVC/VP9 but not VP8 rejects VP8 decode.
+    let driver_profiles = [6, 7, 17, 18, 19];
+    assert!(!select_vld_profile(&driver_profiles, vp8, |_| true));
+
+    // Driver advertising a matching profile only for encode (no VLD) rejects decode.
+    assert!(!select_vld_profile(&[14], vp8, |_| false));
+
+    // Matching profile with VLD entrypoint succeeds.
+    assert!(select_vld_profile(&[6, 14, 19], vp8, |p| p == 14));
+}
+
+#[test]
+fn vaapi_open_and_supports_reject_codecs_without_driver_vld_profile() {
+    // On hosts with libva + a GPU driver lacking VP8 VLD (e.g. radeonsi Navi10),
+    // supports() and open() must agree and fail cleanly before decoding frame 0.
+    let supports_vp8 = VaapiDecoder::supports(VideoCodec::Vp8);
+    let opened = VaapiDecoder::open(VideoCodec::Vp8);
+    assert_eq!(supports_vp8, opened.is_ok());
 }
