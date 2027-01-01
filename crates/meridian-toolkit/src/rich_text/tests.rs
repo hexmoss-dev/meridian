@@ -1002,3 +1002,102 @@ fn inline_box_fresh_closure_preserves_cached_layout_and_swaps_paint_callback() {
     assert!(!box_a.segment().layout_eq(box_link.segment()));
     assert!(node.look.ringless);
 }
+
+#[test]
+fn rich_text_highlights_adapt_contrast_on_accent_surfaces_and_preserve_cards() {
+    use meridian_canvas::{Color, Edit};
+    use meridian_style::{alpha, contrast_ratio};
+
+    use crate::{WidgetLook, draw::drawn_edits_in_style};
+
+    let composite_over = |fg: Color, bg: Color| -> Color {
+        let a = fg[3];
+        [
+            fg[0] * a + bg[0] * (1.0 - a),
+            fg[1] * a + bg[1] * (1.0 - a),
+            fg[2] * a + bg[2] * (1.0 - a),
+            1.0,
+        ]
+    };
+    let highlight_colors = |edits: &[Edit], surface: Color| -> Vec<Color> {
+        edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Edit::Node {
+                    node: NodeData::Rectangle(rect),
+                    ..
+                } if rect.color.map(f32::to_bits) != surface.map(f32::to_bits)
+                    && rect.color[3] > 0.0 =>
+                {
+                    Some(rect.color)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    for scheme in [Scheme::Dark, Scheme::Light] {
+        for preset in meridian_accent::NAMED {
+            let style = Style::new(Choices {
+                scheme,
+                accent: preset.color,
+                ..Choices::default()
+            });
+            let label = format!("{scheme:?} {}", preset.name);
+            let highlighted = |bg, fg| -> View<()> {
+                crate::overlay![
+                    rich_text([RichRun::text("hello world hello")])
+                        .highlights(vec![0..5, 12..17], Some(0))
+                        .min_size(240.0, 40.0)
+                ]
+                .background(bg)
+                .foreground(fg)
+                .into()
+            };
+
+            let card_fills = highlight_colors(
+                &drawn_edits_in_style(
+                    highlighted(theme_paint::CARD, theme_paint::ON_CARD),
+                    &style,
+                    260.0,
+                    60.0,
+                ),
+                style.card.background,
+            );
+            assert_eq!(
+                card_fills,
+                vec![
+                    alpha(style.accent.color, 0.42),
+                    alpha(style.warning.color, 0.25),
+                ],
+                "{label}: RichText highlights on CARD must keep default fills"
+            );
+
+            let (accent, on_accent) = (style.accent.background, style.accent.foreground);
+            let accent_fills = highlight_colors(
+                &drawn_edits_in_style(
+                    highlighted(theme_paint::ACCENT, theme_paint::ON_ACCENT),
+                    &style,
+                    260.0,
+                    60.0,
+                ),
+                accent,
+            );
+            assert_eq!(accent_fills.len(), 2, "{label}: expected active + passive");
+            assert_ne!(accent_fills[0], alpha(style.accent.color, 0.42));
+            assert_ne!(accent_fills[0], accent_fills[1]);
+            let active_bg = composite_over(accent_fills[0], accent);
+            let passive_bg = composite_over(accent_fills[1], accent);
+            assert!(
+                contrast_ratio(on_accent, active_bg) >= 4.5
+                    && contrast_ratio(on_accent, passive_bg) >= 4.0,
+                "{label}: text over adapted highlights must stay readable"
+            );
+            assert!(
+                contrast_ratio(active_bg, accent) > contrast_ratio(passive_bg, accent)
+                    && contrast_ratio(passive_bg, accent) >= 1.25,
+                "{label}: active highlight must stand out more than passive against ACCENT"
+            );
+        }
+    }
+}
