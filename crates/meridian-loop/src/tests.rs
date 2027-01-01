@@ -627,3 +627,76 @@ fn try_spawn_runs_future_when_loop_is_active() {
     drop(running);
     assert!(!try_spawn(async {}));
 }
+
+#[test]
+fn fallback_delay_clamps_past_equal_and_sub_millisecond_targets() {
+    use std::time::SystemTime;
+
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    assert_eq!(
+        fallback_delay(now, now - Duration::from_secs(60)),
+        Duration::from_millis(1)
+    );
+    assert_eq!(fallback_delay(now, now), Duration::from_millis(1));
+    assert_eq!(
+        fallback_delay(now, now + Duration::from_micros(250)),
+        Duration::from_millis(1)
+    );
+    assert_eq!(
+        fallback_delay(now, now + Duration::from_secs(42)),
+        Duration::from_secs(42)
+    );
+}
+
+#[test]
+fn realtime_timerfd_arms_and_fires_for_past_and_near_future_targets() {
+    use std::time::SystemTime;
+
+    let past_fd = realtime_timerfd(SystemTime::UNIX_EPOCH).expect("epoch timerfd");
+    let mut expirations = [0u8; 8];
+    let read = rustix::io::read(&past_fd, &mut expirations).expect("past timerfd readable");
+    assert_eq!(read, 8);
+    assert!(u64::from_ne_bytes(expirations) >= 1);
+
+    let soon = SystemTime::now() + Duration::from_millis(15);
+    let soon_fd = realtime_timerfd(soon).expect("near-future timerfd");
+    let mut poll = [PollFd::new(&soon_fd, PollFlags::IN)];
+    let ready = rustix::event::poll(
+        &mut poll,
+        Some(&Timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        }),
+    )
+    .expect("poll timerfd");
+    assert_eq!(ready, 1);
+    let read = rustix::io::read(&soon_fd, &mut expirations).expect("soon timerfd readable");
+    assert_eq!(read, 8);
+    assert!(u64::from_ne_bytes(expirations) >= 1);
+}
+
+#[test]
+fn at_realtime_fires_once_and_respects_drop_cancellation() {
+    use std::time::SystemTime;
+
+    let mut running = Loop::new().expect("a loop");
+    let fired = Rc::new(Cell::new(0u32));
+    let count = Rc::clone(&fired);
+    let now = SystemTime::now();
+    let _source = at_realtime(now, now + Duration::from_millis(15), move || {
+        count.set(count.get() + 1);
+    });
+    running.turn_until(|| fired.get() == 1);
+    turn_for(&mut running, Duration::from_millis(25));
+    assert_eq!(fired.get(), 1);
+
+    let canceled = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&canceled);
+    let now = SystemTime::now();
+    let source = at_realtime(now, now + Duration::from_millis(15), move || {
+        flag.set(true);
+    });
+    drop(source);
+    turn_for(&mut running, Duration::from_millis(40));
+    assert!(!canceled.get());
+}
