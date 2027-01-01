@@ -4,8 +4,10 @@
 pub mod atlas;
 pub mod backdrop;
 pub mod chain;
+pub mod cluster;
 pub mod gauge;
 pub mod pane;
+pub mod pool;
 
 pub use self::pane::{Contrast, Placed, Shape};
 use crate::geometry::{Physical, Rectangle};

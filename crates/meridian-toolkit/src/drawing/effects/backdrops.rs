@@ -3,39 +3,37 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use drm_fourcc::DrmFourcc;
 use meridian_renderer::{
-    OutputElement,
-    geometry::{Physical, Rectangle, Size, Transform},
-    glass::{SLACK, backdrop::Backdrop, blur_unit, evened, grown},
-    gpu,
-    scene::{self, Draw, Id},
+    geometry::{Physical, Rectangle},
+    glass::{
+        SLACK,
+        backdrop::Backdrop,
+        blur_unit,
+        cluster::pixels,
+        evened, grown,
+        pool::{
+            SHRINK_AFTER, SPARE_FOR, SolidCache, SpareQuery, keep_spare, moved_over, take_spare,
+        },
+    },
+    scene::Id,
 };
-use meridian_vulkan::{Renderer, Texture, VulkanError};
+use meridian_vulkan::{Renderer, VulkanError};
 
-use super::cluster::pixels;
-
-const SPARE_FOR: Duration = Duration::from_secs(30);
-const SHRINK_AFTER: Duration = Duration::from_secs(5);
-// Bounds spare full-size backdrops retained across transient closes and
-// cluster splits/merges before evicting oldest entries.
-const MAX_SPARE_BACKDROPS: usize = 6;
-// Total pixel cap across spare backdrops before evicting oldest entries.
-const MAX_SPARE_PIXELS: i64 = 3_000_000;
-// Bounds cached 1x1 textures held for the uniform-solid glass fast path.
-const MAX_SOLID_CACHE: usize = 16;
 // Bucket step for growing or resized backdrops so interactive drags allocate
 // once per 128 px step instead of every frame.
 const RESIZE_BACKDROP_BUCKET: i32 = 128;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct SolidKey {
-    color: [u32; 4],
-    fourcc: u32,
-    linear: bool,
+#[derive(Clone, Copy)]
+pub(super) struct BackdropFit {
+    pub(super) needed: Rectangle<i32, Physical>,
+    pub(super) window: Rectangle<i32, Physical>,
+    pub(super) blur: (u32, f32),
+    pub(super) resizing: bool,
+    pub(super) now: Instant,
 }
 
 struct FrostedEntry {
@@ -48,7 +46,7 @@ pub(crate) struct FrostState {
     backdrops: HashMap<Id, FrostedEntry>,
     insides: HashMap<Id, Id>,
     spare: Vec<(Backdrop, Instant)>,
-    solid_cache: HashMap<SolidKey, Texture>,
+    solid_cache: SolidCache,
     frosted_panes: HashSet<Id>,
 }
 
@@ -91,7 +89,7 @@ impl FrostState {
             .collect();
         for id in stale {
             if let Some(entry) = self.backdrops.remove(&id) {
-                self.keep_spare(entry.backdrop, now);
+                keep_spare(&mut self.spare, entry.backdrop, now);
             }
         }
         self.insides.retain(|id, _| active_panes.contains(id));
@@ -157,11 +155,14 @@ impl FrostState {
         color: [f32; 4],
         now: Instant,
     ) -> Result<&Backdrop, VulkanError> {
-        let behind = self.solid_texture(renderer, color, DrmFourcc::Abgr8888, false)?;
+        let behind = self
+            .solid_cache
+            .texture(renderer, color, DrmFourcc::Abgr8888, false)?;
         let blurred = if blur.0 == 0 && blur.1 <= 0.0 {
             behind.clone()
         } else {
-            self.solid_texture(renderer, color, DrmFourcc::Abgr16161616f, true)?
+            self.solid_cache
+                .texture(renderer, color, DrmFourcc::Abgr16161616f, true)?
         };
         let reuse = self
             .backdrops
@@ -184,56 +185,60 @@ impl FrostState {
                 oversized_since: None,
             },
         ) {
-            self.keep_spare(old.backdrop, now);
+            keep_spare(&mut self.spare, old.backdrop, now);
         }
         Ok(&self.backdrops[&anchor].backdrop)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "fits or allocates a frosted backdrop for a cluster area and blur state"
-    )]
     pub(super) fn fit_backdrop(
         &mut self,
         renderer: &mut Renderer,
         anchor: Id,
-        needed: Rectangle<i32, Physical>,
-        window: Rectangle<i32, Physical>,
-        blur: (u32, f32),
-        resizing: bool,
-        now: Instant,
+        fit: BackdropFit,
     ) -> Result<&mut Backdrop, VulkanError> {
-        if self.reuse_existing(renderer, anchor, needed, window, blur, resizing, now)? {
+        if self.reuse_existing(renderer, anchor, fit)? {
             return Ok(&mut self
                 .backdrops
                 .get_mut(&anchor)
                 .expect("reused entry exists")
                 .backdrop);
         }
-        let shrinking = !resizing
+        let shrinking = !fit.resizing
             && self.backdrops.get(&anchor).is_some_and(|entry| {
                 entry
                     .oversized_since
-                    .is_some_and(|since| now.saturating_duration_since(since) >= SHRINK_AFTER)
+                    .is_some_and(|since| fit.now.saturating_duration_since(since) >= SHRINK_AFTER)
             });
         let prev_area = self
             .backdrops
             .get(&anchor)
-            .filter(|entry| !entry.backdrop.is_solid() && entry.backdrop.can_serve_blur(blur))
+            .filter(|entry| !entry.backdrop.is_solid() && entry.backdrop.can_serve_blur(fit.blur))
             .map(|entry| entry.backdrop.area);
-        let allow_oversize = resizing && !shrinking;
-        let backdrop = if let Some(mut spare) = self.spare_for(needed, window, blur, allow_oversize)
-        {
-            spare.set_blur(renderer, blur)?;
+        let allow_oversize = fit.resizing && !shrinking;
+        let query = SpareQuery {
+            needed: fit.needed,
+            whole: fit.window,
+            move_bounds: fit.window.merge(fit.needed),
+            blur: fit.blur,
+            fourcc: DrmFourcc::Abgr8888,
+            allow_oversize,
+        };
+        let backdrop = if let Some(mut spare) = take_spare(&mut self.spare, query) {
+            spare.set_blur(renderer, fit.blur)?;
             spare
         } else {
-            let area = allocate_area(needed, window, blur, prev_area, resizing && !shrinking);
-            Backdrop::new(renderer, area, blur)?
+            let area = allocate_area(fit.needed, fit.window, fit.blur, prev_area, allow_oversize);
+            Backdrop::new(renderer, area, fit.blur)?
         };
-        let expected_px = pixels(evened(needed, blur_unit(blur.0, blur.1), window)).max(1);
-        let oversized_since = (!window.contains_rect(backdrop.area)
+        let expected_px = pixels(evened(
+            fit.needed,
+            blur_unit(fit.blur.0, fit.blur.1),
+            fit.window,
+        ))
+        .max(1);
+        let oversized_since = (!fit.window.contains_rect(backdrop.area)
             || pixels(backdrop.area) > 4 * expected_px)
-            .then_some(now);
+            .then_some(fit.now);
         if let Some(old) = self.backdrops.insert(
             anchor,
             FrostedEntry {
@@ -242,7 +247,7 @@ impl FrostState {
             },
         ) && !shrinking
         {
-            self.keep_spare(old.backdrop, now);
+            keep_spare(&mut self.spare, old.backdrop, fit.now);
         }
         Ok(&mut self
             .backdrops
@@ -251,184 +256,58 @@ impl FrostState {
             .backdrop)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "checks existing backdrop fit, move_to slack, and resize shrink timing"
-    )]
     fn reuse_existing(
         &mut self,
         renderer: &mut Renderer,
         anchor: Id,
-        needed: Rectangle<i32, Physical>,
-        window: Rectangle<i32, Physical>,
-        blur: (u32, f32),
-        resizing: bool,
-        now: Instant,
+        fit: BackdropFit,
     ) -> Result<bool, VulkanError> {
         let Some(entry) = self
             .backdrops
             .get_mut(&anchor)
-            .filter(|entry| !entry.backdrop.is_solid() && entry.backdrop.can_serve_blur(blur))
+            .filter(|entry| !entry.backdrop.is_solid() && entry.backdrop.can_serve_blur(fit.blur))
         else {
             return Ok(false);
         };
-        if !resizing
+        if !fit.resizing
             && entry
                 .oversized_since
-                .is_some_and(|since| now.saturating_duration_since(since) >= SHRINK_AFTER)
+                .is_some_and(|since| fit.now.saturating_duration_since(since) >= SHRINK_AFTER)
         {
             return Ok(false);
         }
         let backdrop = &mut entry.backdrop;
         let fits_size =
-            backdrop.area.size.w >= needed.size.w && backdrop.area.size.h >= needed.size.h;
-        let within_window = window.contains_rect(backdrop.area);
-        let oversize_ok = (resizing || entry.oversized_since.is_some()) && fits_size;
-        if backdrop.area.contains_rect(needed) && (within_window || oversize_ok) {
-            backdrop.set_blur(renderer, blur)?;
+            backdrop.area.size.w >= fit.needed.size.w && backdrop.area.size.h >= fit.needed.size.h;
+        let within_window = fit.window.contains_rect(backdrop.area);
+        let oversize_ok = (fit.resizing || entry.oversized_since.is_some()) && fits_size;
+        if backdrop.area.contains_rect(fit.needed) && (within_window || oversize_ok) {
+            backdrop.set_blur(renderer, fit.blur)?;
             if !within_window {
-                entry.oversized_since.get_or_insert(now);
+                entry.oversized_since.get_or_insert(fit.now);
             }
             return Ok(true);
         }
         if !fits_size {
             return Ok(false);
         }
-        let area = moved_over(backdrop.area.size, needed, window, blur).or_else(|| {
+        let area = moved_over(backdrop.area.size, fit.needed, fit.window, fit.blur).or_else(|| {
             oversize_ok.then(|| {
-                let bounds = window.merge(needed);
-                moved_over(backdrop.area.size, needed, bounds, blur)
-                    .unwrap_or_else(|| Rectangle::new(needed.loc, backdrop.area.size))
+                let bounds = fit.window.merge(fit.needed);
+                moved_over(backdrop.area.size, fit.needed, bounds, fit.blur)
+                    .unwrap_or_else(|| Rectangle::new(fit.needed.loc, backdrop.area.size))
             })
         });
         let Some(area) = area else {
             return Ok(false);
         };
         backdrop.move_to(area);
-        backdrop.set_blur(renderer, blur)?;
-        if !window.contains_rect(area) {
-            entry.oversized_since.get_or_insert(now);
+        backdrop.set_blur(renderer, fit.blur)?;
+        if !fit.window.contains_rect(area) {
+            entry.oversized_since.get_or_insert(fit.now);
         }
         Ok(true)
     }
-
-    fn spare_for(
-        &mut self,
-        needed: Rectangle<i32, Physical>,
-        window: Rectangle<i32, Physical>,
-        blur: (u32, f32),
-        allow_oversize: bool,
-    ) -> Option<Backdrop> {
-        let max_ratio = if allow_oversize { 4 } else { 2 };
-        let needed_px = pixels(needed).max(1);
-        let exact = self
-            .spare
-            .iter()
-            .enumerate()
-            .filter(|(_, (spare, _))| {
-                spare.can_serve_blur(blur)
-                    && spare.area.contains_rect(needed)
-                    && (window.contains_rect(spare.area) || allow_oversize)
-                    && pixels(spare.area) <= max_ratio * needed_px
-            })
-            .min_by_key(|(_, (spare, _))| pixels(spare.area))
-            .map(|(idx, _)| idx);
-        if let Some(idx) = exact {
-            return Some(self.spare.swap_remove(idx).0);
-        }
-        let move_bounds = window.merge(needed);
-        let (idx, _, area) = self
-            .spare
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, (spare, _))| {
-                if !spare.can_serve_blur(blur)
-                    || spare.area.size.w < needed.size.w
-                    || spare.area.size.h < needed.size.h
-                    || pixels(spare.area) > max_ratio * needed_px
-                {
-                    return None;
-                }
-                let area = moved_over(spare.area.size, needed, window, blur).or_else(|| {
-                    allow_oversize.then(|| {
-                        moved_over(spare.area.size, needed, move_bounds, blur)
-                            .unwrap_or_else(|| Rectangle::new(needed.loc, spare.area.size))
-                    })
-                })?;
-                Some((idx, pixels(spare.area), area))
-            })
-            .min_by_key(|&(_, px, _)| px)?;
-        let mut backdrop = self.spare.swap_remove(idx).0;
-        backdrop.move_to(area);
-        Some(backdrop)
-    }
-
-    fn keep_spare(&mut self, backdrop: Backdrop, now: Instant) {
-        if backdrop.is_solid() {
-            return;
-        }
-        self.spare.push((backdrop, now));
-        let mut total: i64 = self.spare.iter().map(|(b, _)| pixels(b.area)).sum();
-        while self.spare.len() > MAX_SPARE_BACKDROPS || total > MAX_SPARE_PIXELS {
-            let Some((drop_idx, _)) = self
-                .spare
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (b, since))| (*since, pixels(b.area)))
-            else {
-                break;
-            };
-            let (removed, _) = self.spare.swap_remove(drop_idx);
-            total -= pixels(removed.area);
-        }
-    }
-
-    fn solid_texture(
-        &mut self,
-        renderer: &mut Renderer,
-        color: [f32; 4],
-        fourcc: DrmFourcc,
-        linear: bool,
-    ) -> Result<Texture, VulkanError> {
-        let key = SolidKey {
-            color: color.map(f32::to_bits),
-            fourcc: fourcc as u32,
-            linear,
-        };
-        if let Some(texture) = self.solid_cache.get(&key)
-            && texture.on(renderer.device())
-        {
-            return Ok(texture.clone());
-        }
-        if self.solid_cache.len() >= MAX_SOLID_CACHE {
-            self.solid_cache.clear();
-        }
-        let fill = if linear { srgb_to_light(color) } else { color };
-        let texture = gpu::texture_of(renderer, "solid glass", fourcc, (1, 1))?;
-        let rect = Rectangle::from_size((1, 1).into());
-        scene::record_into(
-            renderer,
-            &texture,
-            vec![OutputElement::new(Id::new(), rect, Draw::Solid(fill))],
-            Size::from((1, 1)),
-            Transform::Normal,
-            [0.0; 4],
-        )?;
-        self.solid_cache.insert(key, texture.clone());
-        Ok(texture)
-    }
-}
-
-fn srgb_to_light([r, g, b, a]: [f32; 4]) -> [f32; 4] {
-    if a <= 0.0 {
-        return [r, g, b, a];
-    }
-    [
-        (r / a).max(0.0).powf(2.2) * a,
-        (g / a).max(0.0).powf(2.2) * a,
-        (b / a).max(0.0).powf(2.2) * a,
-        a,
-    ]
 }
 
 fn round_up_pos(value: i32, step: i32) -> i32 {
@@ -465,54 +344,4 @@ fn allocate_area(
     }
     let area = grown(needed, SLACK).intersection(window).unwrap_or(needed);
     evened(area, unit, window)
-}
-
-fn moved_axis(start: i32, length: i32, wanted: i32, low: i32, room: i32, unit: i32) -> Option<i32> {
-    let min_pos = low.max(start + length - wanted);
-    let max_pos = start.min(low + room - wanted);
-    if min_pos > max_pos {
-        return None;
-    }
-    let ideal = (start - (wanted - length) / 2).clamp(min_pos, max_pos);
-    let grid_min = low + ((min_pos - low + unit - 1) / unit) * unit;
-    let grid_max = low + ((max_pos - low) / unit) * unit;
-    if grid_min <= grid_max {
-        let rounded = low + ((ideal - low + unit / 2) / unit) * unit;
-        return Some(rounded.clamp(grid_min, grid_max));
-    }
-    (wanted + unit > room).then_some(ideal)
-}
-
-fn moved_over(
-    size: Size<i32, Physical>,
-    needed: Rectangle<i32, Physical>,
-    whole: Rectangle<i32, Physical>,
-    blur: (u32, f32),
-) -> Option<Rectangle<i32, Physical>> {
-    if size.w < needed.size.w
-        || size.h < needed.size.h
-        || size.w > whole.size.w
-        || size.h > whole.size.h
-    {
-        return None;
-    }
-    let unit = blur_unit(blur.0, blur.1).max(1);
-    let x = moved_axis(
-        needed.loc.x,
-        needed.size.w,
-        size.w,
-        whole.loc.x,
-        whole.size.w,
-        unit,
-    )?;
-    let y = moved_axis(
-        needed.loc.y,
-        needed.size.h,
-        size.h,
-        whole.loc.y,
-        whole.size.h,
-        unit,
-    )?;
-    let area = Rectangle::new((x, y).into(), size);
-    area.contains_rect(needed).then_some(area)
 }

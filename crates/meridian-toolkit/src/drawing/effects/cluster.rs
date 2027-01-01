@@ -7,26 +7,17 @@ use meridian_renderer::{
     OutputElement, canvas,
     geometry::{Physical, Rectangle},
     glass::{
+        cluster::{
+            MAX_CLUSTER_CANDIDATES, MAX_CLUSTER_ELEMENT_SPAN, SIBLING_GLYPH_SLACK, efficient_merge,
+            is_cut_band_slice, is_member_shadow, is_pictured_band_layer, is_translucent_band_fill,
+            pixels,
+        },
         grown,
         pane::{Contrast, Placed},
         reach, thinned,
     },
-    gpu::programs::{box_shadow, rounded_rect, rounded_texture},
-    scene::{Draw, Id},
+    scene::Id,
 };
-
-// Slack around a sibling glass pane's extent for anti-aliased strokes, borders,
-// or icon glyphs painted directly over it.
-const SIBLING_GLYPH_SLACK: i32 = 2;
-// Upper physical thickness for a 1 logical px header divider up to 4x scale.
-const BAND_HAIRLINE_MAX_PX: i32 = 4;
-// Bounds pairwise clustering work within one blur bucket.
-const MAX_CLUSTER_CANDIDATES: usize = 64;
-// Bounds intervening element scans between the topmost and bottommost pane in
-// a coalesced cluster.
-const MAX_CLUSTER_ELEMENT_SPAN: usize = 512;
-// Bounds translucent uniform layers composited in the 1x1 solid fast path.
-const MAX_SOLID_LAYERS: usize = 8;
 
 pub(super) struct PreparedPane<'a> {
     pub(super) pane: &'a canvas::GlassPane,
@@ -54,10 +45,6 @@ impl PaneCluster<'_> {
     pub(super) fn behind(&self) -> usize {
         self.members.iter().map(|m| m.behind).max().unwrap_or(0)
     }
-}
-
-pub(super) fn pixels(area: Rectangle<i32, Physical>) -> i64 {
-    i64::from(area.size.w) * i64::from(area.size.h)
 }
 
 pub(super) fn prepare_panes<'a>(
@@ -185,42 +172,6 @@ pub(super) fn shift_clusters(clusters: &mut [PaneCluster<'_>], spliced: &[(usize
     }
 }
 
-pub(super) fn uniform_solid_below(
-    below: &[OutputElement],
-    needed: Rectangle<i32, Physical>,
-    clear: [f32; 4],
-) -> Option<[f32; 4]> {
-    let mut layers = [[0.0_f32; 4]; MAX_SOLID_LAYERS];
-    let mut layer_count = 0usize;
-    let mut base = None;
-    for element in below {
-        let Some(area) = element.area() else {
-            continue;
-        };
-        if !area.overlaps(needed) {
-            continue;
-        }
-        let color = uniform_element_fill(element, area, needed)?;
-        if color[3] >= 1.0 {
-            base = Some(color);
-            break;
-        }
-        if color[3] <= 0.0 {
-            continue;
-        }
-        if layer_count >= MAX_SOLID_LAYERS {
-            return None;
-        }
-        layers[layer_count] = color;
-        layer_count += 1;
-    }
-    let mut combined = base.or_else(|| (clear[3] >= 1.0).then_some(clear))?;
-    for layer in layers[..layer_count].iter().rev() {
-        combined = composite_over(*layer, combined);
-    }
-    Some(combined)
-}
-
 pub(super) fn opaque_covers_rect(
     below: &[OutputElement],
     target: Rectangle<i32, Physical>,
@@ -252,50 +203,6 @@ pub(super) fn opaque_covers_rect(
         }
     }
     !covers.is_empty() && Rectangle::subtract_rects_many([target], covers).is_empty()
-}
-
-fn uniform_element_fill(
-    element: &OutputElement,
-    area: Rectangle<i32, Physical>,
-    needed: Rectangle<i32, Physical>,
-) -> Option<[f32; 4]> {
-    if element.rotation.is_some()
-        || !area.contains_rect(needed)
-        || element.hole.is_some_and(|hole| hole.overlaps(needed))
-    {
-        return None;
-    }
-    if let Draw::Solid(color) = &element.draw {
-        return Some(color.map(|c| c * element.alpha));
-    }
-    let (color, is_square) = meridian_renderer::rounded::uniform_rounded_fill(&element.draw)?;
-    let covers = is_square
-        || element
-            .opaque
-            .iter()
-            .any(|opaque| opaque.contains_rect(needed));
-    covers.then_some(color.map(|c| c * element.alpha))
-}
-
-fn composite_over(top: [f32; 4], bottom: [f32; 4]) -> [f32; 4] {
-    let inv = (1.0 - top[3]).max(0.0);
-    [
-        top[0] + bottom[0] * inv,
-        top[1] + bottom[1] * inv,
-        top[2] + bottom[2] * inv,
-        top[3] + bottom[3] * inv,
-    ]
-}
-
-fn efficient_merge(a: Rectangle<i32, Physical>, b: Rectangle<i32, Physical>) -> bool {
-    let merged = a.merge(b);
-    let merged_px = pixels(merged);
-    let separate_px = pixels(a) + pixels(b);
-    if merged_px <= separate_px * 2 {
-        return true;
-    }
-    let max_h = a.size.h.max(b.size.h);
-    i64::from(merged.size.h) * 20 <= i64::from(max_h) * 27 && merged_px * 10 <= separate_px * 22
 }
 
 fn is_backdrop_band(item: &PreparedPane<'_>) -> bool {
@@ -332,89 +239,6 @@ fn element_on_sibling(
     })
 }
 
-fn is_member_shadow(
-    element_index: usize,
-    element: &OutputElement,
-    members: &[usize],
-    prepared: &[PreparedPane<'_>],
-    elements: &[OutputElement],
-) -> bool {
-    let Draw::Effect { shader, .. } = &element.draw else {
-        return false;
-    };
-    if shader.name != box_shadow::SHADER.name {
-        return false;
-    }
-    members.iter().any(|&member| {
-        let member_index = prepared[member].index;
-        element_index < member_index
-            && elements[element_index..member_index].iter().all(|el| {
-                matches!(&el.draw, Draw::Effect { shader, .. } if shader.name == box_shadow::SHADER.name)
-            })
-    })
-}
-
-fn is_translucent_band_fill(element: &OutputElement) -> bool {
-    if !element.opaque.is_empty() {
-        return false;
-    }
-    match &element.draw {
-        Draw::Solid(color) => color[3] * element.alpha < 1.0,
-        Draw::Effect { shader, .. } => shader.name == rounded_rect::SHADER.name,
-        Draw::Texture(_) => false,
-    }
-}
-
-fn is_pictured_band_layer(element: &OutputElement) -> bool {
-    if !element.opaque.is_empty() {
-        return false;
-    }
-    match &element.draw {
-        Draw::Texture(_) => true,
-        Draw::Effect { shader, .. } => shader.name == rounded_texture::SHADER.name,
-        Draw::Solid(_) => false,
-    }
-}
-
-fn is_cut_band_slice(
-    area: Rectangle<i32, Physical>,
-    visible: Rectangle<i32, Physical>,
-    translucent_fill: bool,
-    members: &[usize],
-    prepared: &[PreparedPane<'_>],
-) -> bool {
-    let slack = SIBLING_GLYPH_SLACK;
-    if !grown(visible, slack).contains_rect(area) {
-        return false;
-    }
-    let top = area.loc.y <= visible.loc.y + slack;
-    let right = area.loc.x + area.size.w >= visible.loc.x + visible.size.w - slack;
-    let bottom = area.loc.y + area.size.h >= visible.loc.y + visible.size.h - slack;
-    let left = area.loc.x <= visible.loc.x + slack;
-    let full_width = area.size.w >= visible.size.w - slack;
-    let full_height = area.size.h >= visible.size.h - slack;
-    if full_width && full_height {
-        return true;
-    }
-    if translucent_fill {
-        if full_width {
-            return true;
-        }
-        let left_inset = area.loc.x - visible.loc.x;
-        let right_inset = (visible.loc.x + visible.size.w) - (area.loc.x + area.size.w);
-        if (top || bottom) && (left || right || (left_inset - right_inset).abs() <= slack) {
-            return true;
-        }
-        let hairline = area.size.h <= BAND_HAIRLINE_MAX_PX || area.size.w <= BAND_HAIRLINE_MAX_PX;
-        let hits_foreground = members
-            .iter()
-            .copied()
-            .any(|m| !is_backdrop_band(&prepared[m]) && prepared[m].extent.overlaps(area));
-        return hairline && !hits_foreground;
-    }
-    (top || bottom) && (left || right)
-}
-
 fn element_on_backdrop_band(
     element_index: usize,
     element: &OutputElement,
@@ -435,7 +259,12 @@ fn element_on_backdrop_band(
             .clip
             .and_then(|cut| band.extent.intersection(cut))
             .unwrap_or(band.extent);
-        is_cut_band_slice(area, visible, translucent_fill, members, prepared)
+        is_cut_band_slice(area, visible, translucent_fill, || {
+            members
+                .iter()
+                .copied()
+                .any(|m| !is_backdrop_band(&prepared[m]) && prepared[m].extent.overlaps(area))
+        })
     })
 }
 
@@ -457,7 +286,12 @@ fn pane_intervening_clean(
         };
         if area.overlaps(needed)
             && !element_on_sibling(elem_idx, area, owner, members, prepared)
-            && !is_member_shadow(elem_idx, element, members, prepared, elements)
+            && !is_member_shadow(
+                elem_idx,
+                element,
+                elements,
+                members.iter().map(|&m| prepared[m].index),
+            )
             && !element_on_backdrop_band(elem_idx, element, area, members, prepared)
         {
             return false;

@@ -10,6 +10,7 @@ use meridian_renderer::{
     canvas::{self, Painting, Spot, model::Pace},
     geometry::{Physical, Rectangle, Scale},
     glass::{
+        cluster::uniform_solid_below,
         grown,
         pane::{Pane, derived_refraction, fuse_glass_fallback, glass_thickness, match_glass_tint},
         reach,
@@ -20,9 +21,12 @@ use meridian_renderer::{
 use meridian_vulkan::Renderer;
 
 pub(super) use self::backdrops::FrostState;
-use self::cluster::{
-    PaneCluster, PreparedPane, build_clusters, opaque_covers_rect, prepare_panes, shift_clusters,
-    uniform_solid_below,
+use self::{
+    backdrops::BackdropFit,
+    cluster::{
+        PaneCluster, PreparedPane, build_clusters, opaque_covers_rect, prepare_panes,
+        shift_clusters,
+    },
 };
 use super::{Bounds, CLEAR, Frame, OwnCanvas, framed};
 
@@ -299,11 +303,13 @@ fn prepare_cluster_backdrop(
     let backdrop = match frosted.fit_backdrop(
         renderer,
         cluster.anchor,
-        cluster.needed,
-        window,
-        cluster.blur,
-        resizing,
-        now,
+        BackdropFit {
+            needed: cluster.needed,
+            window,
+            blur: cluster.blur,
+            resizing,
+            now,
+        },
     ) {
         Ok(backdrop) => backdrop,
         Err(error) => {
