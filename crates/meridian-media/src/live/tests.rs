@@ -317,3 +317,71 @@ fn open_hardware_first_decodes_h264_and_rejects_invalid_dimensions() {
     let (slot, _) = decoder.take().expect("take").expect("decoded frame");
     decoder.give_back(slot).expect("give_back");
 }
+
+fn encode_live_keyframe(codec: VideoCodec, width: u32, height: u32, pts_ms: u64) -> EncodedFrame {
+    let mut encoder = LiveVideoEncoder::open(LiveEncoderConfig {
+        codec,
+        width,
+        height,
+        fps: 30,
+        bitrate_bps: 300_000,
+    })
+    .expect("encoder opens");
+    let rgba = vec![140u8; (width as usize) * (height as usize) * 4];
+    encoder
+        .encode_rgba(&rgba, (width as usize) * 4, Duration::from_millis(pts_ms))
+        .expect("encode keyframe")
+}
+
+fn assert_hardware_first_adapts(codec: VideoCodec, with_packet: bool) {
+    if !supported_live_encoders().contains(&codec) {
+        return;
+    }
+    let packets: Vec<((u32, u32), EncodedFrame)> = [(64u32, 48u32), (96, 64), (48, 32)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, size)| {
+            (
+                size,
+                encode_live_keyframe(codec, size.0, size.1, (index as u64) * 33),
+            )
+        })
+        .collect();
+    // Initial 32x32 hint differs from the stream's actual dimensions and subsequent switches.
+    let mut decoder = if with_packet {
+        LiveVideoDecoder::open_hardware_first_for_packet(codec, 32, 32, &packets[0].1.data)
+            .expect("hardware-first decoder opens for packet")
+    } else {
+        LiveVideoDecoder::open_hardware_first(codec, 32, 32).expect("hardware-first decoder opens")
+    };
+    // V4L2 and Vulkan Video return SizeChanged on mid-stream H.264 switches; VP8/VP9 and CPU
+    // fallback always adapt across every resolution change.
+    if codec == VideoCodec::H264 && matches!(decoder.buffers(), DecodeBuffers::Dmabuf(_)) {
+        return;
+    }
+
+    for (expected_size, packet) in &packets {
+        let pts_us = u64::try_from(packet.pts.as_micros()).unwrap_or(u64::MAX);
+        decoder
+            .feed(pts_us, &packet.data)
+            .expect("feed resized frame without SizeChanged");
+        let (slot, _) = decoder
+            .take()
+            .expect("take decoded frame")
+            .expect("decoded frame at new resolution");
+        let actual_size = match decoder.buffers() {
+            DecodeBuffers::Shm(buffers) => (buffers[slot].width, buffers[slot].height),
+            DecodeBuffers::Dmabuf(planes) => (planes[slot].width, planes[slot].height),
+        };
+        decoder.give_back(slot).expect("give_back");
+        assert_eq!(actual_size, *expected_size);
+    }
+}
+
+#[test]
+fn open_hardware_first_adapts_dynamic_resolutions_without_size_changed() {
+    for codec in [VideoCodec::H264, VideoCodec::Vp8, VideoCodec::Vp9] {
+        assert_hardware_first_adapts(codec, false);
+        assert_hardware_first_adapts(codec, true);
+    }
+}

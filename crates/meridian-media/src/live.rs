@@ -423,7 +423,9 @@ impl LiveVideoDecoder {
         if let Ok(vaapi) = VaapiDecoder::open(codec) {
             return Ok(Box::new(vaapi));
         }
-        Ok(Box::new(CpuDecoder::open(codec, (width, height))?))
+        Ok(Box::new(
+            CpuDecoder::open(codec, (width, height))?.with_auto_resize(true),
+        ))
     }
 
     #[must_use]
