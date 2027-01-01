@@ -143,25 +143,48 @@ pub(super) fn skipped<M>(node: &Node<M>) -> bool {
             .is_some_and(|access| access.hidden)
 }
 
-pub(super) fn modal_framed<M>(
-    node: &Node<M>,
+fn collect_modal_scopes<'a, M>(
+    node: &'a Node<M>,
     parent: Frame,
     insensitive: bool,
-) -> Option<(&Node<M>, Frame, bool)> {
+    out: &mut Vec<(&'a Node<M>, Frame, bool)>,
+) -> bool {
     if !node.holds.modal || skipped(node) {
-        return None;
+        return false;
     }
     let frame = parent.of(node);
     let inner_insensitive = insensitive || node.handlers.insensitive();
-    node.children
-        .iter()
-        .enumerate()
-        .filter(|(_, child)| node.shown.shows(child))
-        .filter_map(|(idx, child)| {
-            modal_framed(child, frame.within_child(node, idx), inner_insensitive)
-        })
-        .next_back()
-        .or_else(|| node.handlers.modal().then_some((node, parent, insensitive)))
+    for (idx, child) in node.children.iter().enumerate().rev() {
+        if !node.shown.shows(child) {
+            continue;
+        }
+        if collect_modal_scopes(child, frame.within_child(node, idx), inner_insensitive, out) {
+            // Expose non-modal layers painted above the topmost modal (such as an above-modal toast).
+            for (after_idx, sibling) in node.children.iter().enumerate().skip(idx + 1) {
+                if node.shown.shows(sibling) && !skipped(sibling) {
+                    out.push((
+                        sibling,
+                        frame.within_child(node, after_idx),
+                        inner_insensitive,
+                    ));
+                }
+            }
+            return true;
+        }
+    }
+    if node.handlers.modal() {
+        out.push((node, parent, insensitive));
+        return true;
+    }
+    false
+}
+
+pub(super) fn active_scopes<M>(root: &Node<M>) -> Vec<(&Node<M>, Frame, bool)> {
+    let mut scopes = Vec::new();
+    if !collect_modal_scopes(root, Frame::SURFACE, false, &mut scopes) {
+        scopes.push((root, Frame::SURFACE, false));
+    }
+    scopes
 }
 
 pub(crate) fn tree<M>(
@@ -172,15 +195,15 @@ pub(crate) fn tree<M>(
 ) -> TreeUpdate {
     let mut nodes = Vec::new();
     let mut children = Vec::new();
-    let (scope, frame, insensitive) =
-        modal_framed(root, Frame::SURFACE, false).unwrap_or((root, Frame::SURFACE, false));
-    let surface = Within {
-        frame,
-        insensitive,
-        origins,
-        ..Within::SURFACE
-    };
-    walk(scope, surface, &mut None, &mut nodes, &mut children);
+    for (scope, frame, insensitive) in active_scopes(root) {
+        let surface = Within {
+            frame,
+            insensitive,
+            origins,
+            ..Within::SURFACE
+        };
+        walk(scope, surface, &mut None, &mut nodes, &mut children);
+    }
     let mut own = Described::new(role.kind());
     if !name.is_empty() {
         own.set_label(name);

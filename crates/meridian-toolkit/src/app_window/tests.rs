@@ -1072,6 +1072,116 @@ fn sender_clear_toast_dismisses_active_toast_on_main_and_secondary_windows() {
 }
 
 #[test]
+fn above_modal_toasts_render_above_app_modals_stay_accessible_and_yield_to_builtin_dialogs() {
+    #[derive(Clone)]
+    enum Msg {
+        NormalToast,
+        UrgentActionToast,
+        Retried,
+        ToggleBodyAbove,
+        CloseLightbox,
+    }
+
+    struct ModalToastApp {
+        sender: crate::Sender<Msg>,
+        body_above: bool,
+        retried: usize,
+    }
+
+    impl crate::App for ModalToastApp {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            match msg {
+                Msg::NormalToast => self.sender.toast("Camera disconnected"),
+                Msg::UrgentActionToast => {
+                    self.sender
+                        .toast_action_above_modal("Save failed", "Retry", Msg::Retried);
+                }
+                Msg::Retried => self.retried += 1,
+                Msg::ToggleBodyAbove => self.body_above = !self.body_above,
+                Msg::CloseLightbox => {}
+            }
+        }
+
+        fn body(&self, _: &crate::Context) -> Body<Msg> {
+            let stage = crate::column![
+                label("Preview"),
+                crate::button("Normal Toast").on_press(Msg::NormalToast),
+                crate::button("Urgent Toast").on_press(Msg::UrgentActionToast),
+                crate::button("Toggle Above").on_press(Msg::ToggleBodyAbove),
+            ];
+            let overlay = crate::lightbox(stage, Msg::CloseLightbox);
+            Body::page(Page::new(label("Main page")))
+                .over([View::from(overlay)])
+                .toast_above_modal(self.body_above)
+        }
+    }
+
+    let mut driver = crate::testing::AppDriver::new(|sender| ModalToastApp {
+        sender,
+        body_above: false,
+        retried: 0,
+    });
+    assert!(driver.shows("Preview"));
+    assert!(!driver.shows("Main page"));
+
+    // Default toast remains beneath modal overlays and pruned from AT-SPI.
+    driver.press("Normal Toast");
+    assert!(!driver.shows("Camera disconnected"));
+
+    // Opting the Body in lifts active toasts above app modal overlays in AT-SPI too.
+    driver.press("Toggle Above");
+    assert!(driver.shows("Camera disconnected"));
+
+    // Per-toast above-modal flag also works when Body::toast_above_modal is false,
+    // and its action button can be invoked through AT-SPI while the modal stays open.
+    driver.press("Toggle Above");
+    assert!(!driver.shows("Camera disconnected"));
+    driver.press("Urgent Toast");
+    assert!(driver.shows("Save failed"));
+    driver.press("Retry");
+    assert_eq!(driver.with(|app| app.retried), 1);
+    assert!(!driver.shows("Save failed"));
+
+    // Verify z-order: above-modal toast sits above app modal and beneath built-in About dialog.
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.show_toast(crate::sender::ToastAsk {
+        target: None,
+        text: "Urgent".to_owned(),
+        action: None,
+        above_modal: true,
+    });
+    assert!(win.update_changed(AppWindowMessage::About));
+    let modal = crate::lightbox(label("Stage"), ()).key("modal-lightbox");
+    let surface = win.managed_window(
+        Key::of("main"),
+        WindowOptions::default(),
+        Body::page(Page::new(label("Main"))).over([View::from(modal)]),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let root = surface.into_root();
+    let crate::view::Kind::Overlay(layers) = root.kind else {
+        panic!("expected root overlay");
+    };
+    let modal_at = layers
+        .iter()
+        .position(|view| view.key == Some(Key::of("modal-lightbox")))
+        .expect("modal layer");
+    let toast_at = layers
+        .iter()
+        .position(|view| view.key == Some(Key::of(("app-toast", 1_u64))))
+        .expect("toast layer");
+    let about_at = layers.len() - 1;
+    assert!(
+        modal_at < toast_at && toast_at < about_at,
+        "above-modal toast must sit above app modals and beneath built-in dialogs (modal={modal_at}, toast={toast_at}, about={about_at})"
+    );
+}
+
+#[test]
 fn window_max_size_toggle_predicts_no_maximize_on_frame_one_without_redraw() {
     let _loop = meridian_loop::Loop::new().expect("loop");
     let mut win = AppWindow::on_run(None, About::default(), &noop_run());

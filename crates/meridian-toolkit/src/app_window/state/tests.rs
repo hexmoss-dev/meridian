@@ -34,6 +34,7 @@ fn rendered_toast_bottom(body: Body<()>) -> (f32, f32) {
         target: None,
         text: "Saved".to_owned(),
         action: None,
+        above_modal: false,
     });
     let surface = win.managed_window(
         Key::of("main"),

@@ -1809,6 +1809,7 @@ fn bottom_bar_adds_scroll_fade_lifts_toasts_and_yields_to_action_pill() {
         target: None,
         text: "Saved".to_owned(),
         action: None,
+        above_modal: false,
     });
 
     let bottom_nav = crate::navigation::capsule([
@@ -1925,6 +1926,7 @@ fn multi_pill_bottom_bar_and_stacked_switcher_fill_width_and_clear_both_rows() {
         target: None,
         text: "Updated".to_owned(),
         action: None,
+        above_modal: false,
     });
 
     let multi_pill = crate::row![
@@ -2021,6 +2023,7 @@ fn buried_pages_bottom_bar_does_not_lift_top_page_toast() {
         target: None,
         text: "Copied".to_owned(),
         action: None,
+        above_modal: false,
     });
 
     let root_page = Page::new(empty::<()>())
