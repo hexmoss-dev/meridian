@@ -2104,3 +2104,99 @@ fn shared_heap_blocks_pack_oldest_live_first_so_burst_blocks_reclaim_after_ttl()
     );
     drop((base_a, base_b, pinned));
 }
+
+#[test]
+fn readback_reclaims_finished_staging_buffer_without_explicit_cleanup() {
+    let gpu = gpu();
+    let mut renderer = Renderer::new(&gpu.vulkan).expect("a renderer");
+    let size = (256, 256);
+    let target = renderer
+        .create_texture(ARGB, size, "argb-readback")
+        .expect("argb target");
+    let mut frame = renderer.frame(&target, size).expect("frame");
+    frame.solid(
+        projection(size),
+        &[whole(size)],
+        [1.0, 0.25, 0.5, 1.0],
+        false,
+    );
+    frame.finish().expect("frame submitted");
+    let region = Region {
+        x: 0,
+        y: 0,
+        width: size.0,
+        height: size.1,
+    };
+
+    let first = renderer.read(&target, region).expect("first readback");
+    let bytes = first.stored().expect("first stored").to_vec();
+    assert_eq!(&bytes[..4], &[128, 64, 255, 255]);
+    drop(first);
+    renderer.cleanup();
+    let baseline_unused = renderer.gpu_memory().1;
+
+    for _ in 0..4 {
+        let next = renderer.read(&target, region).expect("repeated readback");
+        if let Some(fence) = next.sync_file() {
+            assert!(
+                meridian_vulkan::wait_for(fence, Some(Duration::from_secs(5)))
+                    .expect("wait sync_file"),
+                "readback sync_file did not signal"
+            );
+        }
+        let stored = next.stored().expect("repeated stored");
+        assert_eq!(&stored[..4], &[128, 64, 255, 255]);
+        drop(next);
+    }
+    renderer.cleanup();
+    let after_unused = renderer.gpu_memory().1;
+    assert_eq!(
+        after_unused, baseline_unused,
+        "back-to-back readbacks after GPU completion must reuse one staging buffer (baseline={baseline_unused}, after={after_unused})"
+    );
+}
+
+#[test]
+fn try_stored_returns_bgra_bytes_for_argb_and_rejects_half_float() {
+    let gpu = gpu();
+    let mut renderer = Renderer::new(&gpu.vulkan).expect("a renderer");
+    let size = (8, 8);
+    let argb = renderer
+        .create_texture(ARGB, size, "argb-try-stored")
+        .expect("argb target");
+    let mut frame = renderer.frame(&argb, size).expect("argb frame");
+    frame.solid(
+        projection(size),
+        &[whole(size)],
+        [208.0 / 255.0, 80.0 / 255.0, 32.0 / 255.0, 1.0],
+        false,
+    );
+    frame.finish().expect("argb submitted");
+
+    let readback = renderer.read(&argb, region(size)).expect("argb readback");
+    if let Some(fence) = readback.sync_file() {
+        assert!(
+            meridian_vulkan::wait_for(fence, Some(Duration::from_secs(5))).expect("wait fence"),
+            "argb sync_file did not signal"
+        );
+    } else {
+        let _ = readback.stored().expect("software stored");
+    }
+    let stored = readback
+        .try_stored()
+        .expect("try_stored on argb")
+        .expect("signaled readback must be ready");
+    assert_eq!(stored.len(), 8 * 8 * 4);
+    assert_eq!(&stored[..4], &[32, 80, 208, 255]);
+    drop(readback);
+
+    let half = renderer
+        .create_texture(ABGR_HALF, size, "half-try-stored")
+        .expect("half target");
+    clear(&mut renderer, &half, [0.5, 0.25, 0.75, 1.0]);
+    let half_readback = renderer.read(&half, region(size)).expect("half readback");
+    assert!(matches!(
+        half_readback.try_stored(),
+        Err(VulkanError::Misuse(_))
+    ));
+}

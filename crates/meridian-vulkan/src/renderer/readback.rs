@@ -102,6 +102,26 @@ impl Readback {
         Ok(&unsafe { self.mapped.bytes() }[..self.bytes])
     }
 
+    /// The picture's bytes as its texture holds them, rows top first,
+    /// returning `Ok(None)` while the GPU copy is still running.
+    ///
+    /// # Errors
+    /// When the GPU is lost, or it was read as half floats or converted from
+    /// another format.
+    pub fn try_stored(&self) -> Result<Option<&[u8]>, VulkanError> {
+        if self.halves || self.converted {
+            return Err(VulkanError::Misuse(
+                "bytes read back as stored from another format",
+            ));
+        }
+        if !self.ready()? {
+            return Ok(None);
+        }
+        // SAFETY: `self.ready()?` returned `true`, so the GPU copy finished
+        // writing to `self.mapped`.
+        Ok(Some(&unsafe { self.mapped.bytes() }[..self.bytes]))
+    }
+
     /// The picture as red, green, blue and alpha, rows top first, as the
     /// half floats it was read from held them, waiting for the GPU to copy
     /// it.
@@ -295,18 +315,26 @@ impl Renderer {
         })
     }
 
-    fn take_readback_buffer(&self, bytes: usize) -> Result<Arc<Mapped>, VulkanError> {
+    fn take_readback_buffer(&mut self, bytes: usize) -> Result<Arc<Mapped>, VulkanError> {
         let alloc_size =
             room_for(bytes).ok_or(VulkanError::Misuse("readback buffer size overflows"))?;
         // Kept between readbacks: on msm making and freeing a buffer each
         // holds back what the GPU draws next.
         let usage = vk::BufferUsageFlags::TRANSFER_DST;
-        let mut mapped = match self
-            .staging
-            .take(|kept| kept.fits(bytes, usage, Host::Reads))
-        {
-            Some(kept) => kept,
-            None => Mapped::new(&self.device, alloc_size, usage, Host::Reads)?,
+        let spare = |staging: &crate::image::Spares<Mapped>| {
+            staging.take(|kept| kept.fits(bytes, usage, Host::Reads))
+        };
+        let mut mapped = if let Some(kept) = spare(&self.staging) {
+            kept
+        } else {
+            // Finished runs retain their staging `Arc<Mapped>` until
+            // cleaned up; reclaim completed runs before allocating anew.
+            self.cleanup();
+            if let Some(kept) = spare(&self.staging) {
+                kept
+            } else {
+                Mapped::new(&self.device, alloc_size, usage, Host::Reads)?
+            }
         };
         mapped.spares = Some(Arc::clone(&self.staging));
         Ok(Arc::new(mapped))
