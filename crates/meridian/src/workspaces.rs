@@ -538,6 +538,17 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn switch_workspace_at(&mut self, index: usize, now: Instant) {
+        if let Some(&id) = self.current_row().and_then(|row| row.ids().get(index)) {
+            if self.overview_active() && !self.shell.workspaces.is_active(id) {
+                self.overview_workspace(id);
+            } else {
+                self.switch_to_workspace_at(id, now);
+            }
+        }
+    }
+
     pub(crate) fn switch_workspace_to(&mut self, id: WorkspaceId) {
         if self.overview_active() && !self.shell.workspaces.is_active(id) {
             self.overview_workspace(id);
@@ -547,7 +558,11 @@ impl State {
     }
 
     pub(crate) fn switch_to_workspace(&mut self, id: WorkspaceId) {
-        self.show_workspace(id);
+        self.switch_to_workspace_at(id, Instant::now());
+    }
+
+    fn switch_to_workspace_at(&mut self, id: WorkspaceId, now: Instant) {
+        self.show_workspace_at(id, now);
         let output = self.shell.workspaces.output_of(id).map(str::to_owned);
         let carried = self.shell.workspaces.carried.filter(|&carried| {
             self.shell
@@ -558,6 +573,10 @@ impl State {
     }
 
     fn show_workspace(&mut self, id: WorkspaceId) {
+        self.show_workspace_at(id, Instant::now());
+    }
+
+    fn show_workspace_at(&mut self, id: WorkspaceId, now: Instant) {
         let Some(row) = self.shell.workspaces.row_of(id) else {
             return;
         };
@@ -585,7 +604,7 @@ impl State {
             style,
             speed: animations.pace(),
             reduced: animations.reduced,
-            now: Instant::now(),
+            now,
         });
         self.activate_workspace(id, going);
     }

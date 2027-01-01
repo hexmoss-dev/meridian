@@ -1695,19 +1695,27 @@ fn depth_peel_canceled_swipe_keeps_z_order_and_scale_continuous() {
     c2.join().expect("c2");
 }
 
-#[test]
-fn magnetic_fan_workspace_switch_banks_consistently_and_speed_invariantly() {
-    use crate::animation::MotionStyle;
+struct WorkspaceSwitchFixture {
+    event_loop: EventLoop<'static, State>,
+    state: State,
+    output: Output,
+    w1: WindowId,
+    w2: WindowId,
+    c1: std::thread::JoinHandle<()>,
+    c2: std::thread::JoinHandle<()>,
+    start: Instant,
+}
 
-    let peak_bank = |speed: f64| -> (f64, f64) {
+impl WorkspaceSwitchFixture {
+    fn start(style: crate::animation::MotionStyle, speed: f64, titles: [&str; 2]) -> Self {
         let (mut event_loop, mut state, output) = headless_state();
         state.shell.desktop.animations.enabled = true;
         state.shell.desktop.animations.speed = speed;
-        state.shell.desktop.animations.style = MotionStyle::MagneticFan;
-        let (w1, c1) = spawn_window(&mut state, &mut event_loop, (480, 340), "MF1");
+        state.shell.desktop.animations.style = style;
+        let (w1, c1) = spawn_window(&mut state, &mut event_loop, (480, 340), titles[0]);
         state.shell.workspaces.grow_to(&output.name(), 2);
         state.switch_workspace(1);
-        let (w2, c2) = spawn_window(&mut state, &mut event_loop, (480, 340), "MF2");
+        let (w2, c2) = spawn_window(&mut state, &mut event_loop, (480, 340), titles[1]);
         state
             .shell
             .finish_animations(Instant::now() + Duration::from_secs(3));
@@ -1715,57 +1723,101 @@ fn magnetic_fan_workspace_switch_banks_consistently_and_speed_invariantly() {
         state
             .shell
             .finish_animations(Instant::now() + Duration::from_secs(3));
-
         let start = Instant::now();
-        state.switch_workspace(1);
-        let row = state.shell.workspaces.row(&output.name()).expect("row");
-        let (mut max_out, mut max_in) = (0.0_f64, 0.0_f64);
-        let (mut sign_out, mut sign_in) = (0.0_f64, 0.0_f64);
-        for step in 1..=60 {
-            let t = start + Duration::from_millis(step * 8);
-            let pos = row.position(t).unwrap_or(1.0);
-            assert!(
-                pos <= 1.0 + 1e-4,
-                "MagneticFan slide must stay critically damped with zero edge overshoot (pos={pos})"
-            );
-            for (win_id, is_out) in [(w1, true), (w2, false)] {
-                let win = state.shell.window(win_id).expect("win");
-                let Some(travel) = state.shell.workspaces.window_travel(win, &output, t) else {
-                    continue;
-                };
-                let mut pose = Pose {
-                    frame: Rectangle::new((100.0, 100.0).into(), (600.0, 400.0).into()),
-                    alpha: 1.0,
-                    round: 1.0,
-                    rotation: 0.0,
-                };
-                crate::render::window::apply_workspace_travel(
-                    &mut pose,
-                    travel,
-                    MotionStyle::MagneticFan,
-                    0.5,
-                    output_area(&output).to_f64(),
-                );
-                let deg = pose.rotation.to_degrees();
-                if is_out && deg.abs() > max_out {
-                    (max_out, sign_out) = (deg.abs(), deg.signum());
-                } else if !is_out && deg.abs() > max_in {
-                    (max_in, sign_in) = (deg.abs(), deg.signum());
-                }
+        state.switch_workspace_at(1, start);
+        Self {
+            event_loop,
+            state,
+            output,
+            w1,
+            w2,
+            c1,
+            c2,
+            start,
+        }
+    }
+
+    fn travel_pose(
+        &self,
+        win_id: WindowId,
+        t: Instant,
+        style: crate::animation::MotionStyle,
+        frame: Rectangle<f64, Logical>,
+    ) -> Option<Pose> {
+        let win = self.state.shell.window(win_id).expect("win");
+        let travel = self
+            .state
+            .shell
+            .workspaces
+            .window_travel(win, &self.output, t)?;
+        let mut pose = Pose {
+            frame,
+            alpha: 1.0,
+            round: 1.0,
+            rotation: 0.0,
+        };
+        crate::render::window::apply_workspace_travel(
+            &mut pose,
+            travel,
+            style,
+            0.5,
+            output_area(&self.output).to_f64(),
+        );
+        Some(pose)
+    }
+
+    fn finish(self) {
+        drop((self.state, self.event_loop));
+        self.c1.join().expect("c1");
+        self.c2.join().expect("c2");
+    }
+}
+
+fn peak_magnetic_fan_bank(speed: f64) -> (f64, f64) {
+    use crate::animation::MotionStyle;
+
+    let fixture = WorkspaceSwitchFixture::start(MotionStyle::MagneticFan, speed, ["MF1", "MF2"]);
+    let row = fixture
+        .state
+        .shell
+        .workspaces
+        .row(&fixture.output.name())
+        .expect("row");
+    let frame = Rectangle::new((100.0, 100.0).into(), (600.0, 400.0).into());
+    let (mut max_out, mut max_in) = (0.0_f64, 0.0_f64);
+    let (mut sign_out, mut sign_in) = (0.0_f64, 0.0_f64);
+    for step in 1..=240 {
+        // Scale the sample step by 1 / speed so fast switches sample the same spring phases.
+        let t = fixture.start + Duration::from_secs_f64((f64::from(step) * 0.002) / speed);
+        let pos = row.position(t).unwrap_or(1.0);
+        assert!(
+            pos <= 1.0 + 1e-4,
+            "MagneticFan slide must stay critically damped with zero edge overshoot (pos={pos})"
+        );
+        for (win_id, is_out) in [(fixture.w1, true), (fixture.w2, false)] {
+            let Some(pose) = fixture.travel_pose(win_id, t, MotionStyle::MagneticFan, frame) else {
+                continue;
+            };
+            let deg = pose.rotation.to_degrees();
+            if is_out && deg.abs() > max_out {
+                (max_out, sign_out) = (deg.abs(), deg.signum());
+            } else if !is_out && deg.abs() > max_in {
+                (max_in, sign_in) = (deg.abs(), deg.signum());
             }
         }
-        assert_eq!(
-            sign_out, sign_in,
-            "MagneticFan outgoing ({sign_out}) and incoming ({sign_in}) must bank in the same direction"
-        );
-        drop((state, event_loop));
-        c1.join().expect("c1");
-        c2.join().expect("c2");
-        (max_out, max_in)
-    };
+    }
+    assert_eq!(
+        sign_out, sign_in,
+        "MagneticFan outgoing ({sign_out}) and incoming ({sign_in}) must bank in the same direction"
+    );
+    fixture.finish();
+    (max_out, max_in)
+}
 
-    let (out_1x, in_1x) = peak_bank(1.0);
-    let (out_fast, in_fast) = peak_bank(1.72);
+#[test]
+fn magnetic_fan_workspace_switch_banks_consistently_and_speed_invariantly() {
+    let (out_1x, in_1x) = peak_magnetic_fan_bank(1.0);
+    let (out_fast, in_fast) = peak_magnetic_fan_bank(1.72);
     assert!(
         (1.8..=2.85).contains(&out_1x) && (1.8..=2.85).contains(&in_1x),
         "MagneticFan bank must stay unmistakable (~2.6 deg) and clamped <= 2.8 deg: out={out_1x:.2}, in={in_1x:.2}"
@@ -1780,48 +1832,18 @@ fn magnetic_fan_workspace_switch_banks_consistently_and_speed_invariantly() {
 fn stack_lift_workspace_switch_insets_and_lifts_without_clipping() {
     use crate::animation::MotionStyle;
 
-    let (mut event_loop, mut state, output) = headless_state();
-    state.shell.desktop.animations.enabled = true;
-    state.shell.desktop.animations.speed = 1.0;
-    state.shell.desktop.animations.style = MotionStyle::StackLift;
-    let (w1, c1) = spawn_window(&mut state, &mut event_loop, (480, 340), "SL1");
-    state.shell.workspaces.grow_to(&output.name(), 2);
-    state.switch_workspace(1);
-    let (w2, c2) = spawn_window(&mut state, &mut event_loop, (480, 340), "SL2");
-    state
-        .shell
-        .finish_animations(Instant::now() + Duration::from_secs(3));
-    state.switch_workspace(0);
-    state
-        .shell
-        .finish_animations(Instant::now() + Duration::from_secs(3));
-
-    let start = Instant::now();
-    state.switch_workspace(1);
+    let fixture = WorkspaceSwitchFixture::start(MotionStyle::StackLift, 1.0, ["SL1", "SL2"]);
     let base_frame = Rectangle::new((0.0, 0.0).into(), (1280.0, 720.0).into());
     let base_center_y = base_frame.loc.y + base_frame.size.h * 0.5;
     let mut min_scale = 1.0_f64;
     let mut min_center_dy = 0.0_f64;
-    for step in 1..=60 {
-        let t = start + Duration::from_millis(step * 8);
-        for win_id in [w1, w2] {
-            let win = state.shell.window(win_id).expect("win");
-            let Some(travel) = state.shell.workspaces.window_travel(win, &output, t) else {
+    for step in 1..=240 {
+        let t = fixture.start + Duration::from_millis(step * 2);
+        for win_id in [fixture.w1, fixture.w2] {
+            let Some(pose) = fixture.travel_pose(win_id, t, MotionStyle::StackLift, base_frame)
+            else {
                 continue;
             };
-            let mut pose = Pose {
-                frame: base_frame,
-                alpha: 1.0,
-                round: 1.0,
-                rotation: 0.0,
-            };
-            crate::render::window::apply_workspace_travel(
-                &mut pose,
-                travel,
-                MotionStyle::StackLift,
-                0.5,
-                output_area(&output).to_f64(),
-            );
             assert_eq!(pose.rotation, 0.0, "StackLift must not rotate windows");
             assert!(
                 pose.frame.loc.y >= 0.0,
@@ -1841,9 +1863,7 @@ fn stack_lift_workspace_switch_insets_and_lifts_without_clipping() {
         min_center_dy <= -8.0,
         "StackLift must lift window center visibly upward mid-flight, got {min_center_dy:.2}"
     );
-    drop((state, event_loop));
-    c1.join().expect("c1");
-    c2.join().expect("c2");
+    fixture.finish();
 }
 
 struct SubClient {
