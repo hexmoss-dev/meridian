@@ -394,7 +394,7 @@ fn write_batch_response(out: &mut impl Write, reply: BatchReply) -> Result<(), L
             picture.pixels,
         ),
         BatchReply::Error(message) => {
-            let trimmed = truncate_utf8(&message, BATCH_MAX_ERROR_BYTES);
+            let trimmed = &message[..message.floor_char_boundary(BATCH_MAX_ERROR_BYTES)];
             (
                 [
                     BATCH_STATUS_ERROR,
@@ -414,17 +414,6 @@ fn write_batch_response(out: &mut impl Write, reply: BatchReply) -> Result<(), L
         .and_then(|()| out.write_all(&payload))
         .and_then(|()| out.flush())
         .map_err(LoaderError::Output)
-}
-
-fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 fn scaled(mut picture: Picture, asked: &Asked, threads: usize) -> Picture {

@@ -161,7 +161,7 @@ impl State {
             u32,
             HashMap<String, OwnedVariant>,
         );
-        let (handle, app_id, _window, flags, opts) = match call.args::<Args>() {
+        let (handle, mut app_id, _window, flags, opts) = match call.args::<Args>() {
             Ok(args) => args,
             Err(error) => {
                 call.reply(Err(error));
@@ -188,16 +188,18 @@ impl State {
                 return;
             }
         };
-        let reason = options::text(&opts, "reason");
+        let mut reason = options::text(&opts, "reason");
         let reason = if reason.is_empty() {
             "Inhibited by application".to_owned()
         } else {
-            truncate_utf8(&reason, MAX_INHIBIT_TEXT_BYTES)
+            reason.truncate(reason.floor_char_boundary(MAX_INHIBIT_TEXT_BYTES));
+            reason
         };
         let who = if app_id.is_empty() {
             "Meridian".to_owned()
         } else {
-            truncate_utf8(&app_id, MAX_INHIBIT_TEXT_BYTES)
+            app_id.truncate(app_id.floor_char_boundary(MAX_INHIBIT_TEXT_BYTES));
+            app_id
         };
         let want_idle = flags & FLAG_IDLE != 0;
         let idle_hold = if want_idle {
@@ -302,17 +304,6 @@ enum MonitorEvent {
     ScreensaverActive(bool),
     ScreensaverPresence(bool),
     Shutdown(bool),
-}
-
-fn truncate_utf8(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
 }
 
 fn emit_state(bus: &Bus, session_path: &str, screensaver_active: bool, session_state: u32) {
