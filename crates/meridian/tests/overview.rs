@@ -3876,3 +3876,108 @@ fn touch_tap_on_card_top_right_focuses_instead_of_closing_and_downward_drag_clos
         "green closed by pointer click",
     );
 }
+
+fn assert_no_non_modifier_keys_leaked(client: &Running, mark: usize) {
+    const MODIFIER_CODES: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
+    let leaked_keys: Vec<u32> = client.heard().heard()[mark..]
+        .iter()
+        .filter_map(|heard| match *heard {
+            Heard::Key { code, .. } if !MODIFIER_CODES.contains(&code) => Some(code),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        leaked_keys.is_empty(),
+        "blocked chords leaked keycodes to focused client: {leaked_keys:?}"
+    );
+}
+
+fn assert_overview_selection_steps(overview: &Overview, initial_selected: Option<WindowId>) {
+    let session = &overview.session;
+    let first_id = overview.shown(None).places.first().expect("first card").id;
+    let (forward, backward): (&[&str], &[&str]) = if initial_selected == Some(first_id) {
+        (&["Right"], &["Shift_L", "Tab"])
+    } else {
+        (&["Shift_L", "Tab"], &["Right"])
+    };
+    session.chord(forward);
+    session.settle();
+    assert_ne!(
+        overview.shown(None).selected,
+        initial_selected,
+        "{forward:?} must step selection"
+    );
+    session.chord(backward);
+    session.settle();
+    assert_eq!(
+        overview.shown(None).selected,
+        initial_selected,
+        "{backward:?} must step selection back"
+    );
+}
+
+const BLOCKED_OVERVIEW_CHORDS: &[&[&str]] = &[
+    &["Super_L", "Left"],
+    &["Super_L", "Right"],
+    &["Super_L", "Up"],
+    &["Super_L", "Down"],
+    &["Alt_L", "F4"],
+    &["Super_L", "h"],
+    &["Shift_L", "Super_L", "Page_Down"],
+    &["Alt_L", "Tab"],
+    &["Super_L", "Escape"],
+    &["Super_L", "Return"],
+    &["Control_L", "Left"],
+];
+
+#[test]
+fn window_manipulation_shortcuts_and_modified_chords_are_ignored_in_overview() {
+    let overview = Overview::start(false);
+    let session = &overview.session;
+    let input_client = session.open(Solid::new("input", 0xA0_50C0).size(360, 240).with_input());
+    let input_window = session.wait_window("input");
+    input_client
+        .heard()
+        .wait_for("input focus", |heard| *heard == Heard::Focus(true));
+    session.settle();
+    let before = session.window(input_window.id);
+
+    overview.open();
+    let mark = input_client.heard().mark();
+    let initial_selected = overview.shown(None).selected;
+
+    for chord in BLOCKED_OVERVIEW_CHORDS {
+        session.chord(chord);
+    }
+    session.settle();
+
+    let shown = overview.shown(None);
+    assert!(shown.active, "blocked chords must keep Overview open");
+    assert_eq!(
+        shown.selected, initial_selected,
+        "modified chords must not move Overview selection"
+    );
+    assert_eq!(workspaces(session), (2, 1));
+    let after = session.window(input_window.id);
+    assert_eq!(
+        (after.x, after.y, after.width, after.height, after.workspace),
+        (
+            before.x,
+            before.y,
+            before.width,
+            before.height,
+            before.workspace
+        ),
+        "window geometry and workspace must not change behind Overview"
+    );
+    assert!(!after.minimized, "window must not minimize behind Overview");
+    assert_no_non_modifier_keys_leaked(&input_client, mark);
+
+    assert_overview_selection_steps(&overview, initial_selected);
+    session.chord(&["Super_L", "Page_Down"]);
+    session.settle();
+    assert_eq!(workspaces(session), (2, 2));
+    assert!(overview.active(), "Super+Page_Down must keep Overview open");
+    session.chord(&["Super_L", "s"]);
+    wait_until(|| !overview.active(), "Super+S closing Overview");
+}

@@ -108,6 +108,21 @@ impl Action {
                     | Self::Shell(ShellAction::ClipboardHistory | ShellAction::EmojiPicker)
             )
     }
+
+    /// Whether it works while the overview is open: what works with the
+    /// desktop held, closing the overview, switching workspaces, opening
+    /// search or apps, and toggling the performance overlay or style.
+    pub fn works_in_overview(&self) -> bool {
+        self.works_held(None)
+            || matches!(
+                self,
+                Self::Overview
+                    | Self::SwitchWorkspace(_)
+                    | Self::PerformanceOverlay
+                    | Self::ToggleStyle
+                    | Self::Shell(ShellAction::Search | ShellAction::ShowApps)
+            )
+    }
 }
 
 /// What `meridian action` runs, each with the word it takes, if any.
