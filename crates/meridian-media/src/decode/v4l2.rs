@@ -6,10 +6,11 @@
     reason = "V4L2 is ioctls on structures laid out by the kernel, and mapped memory"
 )]
 
+mod sys;
+
 use std::{
     fs::{self, File},
     io,
-    mem::offset_of,
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
         unix::fs::OpenOptionsExt,
@@ -18,312 +19,34 @@ use std::{
     ptr,
 };
 
-use rustix::{event::PollFlags, ioctl::opcode};
+use rustix::event::PollFlags;
 
 use crate::{
     gpu::{ColorEncoding, Planes},
     nal::Codec,
 };
 
+use self::sys::{
+    BUF_FLAG_LAST, Buffer, BufferPlane, CAP_DEVICE_CAPS, CAP_M2M_MPLANE, CAPTURE,
+    CID_MIN_BUFFERS_FOR_CAPTURE, Capability, Control, DEC_CMD_STOP, DQBUF, DecoderCmd,
+    EVENT_SOURCE_CHANGE, Event, EventSubscription, ExportBuffer, FIELD_NONE, Format,
+    FormatDescription, H264, HEVC, MEMORY_MMAP, NV12, OUTPUT, QBUF, QUERYBUF, RequestBuffers,
+    SEL_TGT_COMPOSE, Selection, buffer_call, decoder_cmd, dequeue_event, enum_format,
+    export_buffer, get_control, get_format, get_selection, ioctl, query_cap, request_buffers,
+    set_format, stream_off, stream_on, subscribe_event, zeroed,
+};
 use super::{DecodeBuffers, DecodeError, Decoder, Fed};
 
-const CAPTURE: u32 = 9;
-const OUTPUT: u32 = 10;
-const MEMORY_MMAP: u32 = 1;
-const FIELD_NONE: u32 = 1;
-const CAP_M2M_MPLANE: u32 = 0x0000_4000;
-const CAP_DEVICE_CAPS: u32 = 0x8000_0000;
-const EVENT_SOURCE_CHANGE: u32 = 5;
-const CID_MIN_BUFFERS_FOR_CAPTURE: u32 = 0x0098_0927;
-const SEL_TGT_COMPOSE: u32 = 0x0100;
-const DEC_CMD_STOP: u32 = 1;
-const HEVC: u32 = u32::from_le_bytes(*b"HEVC");
-const H264: u32 = u32::from_le_bytes(*b"H264");
-const NV12: u32 = u32::from_le_bytes(*b"NV12");
 const MOD_LINEAR: u64 = 0;
 const OUTPUT_BUFFERS: u32 = 4;
 // Stateful decoders allocate a small ring of bitstream buffers; cap kernel-granted counts.
 const MAX_OUTPUT_BUFFERS: u32 = 32;
-// V4L2_BUF_FLAG_LAST signals the final buffer of a stateful decoder drain.
-const BUF_FLAG_LAST: u32 = 0x0010_0000;
 // Cap consecutive zero-byte capture dequeues per `take()` if a driver omits BUF_FLAG_LAST.
 const MAX_ZERO_BYTE_REQUEUES: usize = 32;
 const SPARE_CAPTURE_BUFFERS: u32 = 3;
 // V4L2 VIDEO_MAX_FRAME is 32; 64 gives driver headroom without unbounded allocations.
 const MAX_CAPTURE_BUFFERS: u32 = 64;
 const MIN_PICTURE_BYTES: u32 = 4 << 20;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Capability {
-    driver: [u8; 16],
-    card: [u8; 32],
-    bus_info: [u8; 32],
-    version: u32,
-    capabilities: u32,
-    device_caps: u32,
-    reserved: [u32; 3],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct FormatDescription {
-    index: u32,
-    kind: u32,
-    flags: u32,
-    description: [u8; 32],
-    pixel_format: u32,
-    mbus_code: u32,
-    reserved: [u32; 3],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct PlaneFormat {
-    size_image: u32,
-    bytes_per_line: u32,
-    reserved: [u16; 6],
-}
-
-#[repr(C, align(8))]
-#[derive(Clone, Copy)]
-struct Format {
-    kind: u32,
-    padding: u32,
-    width: u32,
-    height: u32,
-    pixel_format: u32,
-    field: u32,
-    colorspace: u32,
-    plane_format: [PlaneFormat; 8],
-    plane_count: u8,
-    flags: u8,
-    encoding: u8,
-    quantization: u8,
-    transfer: u8,
-    reserved: [u8; 7],
-    rest: [u8; 8],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct RequestBuffers {
-    count: u32,
-    kind: u32,
-    memory: u32,
-    capabilities: u32,
-    flags: u8,
-    reserved: [u8; 3],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct BufferPlane {
-    bytes_used: u32,
-    length: u32,
-    memory_offset: u64,
-    data_offset: u32,
-    reserved: [u32; 11],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Buffer {
-    index: u32,
-    kind: u32,
-    bytes_used: u32,
-    flags: u32,
-    field: u32,
-    seconds: i64,
-    microseconds: i64,
-    timecode: [u32; 4],
-    sequence: u32,
-    memory: u32,
-    planes: *mut BufferPlane,
-    length: u32,
-    reserved: u32,
-    request_fd: i32,
-    padding: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ExportBuffer {
-    kind: u32,
-    index: u32,
-    plane: u32,
-    flags: u32,
-    fd: i32,
-    reserved: [u32; 11],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct EventSubscription {
-    kind: u32,
-    id: u32,
-    flags: u32,
-    reserved: [u32; 5],
-}
-
-#[repr(C, align(8))]
-#[derive(Clone, Copy)]
-struct Event {
-    kind: u32,
-    padding: u32,
-    data: [u8; 64],
-    pending: u32,
-    sequence: u32,
-    seconds: i64,
-    nanoseconds: i64,
-    id: u32,
-    reserved: [u32; 8],
-    tail: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Control {
-    id: u32,
-    value: i32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Selection {
-    kind: u32,
-    target: u32,
-    flags: u32,
-    left: i32,
-    top: i32,
-    width: u32,
-    height: u32,
-    reserved: [u32; 9],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct DecoderCmd {
-    cmd: u32,
-    flags: u32,
-    raw: [u32; 16],
-}
-
-// As the kernel lays them out on 64-bit machines, the only ones with these
-// decoders: its ioctl numbers are made from these sizes.
-const _: () = {
-    assert!(size_of::<Capability>() == 104);
-    assert!(size_of::<FormatDescription>() == 64);
-    assert!(size_of::<Format>() == 208);
-    assert!(offset_of!(Format, width) == 8);
-    assert!(offset_of!(Format, plane_format) == 28);
-    assert!(offset_of!(Format, plane_count) == 188);
-    assert!(offset_of!(Buffer, seconds) == 24);
-    assert!(offset_of!(Buffer, sequence) == 56);
-    assert!(offset_of!(Buffer, planes) == 64);
-    assert!(offset_of!(Buffer, length) == 72);
-    assert!(offset_of!(BufferPlane, memory_offset) == 8);
-    assert!(offset_of!(BufferPlane, data_offset) == 16);
-    assert!(offset_of!(Event, pending) == 72);
-    assert!(offset_of!(Event, id) == 96);
-    assert!(size_of::<RequestBuffers>() == 20);
-    assert!(size_of::<BufferPlane>() == 64);
-    assert!(size_of::<Buffer>() == 88);
-    assert!(size_of::<ExportBuffer>() == 64);
-    assert!(size_of::<EventSubscription>() == 32);
-    assert!(size_of::<Event>() == 136);
-    assert!(size_of::<Control>() == 8);
-    assert!(size_of::<Selection>() == 64);
-    assert!(size_of::<DecoderCmd>() == 72);
-};
-
-#[cfg_attr(
-    target_env = "musl",
-    expect(
-        clippy::cast_possible_wrap,
-        reason = "musl takes the request as an int, of which the kernel reads the 32 bits"
-    )
-)]
-const fn request(opcode: u32) -> libc::Ioctl {
-    opcode as libc::Ioctl
-}
-
-const QUERYCAP: libc::Ioctl = request(opcode::read::<Capability>(b'V', 0));
-const ENUM_FMT: libc::Ioctl = request(opcode::read_write::<FormatDescription>(b'V', 2));
-const G_FMT: libc::Ioctl = request(opcode::read_write::<Format>(b'V', 4));
-const S_FMT: libc::Ioctl = request(opcode::read_write::<Format>(b'V', 5));
-const REQBUFS: libc::Ioctl = request(opcode::read_write::<RequestBuffers>(b'V', 8));
-const QUERYBUF: libc::Ioctl = request(opcode::read_write::<Buffer>(b'V', 9));
-const QBUF: libc::Ioctl = request(opcode::read_write::<Buffer>(b'V', 15));
-const EXPBUF: libc::Ioctl = request(opcode::read_write::<ExportBuffer>(b'V', 16));
-const DQBUF: libc::Ioctl = request(opcode::read_write::<Buffer>(b'V', 17));
-const STREAMON: libc::Ioctl = request(opcode::write::<i32>(b'V', 18));
-const STREAMOFF: libc::Ioctl = request(opcode::write::<i32>(b'V', 19));
-const G_CTRL: libc::Ioctl = request(opcode::read_write::<Control>(b'V', 27));
-const DQEVENT: libc::Ioctl = request(opcode::read::<Event>(b'V', 89));
-const SUBSCRIBE_EVENT: libc::Ioctl = request(opcode::write::<EventSubscription>(b'V', 90));
-const G_SELECTION: libc::Ioctl = request(opcode::read_write::<Selection>(b'V', 94));
-const DECODER_CMD: libc::Ioctl = request(opcode::read_write::<DecoderCmd>(b'V', 96));
-
-fn zeroed<T>() -> T {
-    // SAFETY: only used for the plain structures above, of integers and a
-    // pointer, for all of which zero is a value.
-    unsafe { std::mem::zeroed() }
-}
-
-/// # Safety
-/// `request` is the ioctl whose argument `T` is.
-unsafe fn ioctl<T>(file: &File, request: libc::Ioctl, argument: &mut T) -> io::Result<()> {
-    loop {
-        // SAFETY: as the caller promises, and the file is open.
-        let result = unsafe { libc::ioctl(file.as_raw_fd(), request, ptr::from_mut(argument)) };
-        if result == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
-macro_rules! calls {
-    ($($name:ident: $request:ident, $argument:ty;)*) => {
-        $(fn $name(file: &File, argument: &mut $argument) -> io::Result<()> {
-            // SAFETY: the request is the one that takes this argument.
-            unsafe { ioctl(file, $request, argument) }
-        })*
-    };
-}
-
-calls! {
-    query_cap: QUERYCAP, Capability;
-    enum_format: ENUM_FMT, FormatDescription;
-    get_format: G_FMT, Format;
-    set_format: S_FMT, Format;
-    request_buffers: REQBUFS, RequestBuffers;
-    export_buffer: EXPBUF, ExportBuffer;
-    stream_on: STREAMON, i32;
-    stream_off: STREAMOFF, i32;
-    get_control: G_CTRL, Control;
-    dequeue_event: DQEVENT, Event;
-    subscribe_event: SUBSCRIBE_EVENT, EventSubscription;
-    get_selection: G_SELECTION, Selection;
-    decoder_cmd: DECODER_CMD, DecoderCmd;
-}
-
-fn buffer_call(
-    file: &File,
-    request: libc::Ioctl,
-    buffer: &mut Buffer,
-    planes: &mut [BufferPlane; 8],
-) -> io::Result<()> {
-    buffer.planes = planes.as_mut_ptr();
-    buffer.length = 8;
-    // SAFETY: the three requests this is called with take a buffer, whose
-    // planes point at room for as many as `length`, alive through the call.
-    unsafe { ioctl(file, request, buffer) }
-}
 
 fn lists(file: &File, kind: u32, wanted: u32) -> bool {
     (0..)
