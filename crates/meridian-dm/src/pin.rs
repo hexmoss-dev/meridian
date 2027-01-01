@@ -46,6 +46,13 @@ const MAX_CONCURRENT_REQUESTS: usize = 32;
 // Caps concurrent in-flight PIN requests per UID so one user cannot fill all
 // global worker slots and starve PIN checks for other users.
 const MAX_REQUESTS_PER_UID: usize = 4;
+// Consecutive wrong passwords allowed before per-UID exponential cooldowns
+// engage, so interactive typos retry while brute-force attempts back off.
+const PASSWORD_BACKOFF_THRESHOLD: u32 = 3;
+// Base cooldown after PASSWORD_BACKOFF_THRESHOLD consecutive wrong passwords.
+const INITIAL_PASSWORD_BACKOFF: Duration = Duration::from_secs(2);
+// Upper bound on per-UID exponential password verification backoff.
+const MAX_PASSWORD_BACKOFF: Duration = Duration::from_secs(60);
 /// Argon2id's costs, as OWASP has them for passwords: a guess at a stolen
 /// file costs 19 MiB and two passes.
 const MEMORY_KIB: u32 = 19 * 1024;
@@ -184,11 +191,67 @@ impl Kept {
     }
 }
 
+#[derive(Debug, Default)]
+struct PasswordThrottle {
+    failures: u32,
+    retry_after: Option<Instant>,
+}
+
+impl PasswordThrottle {
+    fn blocked(&self, now: Instant) -> bool {
+        self.retry_after.is_some_and(|until| now < until)
+    }
+
+    fn record_failure(&mut self, now: Instant) {
+        self.failures = self.failures.saturating_add(1);
+        if self.failures < PASSWORD_BACKOFF_THRESHOLD {
+            return;
+        }
+        let shift = (self.failures - PASSWORD_BACKOFF_THRESHOLD).min(6);
+        let delay = INITIAL_PASSWORD_BACKOFF
+            .saturating_mul(1_u32 << shift)
+            .min(MAX_PASSWORD_BACKOFF);
+        self.retry_after = Some(now + delay);
+    }
+
+    fn record_success(&mut self) {
+        self.failures = 0;
+        self.retry_after = None;
+    }
+}
+
+struct PasswordCheck<'a, F, C> {
+    uid: u32,
+    user: &'a str,
+    password: &'a str,
+    password_right: F,
+    now: C,
+}
+
+fn verify_password_locked(
+    throttle: &mut PasswordThrottle,
+    check: &PasswordCheck<'_, impl Fn(&str, &str) -> bool, impl Fn() -> Instant>,
+) -> Result<(), Reply> {
+    if throttle.blocked((check.now)()) {
+        return Err(Reply::Failed {
+            text: "too many wrong passwords; try again later".to_owned(),
+        });
+    }
+    if (check.password_right)(check.user, check.password) {
+        throttle.record_success();
+        Ok(())
+    } else {
+        throttle.record_failure((check.now)());
+        Err(Reply::WrongPassword)
+    }
+}
+
 /// Everyone's PINs, a file each by uid.
 #[derive(Debug, Clone)]
 pub struct Pins {
     directory: PathBuf,
     locks: Arc<Mutex<HashMap<u32, Arc<Mutex<u8>>>>>,
+    password_locks: Arc<Mutex<HashMap<u32, Arc<Mutex<PasswordThrottle>>>>>,
 }
 
 impl Pins {
@@ -196,11 +259,20 @@ impl Pins {
         Self {
             directory: directory.into(),
             locks: Arc::default(),
+            password_locks: Arc::default(),
         }
     }
 
     fn uid_lock(&self, uid: u32) -> Arc<Mutex<u8>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(locks.entry(uid).or_default())
+    }
+
+    fn password_lock(&self, uid: u32) -> Arc<Mutex<PasswordThrottle>> {
+        let mut locks = self
+            .password_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(uid).or_default())
     }
 
@@ -306,30 +378,87 @@ impl Pins {
         }
     }
 
-    fn reset_pin(
+    fn has_pin(&self, uid: u32, lock: &Mutex<u8>) -> bool {
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.read(uid).is_some()
+    }
+
+    fn set_pin(
         &self,
-        uid: u32,
-        user: &str,
-        password: &str,
-        password_right: impl Fn(&str, &str) -> bool,
-        lock: &Mutex<u8>,
+        check: &PasswordCheck<'_, impl Fn(&str, &str) -> bool, impl Fn() -> Instant>,
+        pin: &str,
     ) -> Reply {
-        {
-            let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.read(uid).is_none() {
-                return Reply::Done;
-            }
+        if !valid(pin) {
+            return Reply::Invalid;
         }
-        if !password_right(user, password) {
-            return Reply::WrongPassword;
+        let pw_lock = self.password_lock(check.uid);
+        let mut throttle = pw_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(reply) = verify_password_locked(&mut throttle, check) {
+            return reply;
+        }
+        let Some(kept) = Kept::new(pin) else {
+            return Reply::Failed {
+                text: "the PIN could not be hashed".to_owned(),
+            };
+        };
+        let lock = self.uid_lock(check.uid);
+        let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        match self.write(check.uid, &kept) {
+            Ok(()) => {
+                *floor = 0;
+                Reply::Done
+            }
+            Err(error) => Reply::Failed {
+                text: error.to_string(),
+            },
+        }
+    }
+
+    fn remove_pin(
+        &self,
+        check: &PasswordCheck<'_, impl Fn(&str, &str) -> bool, impl Fn() -> Instant>,
+    ) -> Reply {
+        let pw_lock = self.password_lock(check.uid);
+        let mut throttle = pw_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = self.uid_lock(check.uid);
+        if !self.has_pin(check.uid, &lock) {
+            return Reply::Done;
+        }
+        if let Err(reply) = verify_password_locked(&mut throttle, check) {
+            return reply;
         }
         let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut kept) = self.read(uid) else {
+        match self.remove(check.uid) {
+            Ok(()) => {
+                *floor = 0;
+                Reply::Done
+            }
+            Err(error) => Reply::Failed {
+                text: error.to_string(),
+            },
+        }
+    }
+
+    fn reset_pin(
+        &self,
+        check: &PasswordCheck<'_, impl Fn(&str, &str) -> bool, impl Fn() -> Instant>,
+    ) -> Reply {
+        let pw_lock = self.password_lock(check.uid);
+        let mut throttle = pw_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = self.uid_lock(check.uid);
+        if !self.has_pin(check.uid, &lock) {
+            return Reply::Done;
+        }
+        if let Err(reply) = verify_password_locked(&mut throttle, check) {
+            return reply;
+        }
+        let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut kept) = self.read(check.uid) else {
             *floor = 0;
             return Reply::Done;
         };
         kept.failures = 0;
-        match self.write(uid, &kept) {
+        match self.write(check.uid, &kept) {
             Ok(()) => {
                 *floor = 0;
                 Reply::Done
@@ -349,12 +478,20 @@ impl Pins {
         request: Request,
         password_right: impl Fn(&str, &str) -> bool,
     ) -> Reply {
-        let failed = |error: io::Error| Reply::Failed {
-            text: error.to_string(),
-        };
-        let lock = self.uid_lock(uid);
+        self.answer_with_clock(uid, user, request, password_right, Instant::now)
+    }
+
+    fn answer_with_clock(
+        &self,
+        uid: u32,
+        user: &str,
+        request: Request,
+        password_right: impl Fn(&str, &str) -> bool,
+        now: impl Fn() -> Instant,
+    ) -> Reply {
         match request {
             Request::State => {
+                let lock = self.uid_lock(uid);
                 let floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
                 let kept = self.read(uid).map(|mut kept| {
                     kept.failures = kept.failures.max(*floor);
@@ -365,44 +502,34 @@ impl Pins {
                     left: kept.as_ref().map_or(0, Kept::left),
                 }
             }
-            Request::Check { pin } => self.check_pin(uid, &pin, &lock),
-            Request::Set { password, pin } => {
-                if !valid(&pin) {
-                    return Reply::Invalid;
-                }
-                if !password_right(user, &password) {
-                    return Reply::WrongPassword;
-                }
-                let Some(kept) = Kept::new(&pin) else {
-                    return Reply::Failed {
-                        text: "the PIN could not be hashed".to_owned(),
-                    };
-                };
-                let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                match self.write(uid, &kept) {
-                    Ok(()) => {
-                        *floor = 0;
-                        Reply::Done
-                    }
-                    Err(error) => failed(error),
-                }
+            Request::Check { pin } => {
+                let lock = self.uid_lock(uid);
+                self.check_pin(uid, &pin, &lock)
             }
-            Request::Remove { password } => {
-                if !password_right(user, &password) {
-                    return Reply::WrongPassword;
-                }
-                let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                match self.remove(uid) {
-                    Ok(()) => {
-                        *floor = 0;
-                        Reply::Done
-                    }
-                    Err(error) => failed(error),
-                }
-            }
-            Request::Reset { password } => {
-                self.reset_pin(uid, user, &password, password_right, &lock)
-            }
+            Request::Set { password, pin } => self.set_pin(
+                &PasswordCheck {
+                    uid,
+                    user,
+                    password: &password,
+                    password_right,
+                    now,
+                },
+                &pin,
+            ),
+            Request::Remove { password } => self.remove_pin(&PasswordCheck {
+                uid,
+                user,
+                password: &password,
+                password_right,
+                now,
+            }),
+            Request::Reset { password } => self.reset_pin(&PasswordCheck {
+                uid,
+                user,
+                password: &password,
+                password_right,
+                now,
+            }),
         }
     }
 }
