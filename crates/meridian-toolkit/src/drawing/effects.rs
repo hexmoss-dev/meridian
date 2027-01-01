@@ -11,7 +11,7 @@ use meridian_renderer::{
     geometry::{Physical, Rectangle, Scale},
     glass::{
         grown,
-        pane::{Pane, derived_refraction, glass_thickness, match_glass_tint},
+        pane::{Pane, derived_refraction, fuse_glass_fallback, glass_thickness, match_glass_tint},
         reach,
     },
     rounded::{Radii, RoundedRect},
@@ -162,14 +162,11 @@ impl OwnCanvas {
             let index = elements
                 .iter()
                 .position(|element| element.id == entry.pane.id);
-            let color = fuse_glass_fallback(
-                elements,
-                index,
-                entry.pane,
-                entry.alpha,
-                entry.clip,
-                fallback,
-            );
+            let placed = meridian_renderer::glass::Placed {
+                opacity: entry.pane.placed.opacity * entry.alpha,
+                ..entry.pane.placed
+            };
+            let color = fuse_glass_fallback(elements, index, &placed, entry.clip, fallback);
             let id = *bases.entry(entry.pane.id).or_default();
             let replacement = glass_base_element(
                 id,
@@ -518,38 +515,6 @@ fn glass_base_element(
         element.clip_to(cut);
     }
     element
-}
-
-fn fuse_glass_fallback(
-    elements: &mut [meridian_renderer::OutputElement],
-    index: Option<usize>,
-    pane: &canvas::GlassPane,
-    alpha: f32,
-    clip: Option<Rectangle<i32, Physical>>,
-    fallback: [f32; 4],
-) -> [f32; 4] {
-    let Some(index) = index.filter(|&i| i > 0) else {
-        return fallback;
-    };
-    let placed = meridian_renderer::glass::Placed {
-        opacity: pane.placed.opacity * alpha,
-        ..pane.placed
-    };
-    let Some(tint) = match_glass_tint(&elements[index - 1], &placed, clip) else {
-        return fallback;
-    };
-    let fill = &mut elements[index - 1];
-    fill.geometry.size = (0, 0).into();
-    fill.opaque.clear();
-    fill.hole = None;
-    fill.alpha = 0.0;
-    let inv = 1.0 - tint[3];
-    [
-        tint[0] + fallback[0] * inv,
-        tint[1] + fallback[1] * inv,
-        tint[2] + fallback[2] * inv,
-        tint[3] + fallback[3] * inv,
-    ]
 }
 
 fn replace_or_push(
