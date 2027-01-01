@@ -13,8 +13,8 @@ screenshots in [screenshots/](screenshots/)).
 
 ## Getting it running
 
-- [Installing](installing.md): what the build needs, building, installing, and
-  making the login screen the one the computer starts.
+- [Installing](installing.md): distribution packages, what the build needs,
+  building, installing, and making the login screen the one the computer starts.
 - [The session](session.md): what starts when you log in, how each part is
   watched and restarted, and where their logs go.
 - [Troubleshooting](troubleshooting.md): what to look at when something does

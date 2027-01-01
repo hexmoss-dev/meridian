@@ -1,14 +1,68 @@
 # Installing
 
-Fedora packages are built from tagged releases in the
+Packages are built from tagged releases for Fedora, openSUSE, and Arch Linux.
+On other distributions, Meridian is built from source with Cargo and installed
+with `just`.
+
+## Packages
+
+### Fedora
+
+Fedora 44, 45, and Rawhide packages are built in the
 [`sachesi/meridian`](https://copr.fedorainfracloud.org/coprs/sachesi/meridian/)
 Copr repository:
 
     sudo dnf copr enable sachesi/meridian
     sudo dnf install meridian
 
-On other distributions, Meridian is built from source with Cargo and installed
-with `just`.
+Installing `meridian` pulls in the core session components, `meridian-stream`,
+and the recommended companion apps (`agora`, `blink`, `caret`, `chord`,
+`frame`, `locus`, `pulse`, `reel`, `spiral`, and `tally`). To use Meridian's
+display manager as well, install `meridian-dm`:
+
+    sudo dnf install meridian-dm
+
+### openSUSE
+
+openSUSE Tumbleweed and Slowroll packages are built in the
+[`home:sachesi:meridian`](https://build.opensuse.org/project/show/home:sachesi:meridian)
+OBS project. For Slowroll, replace `openSUSE_Tumbleweed` with
+`openSUSE_Slowroll`; on `aarch64`, use `openSUSE_Factory_ARM`:
+
+    sudo zypper addrepo https://download.opensuse.org/repositories/home:/sachesi:/meridian/openSUSE_Tumbleweed/home:sachesi:meridian.repo
+    sudo zypper refresh
+    sudo zypper install meridian
+
+As on Fedora, installing `meridian` pulls in `meridian-stream` and the
+recommended companion apps (`agora`, `blink`, `caret`, `chord`, `frame`,
+`locus`, `pulse`, `reel`, `spiral`, and `tally`), and `meridian-dm` is
+available as a separate package.
+
+### Arch Linux
+
+Arch Linux packages are published on the AUR under the
+[`meridian-desktop`](https://aur.archlinux.org/pkgbase/meridian-desktop)
+package base, which builds `meridian-desktop`, `meridian-dm`, and
+`meridian-stream`:
+
+    git clone https://aur.archlinux.org/meridian-desktop.git
+    cd meridian-desktop
+    makepkg -si
+
+With an AUR helper, install `meridian-desktop` and optionally `meridian-dm`
+and `meridian-stream`. After installing on Arch Linux, enable the optional
+system and user units you want:
+
+    sudo systemctl enable --now meridian-dmem.service meridian-ddc.socket
+    systemctl --user enable meridian-connect.service
+
+For `meridian-stream`, enable `meridian-stream.service` (user unit) and
+`meridian-uinput.socket` (system unit).
+
+Companion apps are published on the AUR under `meridian-*` names:
+`meridian-agora`, `meridian-blink`, `meridian-caret`, `meridian-chord`,
+`meridian-frame`, `meridian-locus`, `meridian-pulse`, `meridian-reel`,
+`meridian-spiral`, and `meridian-tally`.
 
 ## Requirements
 
@@ -132,10 +186,12 @@ then left to the package manager.
 
 ## The login screen
 
-`systemctl enable --force meridian-dm` makes mdm, Meridian's display manager,
-the one the computer starts, in place of whichever was enabled. It shows the
-login screen on every display and starts the session of whoever logs in. If it
-fails to start, a text login takes its place on the first console.
+When installing from Copr, OBS, or the AUR, install the optional `meridian-dm`
+package first. `systemctl enable --force meridian-dm` makes mdm, Meridian's
+display manager, the one the computer starts, in place of whichever was
+enabled. It shows the login screen on every display and starts the session of
+whoever logs in. If it fails to start, a text login takes its place on the
+first console.
 
 Meridian also appears as a session in other display managers, through
 `/usr/share/wayland-sessions/meridian.desktop`, which runs `meridian --session`.
