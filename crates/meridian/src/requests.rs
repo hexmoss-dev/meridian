@@ -12,9 +12,9 @@ use crate::{
     backend::{Backend, Capture, CaptureInto},
     content_type::{self, content_of},
     control::{
-        Event, Image, KeyAction, LayerInfo, LayoutSwitch, OutputInfo, Place, PlugMode,
-        PointerAction, Rect, Reply, Request, Response, Shot, Switch, WindowChange, WindowInfo,
-        WindowMatch, WorkspaceInfo, WorkspaceTarget,
+        Event, KeyAction, LayerInfo, LayoutSwitch, OutputInfo, Place, PlugMode, PointerAction,
+        Rect, Reply, Request, Response, Shot, Switch, WindowChange, WindowInfo, WindowMatch,
+        WorkspaceInfo, WorkspaceTarget,
     },
     geometry::{Physical, Rectangle},
     gestures::Gesture,
@@ -691,20 +691,8 @@ impl State {
 
     fn screenshot(&mut self, shot: Shot, reply: Reply) {
         let (output, frame) = match shot {
-            Shot::WindowAt(x, y) => {
-                let point = (f64::from(x), f64::from(y)).into();
-                let image = self
-                    .window_under(point)
-                    .and_then(|(id, _)| self.backend.gpu_mut().window_image(&mut self.shell, id));
-                return reply.send(picture_alone(image, || {
-                    format!("no window to picture at {x},{y}")
-                }));
-            }
-            Shot::WindowAlone(id) => {
-                let image = self.backend.gpu_mut().window_image(&mut self.shell, id);
-                return reply.send(picture_alone(image, || {
-                    format!("no window with id {id} to picture")
-                }));
+            Shot::WindowAt(..) | Shot::WindowAlone(_) => {
+                return self.screenshot_window_alone(&shot, reply);
             }
             Shot::Drawn(name) => {
                 let output = self
@@ -746,6 +734,41 @@ impl State {
             return reply.send(Response::error("there is no output to capture"));
         };
         self.screenshot_output(&output, frame, reply);
+    }
+
+    fn screenshot_window_alone(&mut self, shot: &Shot, reply: Reply) {
+        let (id, missing) = match *shot {
+            Shot::WindowAt(x, y) => (
+                self.window_under((f64::from(x), f64::from(y)).into())
+                    .map(|(id, _)| id),
+                format!("no window to picture at {x},{y}"),
+            ),
+            Shot::WindowAlone(id) => (Some(id), format!("no window with id {id} to picture")),
+            _ => return,
+        };
+        let Some((readback, frame)) =
+            id.and_then(|id| self.backend.gpu_mut().window_readback(&mut self.shell, id))
+        else {
+            return reply.send(Response::error(missing));
+        };
+        let frame = Some([frame.loc.x, frame.loc.y, frame.size.w, frame.size.h]);
+        let handle = self.loop_handle.clone();
+        crate::capture::when_readback_ready(readback, &self.loop_handle, move |readback| {
+            if reply.abandoned() {
+                return;
+            }
+            let size = readback.size();
+            let Ok(pixels) = readback.rgba() else {
+                return reply.send(Response::error("the window could not be read back"));
+            };
+            let (tx, rx) = calloop::channel::channel();
+            if reply_from_channel(&handle, rx, reply) {
+                meridian_loop::spawn_off_thread(move || {
+                    let image = crate::backend::Gpu::unpremultiply_image(size, pixels);
+                    let _ = tx.send(Response::Screenshot { image, frame });
+                });
+            }
+        });
     }
 
     fn screenshot_output(
@@ -915,17 +938,29 @@ fn wheel_frame(time: InputTime, dx: f64, dy: f64) -> AxisFrame {
         )
 }
 
-fn picture_alone(
-    image: Option<(Image, Rectangle<i32, Physical>)>,
-    missing: impl FnOnce() -> String,
-) -> Response {
-    match image {
-        Some((image, frame)) => Response::Screenshot {
-            image,
-            frame: Some([frame.loc.x, frame.loc.y, frame.size.w, frame.size.h]),
-        },
-        None => Response::error(missing()),
+fn reply_from_channel(
+    handle: &calloop::LoopHandle<'static, State>,
+    rx: calloop::channel::Channel<Response>,
+    reply: Reply,
+) -> bool {
+    let pending = std::rc::Rc::new(std::cell::RefCell::new(Some(reply)));
+    let on_done = std::rc::Rc::clone(&pending);
+    let fail = || Response::error("the window could not be read back");
+    if let Err(error) = handle.insert_source(rx, move |event, (), _| {
+        if let Some(reply) = on_done.borrow_mut().take() {
+            reply.send(match event {
+                calloop::channel::Event::Msg(response) => response,
+                calloop::channel::Event::Closed => fail(),
+            });
+        }
+    }) {
+        tracing::warn!("window screenshot channel failed: {error}");
+        if let Some(reply) = pending.borrow_mut().take() {
+            reply.send(fail());
+        }
+        return false;
     }
+    true
 }
 
 fn keysym_named(name: &str) -> Keysym {
@@ -960,3 +995,6 @@ fn ready(window: &Window, pattern: &str) -> bool {
         && window.frame().size.w > 0
         && (window.app_id().contains(pattern) || window.title().contains(pattern))
 }
+
+#[cfg(test)]
+mod tests;

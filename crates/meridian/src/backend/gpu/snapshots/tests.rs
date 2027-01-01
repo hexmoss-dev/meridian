@@ -229,3 +229,65 @@ fn shm_10bit_and_half_float_cpu_conversions_produce_expected_rgba() {
     }
     assert_eq!(super::convert_half_rgba(&clamped, false), [0, 0, 255, 255]);
 }
+
+#[test]
+fn half_to_f32_decodes_zero_subnormal_normal_infinity_and_nan() {
+    assert_eq!(meridian_vulkan::half_to_f32(0x0000), 0.0);
+    assert_eq!(
+        meridian_vulkan::half_to_f32(0x8000).to_bits(),
+        (-0.0_f32).to_bits()
+    );
+    assert_eq!(meridian_vulkan::half_to_f32(0x0001), 2_f32.powi(-24));
+    assert_eq!(meridian_vulkan::half_to_f32(0x3c00), 1.0);
+    assert_eq!(meridian_vulkan::half_to_f32(0xb800), -0.5);
+    assert_eq!(meridian_vulkan::half_to_f32(0x7bff), 65504.0);
+    assert_eq!(meridian_vulkan::half_to_f32(0x7c00), f32::INFINITY);
+    assert_eq!(meridian_vulkan::half_to_f32(0xfc00), f32::NEG_INFINITY);
+    assert!(meridian_vulkan::half_to_f32(0x7e00).is_nan());
+}
+
+#[test]
+fn unpremultiply_rgba_restores_straight_channels_and_clamps_overflow() {
+    let premultiplied = vec![
+        0, 0, 0, 0, // transparent stays untouched
+        20, 40, 60, 255, // opaque stays exact
+        64, 32, 0, 128, // half-alpha un-premultiplies to straight RGBA
+        200, 50, 10, 100, // channel > alpha clamps to 255
+    ];
+    assert_eq!(
+        crate::backend::Gpu::unpremultiply_rgba(premultiplied),
+        vec![
+            0, 0, 0, 0, 20, 40, 60, 255, 127, 63, 0, 128, 255, 127, 25, 100,
+        ]
+    );
+}
+
+#[test]
+fn window_readback_submits_async_copy_matching_window_frame_and_pixels() {
+    let (mut event_loop, mut state) = headless_state(1, (800, 600), false);
+    let _client = spawn_shm_window(&mut state, (240, 160), None, 0xFF30_60C0);
+    turn_until(&mut state, &mut event_loop, |state| {
+        state
+            .shell
+            .windows
+            .first()
+            .is_some_and(|window| window.mapped)
+    });
+
+    let id = state.shell.windows[0].id;
+    let (readback, frame) = state
+        .backend
+        .gpu_mut()
+        .window_readback(&mut state.shell, id)
+        .expect("window readback");
+    let (width, height) = readback.size();
+    assert!(width >= frame.size.w.cast_unsigned());
+    assert!(height >= frame.size.h.cast_unsigned());
+    assert!(frame.loc.x >= 0 && frame.loc.y >= 0);
+
+    let pixels = crate::backend::Gpu::unpremultiply_rgba(readback.rgba().expect("rgba readback"));
+    let cx = (frame.loc.x + frame.size.w / 2).cast_unsigned();
+    let cy = (frame.loc.y + frame.size.h / 2).cast_unsigned();
+    let idx = ((cy * width + cx) * 4) as usize;
+    assert_eq!(&pixels[idx..idx + 4], &[0x30, 0x60, 0xC0, 0xFF]);
+}

@@ -508,14 +508,7 @@ impl Gpu {
         .is_ok()
     }
 
-    /// A window drawn alone, with its shadow, on nothing: its pixels, not
-    /// premultiplied.
-    pub fn window_image(
-        &mut self,
-        shell: &mut Shell,
-        id: WindowId,
-    ) -> Option<(Image, Rectangle<i32, Physical>)> {
-        let scale = largest_scale(shell);
+    fn window_snapshot(&mut self, shell: &mut Shell, id: WindowId, scale: f64) -> Option<Snapshot> {
         let snapshot = if shell.desktop.glass {
             let (glazed, canvases) = {
                 let (glazed, canvases) = glass_surfaces(shell, None);
@@ -542,9 +535,21 @@ impl Gpu {
                 false,
                 scale,
             )
-        }
-        .inspect_err(|error| warn_gpu("could not picture a window", error))
-        .ok()?;
+        };
+        snapshot
+            .inspect_err(|error| warn_gpu("could not picture a window", error))
+            .ok()
+    }
+
+    /// Starts rendering a window alone, with its shadow, on nothing, and
+    /// submits an asynchronous readback of its premultiplied RGBA pixels.
+    pub fn window_readback(
+        &mut self,
+        shell: &mut Shell,
+        id: WindowId,
+    ) -> Option<(Readback, Rectangle<i32, Physical>)> {
+        let scale = largest_scale(shell);
+        let snapshot = self.window_snapshot(shell, id, scale)?;
         let window = shell.windows.iter().find(|window| window.id == id)?;
         let frame = Rectangle::new(
             Point::<i32, Logical>::from((0, 0)) - snapshot.area().loc,
@@ -555,21 +560,44 @@ impl Gpu {
         .to_i32_round();
         let texture = snapshot.texture().clone();
         let (width, height) = texture.size();
-        let mut image = renderer::read(
-            &mut self.renderer,
-            &texture,
-            Rectangle::from_size((width.cast_signed(), height.cast_signed()).into()),
-        )
-        .ok()?;
-        for pixel in image.pixels.as_chunks_mut::<4>().0 {
+        let readback = self
+            .renderer
+            .read(
+                &texture,
+                Region {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+            )
+            .inspect_err(|error| warn_gpu("could not read back a window", error))
+            .ok()?;
+        Some((readback, frame))
+    }
+
+    /// Converts premultiplied 8-bit RGBA pixels to straight RGBA in place.
+    pub fn unpremultiply_rgba(mut pixels: Vec<u8>) -> Vec<u8> {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             let alpha = u16::from(pixel[3]);
+            if alpha == 0 || alpha == 255 {
+                continue;
+            }
             for channel in &mut pixel[..3] {
-                if let Some(straight) = (u16::from(*channel) * 255).checked_div(alpha) {
-                    *channel = u8::try_from(straight).unwrap_or(u8::MAX);
-                }
+                let straight = (u16::from(*channel) * 255) / alpha;
+                *channel = u8::try_from(straight).unwrap_or(u8::MAX);
             }
         }
-        Some((image, frame))
+        pixels
+    }
+
+    /// Converts premultiplied 8-bit RGBA pixels into a straight-RGBA [`Image`].
+    pub fn unpremultiply_image((width, height): (u32, u32), pixels: Vec<u8>) -> Image {
+        Image {
+            width,
+            height,
+            pixels: Self::unpremultiply_rgba(pixels),
+        }
     }
 
     /// The pixels of a client's shared memory buffer as packed RGBA bytes.
@@ -800,7 +828,8 @@ fn convert_half_rgba(raw: &[u8], opaque: bool) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(raw.len() / 2);
     for texel in raw.as_chunks::<8>().0 {
         let channel = |at: usize| {
-            let value = half_to_f32(u16::from_le_bytes([texel[at], texel[at + 1]]));
+            let value =
+                meridian_vulkan::half_to_f32(u16::from_le_bytes([texel[at], texel[at + 1]]));
             if value.is_nan() {
                 0
             } else {
@@ -811,18 +840,6 @@ fn convert_half_rgba(raw: &[u8], opaque: bool) -> Vec<u8> {
         rgba.extend_from_slice(&[channel(0), channel(2), channel(4), alpha]);
     }
     rgba
-}
-
-fn half_to_f32(bits: u16) -> f32 {
-    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
-    let exponent = i32::from((bits >> 10) & 0x1f);
-    let fraction = f32::from(bits & 0x3ff);
-    sign * match exponent {
-        0 => fraction * 2_f32.powi(-24),
-        0x1f if fraction == 0.0 => f32::INFINITY,
-        0x1f => f32::NAN,
-        _ => (1.0 + fraction / 1024.0) * 2_f32.powi(exponent - 15),
-    }
 }
 
 fn snapshot_frame_src(snapshot: &Snapshot) -> Option<Rectangle<f64, Buffer>> {
