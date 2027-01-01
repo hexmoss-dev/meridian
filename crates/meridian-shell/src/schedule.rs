@@ -2,10 +2,11 @@
 //! turned on as its hours start and off as they end, and left to be turned
 //! either way by hand in between.
 
-use std::{cell::Cell, os::fd::OwnedFd, rc::Rc, time::Duration};
+#[cfg(test)]
+use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::SystemTime};
 
 use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime, tz::AmbiguousOffset};
-use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec};
 
 const DAY_MINUTES: u32 = 24 * 60;
 
@@ -56,30 +57,18 @@ impl Schedule {
         let Some(target) = target else {
             return;
         };
-        let source = self.arm_realtime(target).unwrap_or_else(|error| {
-            tracing::warn!("schedule cannot wait on realtime clock: {error}");
-            let weak = Rc::downgrade(self);
-            meridian_loop::after(fallback_delay(now, target), move || {
-                if let Some(schedule) = weak.upgrade() {
-                    schedule.look();
-                }
-            })
-        });
-        self.timer.set(Some(source));
-    }
-
-    fn arm_realtime(self: &Rc<Self>, target: Timestamp) -> std::io::Result<meridian_loop::Source> {
-        let clock = realtime_timerfd(target)?;
-        let waited = clock.try_clone()?;
+        let (Ok(now_time), Ok(target_time)) =
+            (SystemTime::try_from(now), SystemTime::try_from(target))
+        else {
+            return;
+        };
         let weak = Rc::downgrade(self);
-        meridian_loop::readable(waited, move || {
-            // Fails with ECANCELED when the wall clock jumps.
-            let _ = rustix::io::read(&clock, &mut [0; 8]);
+        let source = meridian_loop::at_realtime(now_time, target_time, move || {
             if let Some(schedule) = weak.upgrade() {
                 schedule.look();
             }
-            false
-        })
+        });
+        self.timer.set(Some(source));
     }
 }
 
@@ -169,35 +158,6 @@ pub(crate) fn next_transition(now: &ZonedDateTime, from: u32, until: u32) -> Opt
     }
 
     earliest
-}
-
-fn realtime_timerfd(target: Timestamp) -> std::io::Result<OwnedFd> {
-    let clock = rustix::time::timerfd_create(
-        TimerfdClockId::Realtime,
-        TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK,
-    )?;
-    let at = Itimerspec {
-        it_interval: Timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        it_value: Timespec {
-            tv_sec: target.as_second().max(1),
-            tv_nsec: i64::from(target.subsec_nanosecond().max(0)),
-        },
-    };
-    rustix::time::timerfd_settime(
-        &clock,
-        TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET,
-        &at,
-    )?;
-    Ok(clock)
-}
-
-fn fallback_delay(now: Timestamp, target: Timestamp) -> Duration {
-    Duration::try_from(target.duration_since(now))
-        .unwrap_or_default()
-        .max(Duration::from_millis(1))
 }
 
 #[cfg(test)]

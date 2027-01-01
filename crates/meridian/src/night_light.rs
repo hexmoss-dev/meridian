@@ -4,8 +4,8 @@
 //! new warmth on a spring instead of snapping immediately, like the wallpaper.
 
 use std::{
-    os::fd::{AsFd, OwnedFd},
-    time::{Duration, Instant},
+    os::fd::AsFd,
+    time::{Duration, Instant, SystemTime},
 };
 
 use calloop::{
@@ -14,7 +14,6 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime, tz::AmbiguousOffset};
-use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec};
 
 use crate::{
     animation::{Animated, Spring},
@@ -186,35 +185,6 @@ fn next_wall_hour(
     earliest
 }
 
-fn realtime_timerfd(target: Timestamp) -> std::io::Result<OwnedFd> {
-    let clock = rustix::time::timerfd_create(
-        TimerfdClockId::Realtime,
-        TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK,
-    )?;
-    let at = Itimerspec {
-        it_interval: Timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        it_value: Timespec {
-            tv_sec: target.as_second().max(1),
-            tv_nsec: i64::from(target.subsec_nanosecond().max(0)),
-        },
-    };
-    rustix::time::timerfd_settime(
-        &clock,
-        TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET,
-        &at,
-    )?;
-    Ok(clock)
-}
-
-fn fallback_delay(now: Timestamp, target: Timestamp) -> Duration {
-    Duration::try_from(target.duration_since(now))
-        .unwrap_or_default()
-        .max(Duration::from_millis(1))
-}
-
 /// The warmth shown, and where it goes.
 #[derive(Debug)]
 pub struct Warmth {
@@ -275,7 +245,13 @@ impl State {
         let Some(target) = next_schedule_wake(&self.shell.desktop.night_light, now) else {
             return;
         };
-        let inserted = match realtime_timerfd(target) {
+        let (Ok(now_time), Ok(target_time)) = (
+            SystemTime::try_from(now.timestamp()),
+            SystemTime::try_from(target),
+        ) else {
+            return;
+        };
+        let inserted = match meridian_loop::realtime_timerfd(target_time) {
             Ok(fd) => self
                 .loop_handle
                 .insert_source(
@@ -291,7 +267,7 @@ impl State {
                 .map_err(|err| err.error),
             Err(error) => {
                 tracing::warn!("night light cannot wait on realtime clock: {error}");
-                let delay = fallback_delay(now.timestamp(), target);
+                let delay = meridian_loop::fallback_delay(now_time, target_time);
                 self.loop_handle
                     .insert_source(Timer::from_duration(delay), |_, (), state| {
                         state.shell.warmth.schedule = None;

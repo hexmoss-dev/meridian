@@ -3,6 +3,9 @@
 //! be `Send`.
 
 pub mod bus;
+mod realtime;
+
+pub use realtime::{at_realtime, fallback_delay, realtime_timerfd};
 
 use std::{
     any::Any,
