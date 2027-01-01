@@ -198,3 +198,104 @@ fn scrolled_slider_page(
     drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
     (root, area, typesetter, ids)
 }
+
+fn icon_colors(edits: &[Edit]) -> Vec<meridian_canvas::Color> {
+    nodes(edits)
+        .into_iter()
+        .filter_map(|node| match node {
+            NodeData::Icon(icon) => Some(icon.palette[0]),
+            _ => None,
+        })
+        .collect()
+}
+
+fn on_surface(child: View<()>, bg: crate::view::Paint, fg: crate::view::Paint) -> View<()> {
+    crate::overlay![child].background(bg).foreground(fg).into()
+}
+
+fn assert_control_contrast_for_style(style: &Style, label: &str) {
+    use meridian_style::contrast_ratio;
+
+    use crate::{CheckState, check, check_state, draw::drawn_edits_in_style, paint, radio, slider};
+
+    let accent = style.accent.background;
+    let on_accent = style.accent.foreground;
+    let draw = |child, bg, fg| drawn_edits_in_style(on_surface(child, bg, fg), style, 200.0, 120.0);
+
+    let card_checked = draw(check(true), paint::CARD, paint::ON_CARD);
+    assert!(
+        rectangles(&card_checked).iter().any(|r| r.color == accent),
+        "{label}: check(true) on CARD must keep accent fill"
+    );
+    assert_eq!(icon_colors(&card_checked), vec![on_accent]);
+
+    let card_slider = draw(slider(0.5, |_, _| ()), paint::CARD, paint::ON_CARD);
+    assert!(rectangles(&card_slider).iter().any(|r| r.color == accent));
+
+    let accent_checked = draw(check(true), paint::ACCENT, paint::ON_ACCENT);
+    assert!(
+        rectangles(&accent_checked)
+            .iter()
+            .any(|r| r.rect.width == super::RADIO && r.color == on_accent),
+        "{label}: check(true) on ACCENT must swap disc fill to ON_ACCENT"
+    );
+    assert_eq!(icon_colors(&accent_checked), vec![accent]);
+
+    let mixed_rects = rectangles(&draw(
+        check_state(CheckState::Mixed),
+        paint::ACCENT,
+        paint::ON_ACCENT,
+    ));
+    assert!(
+        mixed_rects
+            .iter()
+            .any(|r| r.rect.width == super::RADIO && r.color == on_accent)
+            && mixed_rects
+                .iter()
+                .any(|r| r.rect.width == super::CHECK_DASH_WIDTH && r.color == accent),
+        "{label}: check_state(Mixed) on ACCENT must invert disc and dash"
+    );
+
+    let radio_rects = rectangles(&draw(radio(true), paint::ACCENT, paint::ON_ACCENT));
+    assert!(
+        radio_rects
+            .iter()
+            .any(|r| r.rect.width == super::RADIO && r.color == on_accent)
+            && radio_rects
+                .iter()
+                .any(|r| r.rect.width == super::RADIO_DOT && r.color == accent),
+        "{label}: radio(true) on ACCENT must invert disc and dot"
+    );
+
+    let ring = |bg, fg| {
+        rectangles(&draw(check(false), bg, fg))
+            .into_iter()
+            .find_map(|r| r.border)
+            .expect("unchecked ring")
+    };
+    assert!((ring(paint::CARD, paint::ON_CARD).color[3] - super::RADIO_RING).abs() < 1e-4);
+    assert!(ring(paint::ACCENT, paint::ON_ACCENT).color[3] >= 0.5);
+
+    let accent_slider = draw(slider(0.5, |_, _| ()), paint::ACCENT, paint::ON_ACCENT);
+    assert!(
+        rectangles(&accent_slider)
+            .iter()
+            .any(|r| r.rect.height <= 8.0 && r.color == on_accent)
+            && contrast_ratio(on_accent, accent) >= 3.0,
+        "{label}: slider active fill on ACCENT must adapt to ON_ACCENT"
+    );
+}
+
+#[test]
+fn check_radio_and_slider_adapt_contrast_on_accent_surfaces_and_preserve_cards() {
+    for scheme in [Scheme::Dark, Scheme::Light] {
+        for preset in meridian_accent::NAMED {
+            let style = Style::new(Choices {
+                scheme,
+                accent: preset.color,
+                ..Choices::default()
+            });
+            assert_control_contrast_for_style(&style, &format!("{scheme:?} {}", preset.name));
+        }
+    }
+}

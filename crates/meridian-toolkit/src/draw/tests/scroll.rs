@@ -1206,6 +1206,7 @@ fn cancel_transitions_clears_inflight_scroll_glide_cookie() {
         edits: &mut edits,
         signals: SIGNALS,
         foreground: [0.0, 0.0, 0.0, 1.0],
+        ground: [1.0, 1.0, 1.0, 1.0],
         focus_ring: ([0.0, 0.0, 0.0, 1.0], 2.0),
         selection: [0.0, 0.0, 0.0, 1.0],
         link: [0.0, 0.0, 0.0, 1.0],

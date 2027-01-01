@@ -74,6 +74,7 @@ fn render_rich<M>(
         edits: &mut edits,
         signals: [style.error.color, style.warning.color, style.success.color],
         foreground: style.dialog.foreground,
+        ground: style.dialog.background,
         focus_ring: (style.accent.color, 2.0),
         selection: style.selection(),
         link: style.accent.color,

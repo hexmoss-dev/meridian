@@ -114,6 +114,7 @@ impl Drawn {
                 edits: &mut edits,
                 signals,
                 foreground: style.card.foreground,
+                ground: style.dialog.background,
                 focus_ring: style.focus_ring(),
                 selection: style.selection(),
                 link,

@@ -45,6 +45,7 @@ impl Drawing<'_> {
             node,
             InheritedLook {
                 foreground: self.foreground,
+                ground: self.ground,
                 link: self.link,
                 recolor: self.recolor,
                 held: self.held,
@@ -112,6 +113,7 @@ impl Drawing<'_> {
         }
         let inherited = InheritedLook {
             foreground: self.foreground,
+            ground: self.ground,
             link: self.link,
             recolor: self.recolor,
             held: self.held,
@@ -216,6 +218,7 @@ impl Drawing<'_> {
             drawn,
             pose.opacity,
             inherited_parent_fade,
+            (saved.foreground, saved.ground),
             sticky_top,
         );
         if node.sent.children != children {
@@ -366,10 +369,11 @@ impl Drawing<'_> {
         drawn: bool,
         opacity: [f32; 4],
         inherited_parent_fade: Option<ParentFade>,
+        parent_surface: (meridian_canvas::Color, meridian_canvas::Color),
         sticky_top: f32,
     ) -> (Vec<NodeId>, bool) {
         let mut children = Vec::new();
-        let cut = self.own_cut(node, drawn, fold_bounds, &mut children);
+        let cut = self.own_cut(node, drawn, fold_bounds, parent_surface, &mut children);
         self.fade_loaded_picture(node, drawn, opacity);
         self.parent_fade = child_parent_fade(fade, inherited_parent_fade);
         let mut children_out = match fade {

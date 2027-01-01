@@ -322,6 +322,15 @@ pub(crate) enum GlassScope {
     Adaptive,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SurfaceAdapt {
+    #[default]
+    None,
+    AccentFill,
+    SubtleOutline,
+    SubtleTrack,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Look {
     pub(crate) foreground: Option<Paint>,
@@ -342,6 +351,7 @@ pub(crate) struct Look {
     pub(crate) surface_rim: Option<meridian_style::SurfaceRim>,
     pub(crate) hovered_border: Option<(f32, Paint)>,
     pub(crate) drop_border: Option<(f32, Paint)>,
+    pub(crate) surface_adapt: SurfaceAdapt,
     pub(crate) opacity: f32,
     pub(crate) keep_opacity_when_disabled: bool,
     pub(crate) glass: Option<Glass>,
@@ -451,6 +461,7 @@ impl Look {
         surface_rim: None,
         hovered_border: None,
         drop_border: None,
+        surface_adapt: SurfaceAdapt::None,
         opacity: 1.0,
         keep_opacity_when_disabled: false,
         glass: None,
