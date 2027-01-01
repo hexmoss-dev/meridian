@@ -29,6 +29,7 @@ BuildRequires:  desktop-file-utils
 BuildRequires:  fontpackages-devel
 BuildRequires:  gcc
 BuildRequires:  glslang-devel
+BuildRequires:  hicolor-icon-theme
 BuildRequires:  memory-constraints
 BuildRequires:  pkgconfig
 BuildRequires:  rust >= 1.92
@@ -309,7 +310,7 @@ PY
 
 %build
 # Limit concurrent thin-LTO debuginfo=1 rustc links by available worker memory.
-%limit_build -m 2400
+%limit_build -m 6144
 export CARGO_BUILD_JOBS="%{_smp_build_ncpus}"
 export CARGO_HOME="$PWD/.cargo-home"
 # Source0 tracks .cargo/config.toml for [env], overwriting Source1's vendor config.
@@ -609,6 +610,7 @@ done
 %{_libexecdir}/meridian-keyboard
 %{_libexecdir}/meridian-polkit-agent
 %{_pam_vendordir}/meridian-lock
+%dir %{_modulesloaddir}
 %{_modulesloaddir}/meridian-i2c.conf
 %{_unitdir}/meridian-dmem.service
 %{_unitdir}/meridian-ddc.socket
@@ -666,6 +668,8 @@ done
 %{_libexecdir}/xdg-desktop-portal-meridian
 %{_userunitdir}/meridian-portal.service
 %{_datadir}/dbus-1/services/org.freedesktop.impl.portal.desktop.meridian.service
+%dir %{_datadir}/xdg-desktop-portal
+%dir %{_datadir}/xdg-desktop-portal/portals
 %{_datadir}/xdg-desktop-portal/portals/meridian.portal
 %{_datadir}/xdg-desktop-portal/meridian-portals.conf
 
