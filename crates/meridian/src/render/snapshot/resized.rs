@@ -22,6 +22,15 @@ use crate::{
     window::Window,
 };
 
+#[derive(Clone, Copy)]
+struct PaintStyle {
+    whole: Rectangle<i32, Physical>,
+    radii: Radii,
+    alpha: f32,
+    simple_corners: bool,
+    sdr: Option<Conversion>,
+}
+
 /// Content-only, square-cornered snapshot of a window captured right before a
 /// collapsing programmatic self-resize commits its smaller surface.
 #[derive(Debug)]
@@ -98,20 +107,20 @@ impl Resized {
     /// Emits up to two disjoint strips (bottom and right) covering the region
     /// of `whole` that lies outside the live `live_size` client surface,
     /// rounded against `whole` with `radii`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "output placement, animated bounds, live content size, radii, opacity, corner mode, and HDR conversion"
-    )]
     pub(in crate::render) fn elements(
         &self,
         place: Place,
-        whole: Rectangle<i32, Physical>,
         live_size: Size<i32, Logical>,
-        radii: Radii,
-        alpha: f32,
-        simple_corners: bool,
-        sdr: Option<Conversion>,
+        (whole, radii): (Rectangle<i32, Physical>, Radii),
+        (alpha, simple_corners, sdr): (f32, bool, Option<Conversion>),
     ) -> [Option<OutputElement>; 2] {
+        let style = PaintStyle {
+            whole,
+            radii,
+            alpha,
+            simple_corners,
+            sdr,
+        };
         let live_end =
             (whole.loc.to_f64() + live_size.to_f64().to_physical(place.scale)).to_i32_round();
         let whole_right = whole.loc.x + whole.size.w;
@@ -140,49 +149,21 @@ impl Resized {
         );
         [
             bottom_strip.and_then(|strip| {
-                self.strip_element(
-                    self.ids[0],
-                    strip,
-                    snap_rect,
-                    tex_scale,
-                    whole,
-                    radii,
-                    alpha,
-                    simple_corners,
-                    sdr,
-                )
+                self.strip_element(self.ids[0], strip, snap_rect, tex_scale, style)
             }),
             right_strip.and_then(|strip| {
-                self.strip_element(
-                    self.ids[1],
-                    strip,
-                    snap_rect,
-                    tex_scale,
-                    whole,
-                    radii,
-                    alpha,
-                    simple_corners,
-                    sdr,
-                )
+                self.strip_element(self.ids[1], strip, snap_rect, tex_scale, style)
             }),
         ]
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "element id, strip rect, snapshot mapping, clip shape, opacity, corner mode, and HDR conversion"
-    )]
     fn strip_element(
         &self,
         id: Id,
         strip: Rectangle<i32, Physical>,
         snap_rect: Rectangle<i32, Physical>,
         (scale_x, scale_y): (f64, f64),
-        whole: Rectangle<i32, Physical>,
-        radii: Radii,
-        alpha: f32,
-        simple_corners: bool,
-        sdr: Option<Conversion>,
+        style: PaintStyle,
     ) -> Option<OutputElement> {
         let dst = strip.intersection(snap_rect)?;
         if dst.is_empty() {
@@ -210,8 +191,15 @@ impl Resized {
                 content: None,
             }),
         );
-        element.alpha = alpha;
-        let element = rounded_surface(element, whole.to_f64(), radii, false, simple_corners, sdr);
-        Some(element.clipped(whole))
+        element.alpha = style.alpha;
+        let element = rounded_surface(
+            element,
+            style.whole.to_f64(),
+            style.radii,
+            false,
+            style.simple_corners,
+            style.sdr,
+        );
+        Some(element.clipped(style.whole))
     }
 }

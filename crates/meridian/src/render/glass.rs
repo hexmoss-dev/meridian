@@ -6,23 +6,21 @@
 mod backdrop;
 mod bake;
 mod cluster;
+mod collect;
+mod cull;
 mod fallback;
 mod panels;
 mod panes;
 
 use std::{cell::RefCell, time::Instant};
 
-use foldhash::{HashMap, HashSet};
+use foldhash::HashSet;
 use meridian_kms::drm::buffer::DrmFourcc;
-use meridian_renderer::glass::{
-    grown,
-    pane::{Optics, pane_params},
-};
+use meridian_renderer::glass::pane::{Optics, pane_params};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
-use wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
-pub use meridian_renderer::glass::pane::{Contrast, Placed, Shape};
+pub use meridian_renderer::glass::pane::{Contrast, Shape};
 
 pub use self::{
     backdrop::{gauge, tint},
@@ -38,20 +36,32 @@ pub struct ReadyGauges {
     pub tints: Vec<(WlSurface, [u8; 3])>,
 }
 
+#[cfg(not(test))]
+use self::cull::outward_sample;
+#[cfg(test)]
 use self::{
-    backdrop::{WallpaperCtx, glaze_waves},
+    backdrop::gauge_behind_index,
+    bake::{BakeKey, PaneStyle, WindowClip, build_pane},
+    collect::place,
+    cull::{needed_area_clipped, outward_sample},
+    panels::title_pill_min_backdrop,
+    panes::{BackdropView, FitContext, backdrop_area},
+};
+use self::{
+    backdrop::{WallpaperCtx, WaveCtx, glaze_waves},
     cluster::{
         Prepared, build_clusters, mark_intra_overlaps_behind_window, prepare_found,
         resolve_behind_window_spatial,
     },
-    panes::pixels,
+    collect::{
+        Found, at_edge, collect_deferred_canvases, collect_surfaces, fill_element_index_map,
+    },
+    cull::cull_occluded_prepared,
 };
 use super::{OutputElement, target::Target, wallpaper};
 use crate::{
-    canvas::with_canvas,
-    compositor::with_states,
     geometry::{Logical, Physical, Point, Rectangle, Size},
-    glass::{Glass, glass_of},
+    glass::Glass,
     outputs::Output,
     renderer::{
         self,
@@ -64,33 +74,23 @@ use crate::{
 use std::time::Duration;
 
 #[cfg(test)]
-use meridian_renderer::glass::{
-    backdrop::Backdrop,
-    gauge::{Gauge, Measure},
-    pane::Pane,
-    reach, thinned,
-};
-
-#[cfg(test)]
-use self::{
-    backdrop::{gauge_behind_index, uniform_solid_below},
-    bake::{BakeKey, WindowClip, build_pane},
-    panels::title_pill_min_backdrop,
-    panes::{
-        BackdropView, FitContext, MAX_SPARE_BACKDROPS, MAX_SPARE_PIXELS, backdrop_area, moved_over,
-    },
-};
-#[cfg(test)]
 use crate::{
     geometry::{Scale, Transform},
     renderer::programs::{box_shadow, rounded_rect, rounded_texture},
     scene::{Draw, Sampled},
 };
+#[cfg(test)]
+use meridian_renderer::glass::{
+    backdrop::Backdrop,
+    cluster::{pixels, uniform_solid_below},
+    gauge::{Gauge, Measure},
+    grown,
+    pane::{Pane, Placed},
+    pool::{MAX_SPARE_BACKDROPS, MAX_SPARE_PIXELS, moved_over},
+    reach, thinned,
+};
 
 pub(super) const WALLPAPER_FROST: u32 = 5;
-// Cap on accumulated opaque occlusion rects while culling covered glass
-// clusters, keeping cross-window subtraction bounded in complex scenes.
-const MAX_CULL_OPAQUE_RECTS: usize = 64;
 
 /// The glass of a surface that is gone, on a picture of it: a menu that
 /// fades as it closes.
@@ -121,6 +121,41 @@ impl GlassOptics {
     }
 }
 
+/// Output target, surfaces, optical settings, and viewport for [`frost`].
+#[derive(Clone, Copy)]
+pub struct FrostScene<'a> {
+    pub output: &'a Output,
+    pub target: &'a Target,
+    pub glazed: &'a [WlSurface],
+    pub canvases: &'a [WlSurface],
+    pub pictured: &'a [Pictured<'a>],
+    pub clear: [f32; 4],
+    pub optics: GlassOptics,
+    pub loupe_view: Option<View>,
+}
+
+/// Target format, dimensions, surfaces, and optics for standalone window frosting.
+#[derive(Clone, Copy)]
+pub struct AloneFrost<'a> {
+    pub target: &'a Target,
+    pub size: Size<i32, Physical>,
+    pub scale: f64,
+    pub glazed: &'a [WlSurface],
+    pub canvases: &'a [WlSurface],
+    pub optics: Optics,
+}
+
+#[derive(Clone, Copy)]
+struct SceneFrame<'a> {
+    target: &'a Target,
+    whole: Rectangle<i32, Physical>,
+    scale: f64,
+    clear: [f32; 4],
+    optics: GlassOptics,
+    loupe_view: Option<View>,
+    output: Option<&'a Output>,
+}
+
 pub(in crate::render::glass) struct DeferredCanvas {
     pub(in crate::render::glass) surface: WlSurface,
     pub(in crate::render::glass) ceiling: Id,
@@ -143,43 +178,6 @@ pub fn finish_canvas_corners(
         }
     }
     delta
-}
-
-fn collect_deferred_canvases(canvases: &[WlSurface]) -> Vec<DeferredCanvas> {
-    canvases
-        .iter()
-        .filter(|surface| surface.is_alive())
-        .filter_map(|surface| {
-            let (ceiling, content_floor, floor, area) =
-                crate::canvas::pending_corners_info(surface)?;
-            Some(DeferredCanvas {
-                surface: surface.clone(),
-                ceiling,
-                content_floor,
-                floor,
-                area,
-            })
-        })
-        .collect()
-}
-
-struct Found {
-    index: usize,
-    behind: usize,
-    skip_below: usize,
-    behind_end: Option<usize>,
-    behind_window: bool,
-    glass: Glass,
-    placed: Vec<Placed>,
-    room: Option<Rectangle<i32, Physical>>,
-    min_backdrop: Option<Size<i32, Physical>>,
-    within: Option<Rectangle<i32, Physical>>,
-    clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
-    app: bool,
-    content_stamp: Option<u64>,
-    surface_alpha: f32,
-    stretched: bool,
-    resizing: bool,
 }
 
 thread_local! {
@@ -230,43 +228,25 @@ pub(super) fn clear_scratch_panes() {
 /// Puts the blur of what is behind each glass surface, each picture of one
 /// and each pane of glass of a canvas among the elements right under it,
 /// bottom first, so that glass over glass shows it blurred.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the renderer, the output and what lies under the glass"
-)]
 pub fn frost(
     renderer: &mut Renderer,
-    (output, target): (&Output, &Target),
-    (glazed, canvases): (&[WlSurface], &[WlSurface]),
-    pictured: &[Pictured<'_>],
-    clear: [f32; 4],
-    optics: GlassOptics,
-    loupe_view: Option<View>,
+    scene: FrostScene<'_>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
 ) {
-    let Some(size) = output.current_mode().map(|mode| mode.size) else {
+    let Some(size) = scene.output.current_mode().map(|mode| mode.size) else {
         return;
     };
     panes.tracks_scratch = true;
-    let whole = Rectangle::from_size(output.current_transform().transform_size(size));
+    let whole = Rectangle::from_size(scene.output.current_transform().transform_size(size));
     fill_element_index_map(elements, &mut panes.index_by_id);
-    let mut found: Vec<Found> = glazed
-        .iter()
-        .filter(|surface| surface.is_alive())
-        .filter_map(|surface| find(surface, elements, &panes.index_by_id))
-        .chain(
-            pictured
-                .iter()
-                .filter_map(|pictured| find_pictured(pictured, elements, &panes.index_by_id)),
-        )
-        .chain(
-            canvases
-                .iter()
-                .filter(|surface| surface.is_alive())
-                .flat_map(|surface| find_in_canvas(surface, elements, &panes.index_by_id, true)),
-        )
-        .collect();
+    let mut found = collect_surfaces(
+        (scene.glazed, scene.canvases),
+        scene.pictured,
+        elements,
+        &panes.index_by_id,
+        true,
+    );
     panes.index_by_id.clear();
     for shape in found.iter_mut().flat_map(|found| &mut found.placed) {
         let screen = at_edge(shape.rect, whole);
@@ -274,29 +254,23 @@ pub fn frost(
             *attached |= at_screen;
         }
     }
-    let deferred_canvases = collect_deferred_canvases(canvases);
+    let deferred_canvases = collect_deferred_canvases(scene.canvases);
     glaze_scene(
         renderer,
-        (target, whole, output.current_scale()),
+        SceneFrame {
+            target: scene.target,
+            whole,
+            scale: scene.output.current_scale(),
+            clear: scene.clear,
+            optics: scene.optics,
+            loupe_view: scene.loupe_view,
+            output: Some(scene.output),
+        },
         found,
-        (clear, optics),
-        (loupe_view, Some(output)),
         panes,
         elements,
         deferred_canvases,
     );
-}
-
-fn at_edge(rect: Rectangle<f64, Physical>, whole: Rectangle<i32, Physical>) -> [bool; 4] {
-    let whole = whole.to_f64();
-    // Within the pixel the edge is blended in.
-    let near = 0.5;
-    [
-        rect.loc.y <= whole.loc.y + near,
-        rect.loc.x + rect.size.w >= whole.loc.x + whole.size.w - near,
-        rect.loc.y + rect.size.h >= whole.loc.y + whole.size.h - near,
-        rect.loc.x <= whole.loc.x + near,
-    ]
 }
 
 /// As [`frost`], the elements of a window drawn alone into a picture
@@ -314,11 +288,14 @@ pub fn frost_alone(
     with_scratch_panes(renderer, |renderer, panes| {
         frost_alone_with(
             renderer,
-            target,
-            size,
-            scale,
-            (glazed, canvases),
-            optics,
+            AloneFrost {
+                target,
+                size,
+                scale,
+                glazed,
+                canvases,
+                optics,
+            },
             panes,
             elements,
         );
@@ -326,51 +303,42 @@ pub fn frost_alone(
 }
 
 /// As [`frost_alone`], reusing caller-supplied `panes`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the renderer, target, snapshot size, glass surfaces, optics, panes cache, and elements"
-)]
 pub fn frost_alone_with(
     renderer: &mut Renderer,
-    target: &Target,
-    size: Size<i32, Physical>,
-    scale: f64,
-    (glazed, canvases): (&[WlSurface], &[WlSurface]),
-    optics: Optics,
+    frost: AloneFrost<'_>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
 ) {
     fill_element_index_map(elements, &mut panes.index_by_id);
-    let found: Vec<Found> = glazed
-        .iter()
-        .filter(|surface| surface.is_alive())
-        .filter_map(|surface| find(surface, elements, &panes.index_by_id))
-        .chain(
-            canvases
-                .iter()
-                .filter(|surface| surface.is_alive())
-                .flat_map(|surface| find_in_canvas(surface, elements, &panes.index_by_id, false)),
-        )
-        .collect();
+    let found = collect_surfaces(
+        (frost.glazed, frost.canvases),
+        &[],
+        elements,
+        &panes.index_by_id,
+        false,
+    );
     panes.index_by_id.clear();
-    let deferred_canvases = collect_deferred_canvases(canvases);
+    let deferred_canvases = collect_deferred_canvases(frost.canvases);
     if found.is_empty() {
         panes.let_go_of_own_spare(Instant::now());
-        finish_canvas_corners(renderer, canvases, elements);
+        finish_canvas_corners(renderer, frost.canvases, elements);
         return;
     }
     glaze_scene(
         renderer,
-        (target, Rectangle::from_size(size), scale),
-        found,
-        (
-            [0.0; 4],
-            GlassOptics {
-                shell: optics,
-                app: optics,
+        SceneFrame {
+            target: frost.target,
+            whole: Rectangle::from_size(frost.size),
+            scale: frost.scale,
+            clear: [0.0; 4],
+            optics: GlassOptics {
+                shell: frost.optics,
+                app: frost.optics,
             },
-        ),
-        (None, None),
+            loupe_view: None,
+            output: None,
+        },
+        found,
         panes,
         elements,
         deferred_canvases,
@@ -398,11 +366,14 @@ pub fn frost_with_backdrop(
     with_scratch_panes(renderer, |renderer, panes| {
         frost_with_backdrop_with(
             renderer,
-            target,
-            size,
-            scale,
-            (glazed, canvases),
-            optics,
+            AloneFrost {
+                target,
+                size,
+                scale,
+                glazed,
+                canvases,
+                optics,
+            },
             clear,
             window_len,
             panes,
@@ -412,208 +383,54 @@ pub fn frost_with_backdrop(
 }
 
 /// As [`frost_with_backdrop`], reusing caller-supplied `panes`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the renderer, target, snapshot size, glass surfaces, optics, clear color, panes cache, and elements"
-)]
 pub fn frost_with_backdrop_with(
     renderer: &mut Renderer,
-    target: &Target,
-    size: Size<i32, Physical>,
-    scale: f64,
-    (glazed, canvases): (&[WlSurface], &[WlSurface]),
-    optics: Optics,
+    frost: AloneFrost<'_>,
     clear: [f32; 4],
     window_len: usize,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
 ) {
     fill_element_index_map(&elements[..window_len], &mut panes.index_by_id);
-    let found: Vec<Found> = glazed
-        .iter()
-        .filter(|surface| surface.is_alive())
-        .filter_map(|surface| find(surface, elements, &panes.index_by_id))
-        .chain(
-            canvases
-                .iter()
-                .filter(|surface| surface.is_alive())
-                .flat_map(|surface| find_in_canvas(surface, elements, &panes.index_by_id, true)),
-        )
-        .collect();
+    let found = collect_surfaces(
+        (frost.glazed, frost.canvases),
+        &[],
+        elements,
+        &panes.index_by_id,
+        true,
+    );
     panes.index_by_id.clear();
-    let deferred_canvases = collect_deferred_canvases(canvases);
+    let deferred_canvases = collect_deferred_canvases(frost.canvases);
     if found.is_empty() {
         panes.let_go_of_own_spare(Instant::now());
-        finish_canvas_corners(renderer, canvases, elements);
+        finish_canvas_corners(renderer, frost.canvases, elements);
         return;
     }
     glaze_scene(
         renderer,
-        (target, Rectangle::from_size(size), scale),
-        found,
-        (
+        SceneFrame {
+            target: frost.target,
+            whole: Rectangle::from_size(frost.size),
+            scale: frost.scale,
             clear,
-            GlassOptics {
-                shell: optics,
-                app: optics,
+            optics: GlassOptics {
+                shell: frost.optics,
+                app: frost.optics,
             },
-        ),
-        (None, None),
+            loupe_view: None,
+            output: None,
+        },
+        found,
         panes,
         elements,
         deferred_canvases,
     );
 }
 
-fn push_element_opaque(
-    element: &OutputElement,
-    whole: Rectangle<i32, Physical>,
-    out: &mut Vec<Rectangle<i32, Physical>>,
-) {
-    if element.alpha < 1.0 || element.opaque.is_empty() || element.hole.is_some() {
-        return;
-    }
-    let Some(on) = element.area().and_then(|area| area.intersection(whole)) else {
-        return;
-    };
-    for rect in element
-        .opaque
-        .iter()
-        .filter_map(|rect| rect.intersection(on))
-    {
-        if out.iter().any(|existing| existing.contains_rect(rect)) {
-            continue;
-        }
-        out.retain(|existing| !rect.contains_rect(*existing));
-        if out.len() < MAX_CULL_OPAQUE_RECTS {
-            out.push(rect);
-        } else if let Some((idx, smallest)) = out
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, existing)| pixels(**existing))
-            && pixels(rect) > pixels(*smallest)
-        {
-            out[idx] = rect;
-        }
-    }
-}
-
-fn cluster_seen_by_upper_sampler(
-    visible: &[Rectangle<i32, Physical>],
-    (top_index, bottom_index): (usize, usize),
-    samplers: &[(usize, Option<usize>, Rectangle<i32, Physical>)],
-    elements: &[OutputElement],
-    whole: Rectangle<i32, Physical>,
-) -> bool {
-    let mut between_opaque = Vec::new();
-    for &(u_behind, u_behind_end, u_needed) in samplers {
-        if u_behind > top_index || u_behind_end.is_some_and(|end| bottom_index >= end) {
-            continue;
-        }
-        let sampled: Vec<Rectangle<i32, Physical>> = visible
-            .iter()
-            .filter_map(|rect| rect.intersection(u_needed))
-            .collect();
-        if sampled.is_empty() {
-            continue;
-        }
-        between_opaque.clear();
-        for element in &elements[u_behind..top_index] {
-            push_element_opaque(element, whole, &mut between_opaque);
-        }
-        if !Rectangle::subtract_rects_many(sampled, between_opaque.iter().copied()).is_empty() {
-            return true;
-        }
-    }
-    false
-}
-
-fn prepared_visible_extents(
-    item: &Prepared,
-    elements: &[OutputElement],
-    whole: Rectangle<i32, Physical>,
-) -> Vec<Rectangle<i32, Physical>> {
-    let element = &elements[item.found.index];
-    let clip = element.clip;
-    let rotation = element.rotation;
-    item.extents
-        .iter()
-        .filter_map(|&ext| {
-            let local = clipped_extent(ext, clip)?;
-            let bounds = match rotation {
-                Some(rotation) => {
-                    let rotated = rotation.bounds(local);
-                    match rotation.clip {
-                        Some(screen_clip) => rotated.intersection(screen_clip)?,
-                        None => rotated,
-                    }
-                }
-                None => local,
-            };
-            bounds.intersection(whole)
-        })
-        .collect()
-}
-
-fn cull_occluded_prepared(
-    prepared: Vec<Prepared>,
-    elements: &[OutputElement],
-    whole: Rectangle<i32, Physical>,
-) -> Vec<Prepared> {
-    if prepared.is_empty() {
-        return prepared;
-    }
-    let mut order: Vec<usize> = (0..prepared.len()).collect();
-    order.sort_by_key(|&idx| prepared[idx].found.index);
-    let mut keep = vec![false; prepared.len()];
-    let mut screen_opaque = Vec::new();
-    let mut opaque_cursor = 0usize;
-    let mut samplers: Vec<(usize, Option<usize>, Rectangle<i32, Physical>)> = Vec::new();
-
-    for idx in order {
-        let item = &prepared[idx];
-        let elem_idx = item.found.index;
-        while opaque_cursor < elem_idx {
-            push_element_opaque(&elements[opaque_cursor], whole, &mut screen_opaque);
-            opaque_cursor += 1;
-        }
-        let visible = prepared_visible_extents(item, elements, whole);
-        let on_screen =
-            !Rectangle::subtract_rects_many(visible.clone(), screen_opaque.iter().copied())
-                .is_empty();
-        let needed_by_sampler = !on_screen
-            && cluster_seen_by_upper_sampler(
-                &visible,
-                (elem_idx, elem_idx),
-                &samplers,
-                elements,
-                whole,
-            );
-        if on_screen || needed_by_sampler {
-            keep[idx] = true;
-            if let Some(needed) = item.needed {
-                samplers.push((item.found.behind, item.found.behind_end, needed));
-            }
-        }
-    }
-
-    prepared
-        .into_iter()
-        .zip(keep)
-        .filter_map(|(item, kept)| kept.then_some(item))
-        .collect()
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the renderer, target/output bounds, found panes, optics, panes cache, scene elements, and deferred corner canvases"
-)]
 fn glaze_scene(
     renderer: &mut Renderer,
-    (target, whole, scale): (&Target, Rectangle<i32, Physical>, f64),
+    frame: SceneFrame<'_>,
     mut found: Vec<Found>,
-    (clear, optics): ([f32; 4], GlassOptics),
-    (loupe_view, output): (Option<View>, Option<&Output>),
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
     deferred_canvases: Vec<DeferredCanvas>,
@@ -621,11 +438,11 @@ fn glaze_scene(
     found.sort_by_key(|found| std::cmp::Reverse(found.index));
     let mut prepared: Vec<Prepared> = found
         .into_iter()
-        .map(|item| prepare_found(item, elements, whole, scale, optics))
+        .map(|item| prepare_found(item, elements, frame.whole, frame.scale, frame.optics))
         .collect();
     resolve_behind_window_spatial(&mut prepared, elements);
     mark_intra_overlaps_behind_window(&mut prepared);
-    let prepared = cull_occluded_prepared(prepared, elements, whole);
+    let prepared = cull_occluded_prepared(prepared, elements, frame.whole);
     let clusters = build_clusters(prepared, elements, panes);
     let active_panes: HashSet<Id> = clusters
         .iter()
@@ -650,313 +467,32 @@ fn glaze_scene(
         .retain(|key, _| active_backdrops.contains(key));
     panes.slots.retain(|key, _| active_panes.contains(key));
     panes.let_go_of_spare(now);
-    let visible_source = loupe_view.and_then(|view| view.to_source_rect(whole, whole.size));
-    let wallpaper_info = output.and_then(|output| wallpaper::painted_info(renderer, output));
-    let wallpaper_ctx = output
+    let visible_source = frame
+        .loupe_view
+        .and_then(|view| view.to_source_rect(frame.whole, frame.whole.size));
+    let wallpaper_info = frame
+        .output
+        .and_then(|output| wallpaper::painted_info(renderer, output));
+    let wallpaper = frame
+        .output
         .zip(wallpaper_info.as_ref())
         .map(|(output, info)| WallpaperCtx { output, info });
 
     glaze_waves(
         renderer,
-        (target, whole, now, wallpaper_ctx),
-        clear,
-        visible_source,
+        WaveCtx {
+            target: frame.target,
+            output_whole: frame.whole,
+            now,
+            wallpaper,
+            clear: frame.clear,
+            visible_source,
+        },
         panes,
         elements,
         clusters,
         deferred_canvases,
     );
-}
-
-fn clipped_extent(
-    extent: Rectangle<i32, Physical>,
-    clip: Option<Rectangle<i32, Physical>>,
-) -> Option<Rectangle<i32, Physical>> {
-    match clip {
-        Some(clip) => extent.intersection(clip),
-        None => Some(extent).filter(|rect| !rect.is_empty()),
-    }
-}
-
-/// Outward pixels beyond `shape.extent()` sampled by `glass.frag` on `[top, right, bottom, left]`.
-fn outward_sample(shape: &Placed, refraction: f32) -> [i32; 4] {
-    let (bezel, bend_px) = shape.bevel(refraction);
-    if bend_px <= 0.0 || bezel <= 0.0 {
-        return [0; 4];
-    }
-    // Inward bevel rays fold back into the pane; only edge spill (4 logical px)
-    // plus bilinear and 4-tap supersampling footprint reach outside.
-    let extra = (4.0 * shape.scale.max(1.0)).ceil() as i32 + 2;
-    shape
-        .runs_on()
-        .map(|runs_on| if runs_on { 0 } else { extra })
-}
-
-fn side_capture_pad(shape: &Placed, blur_reach: i32, refraction: f32) -> [i32; 4] {
-    let outward = outward_sample(shape, refraction);
-    if blur_reach <= 0 {
-        return outward;
-    }
-    let inward = shape.inward_sample_margin(refraction);
-    let bend_reach = shape.bend_reach(refraction);
-    let overshoot_y = (bend_reach - shape.rect.size.h.floor() as i32).max(0);
-    let overshoot_x = (bend_reach - shape.rect.size.w.floor() as i32).max(0);
-    let overshoots = [overshoot_y, overshoot_x, overshoot_y, overshoot_x];
-    let runs_on = shape.runs_on();
-    std::array::from_fn(|side| {
-        if runs_on[side] || inward[side] <= 0 {
-            outward[side] + blur_reach
-        } else if overshoots[side] > 0 {
-            overshoots[side].max(outward[side]) + blur_reach
-        } else {
-            // Primary inward bevel rays sample at least `inward[side]` inside the edge,
-            // so only the outer `blur_reach - inward[side]` blur tail or the edge spill
-            // footprint extends past `shape.extent()`.
-            (blur_reach - inward[side]).max(outward[side])
-        }
-    })
-}
-
-fn needed_area_clipped(
-    placed: &[Placed],
-    clip: Option<Rectangle<i32, Physical>>,
-    room: Option<Rectangle<i32, Physical>>,
-    blur_reach: i32,
-    refraction: f32,
-    whole: Rectangle<i32, Physical>,
-) -> Option<Rectangle<i32, Physical>> {
-    let mut max_pad = blur_reach;
-    let mut merged: Option<Rectangle<i32, Physical>> = None;
-    for shape in placed {
-        let [top, right, bottom, left] = side_capture_pad(shape, blur_reach, refraction);
-        max_pad = max_pad.max(top).max(right).max(bottom).max(left);
-        let Some(ext) = clipped_extent(shape.extent().to_i32_up(), clip) else {
-            continue;
-        };
-        let rect = Rectangle::new(
-            (ext.loc.x - left, ext.loc.y - top).into(),
-            (ext.size.w + left + right, ext.size.h + top + bottom).into(),
-        );
-        merged = Some(merged.map_or(rect, |acc| acc.merge(rect)));
-    }
-    if let Some(room) = room {
-        let rect = grown(room, max_pad);
-        merged = Some(merged.map_or(rect, |acc| acc.merge(rect)));
-    }
-    merged?.intersection(whole)
-}
-
-pub(super) fn fill_element_index_map(elements: &[OutputElement], map: &mut HashMap<Id, usize>) {
-    map.clear();
-    map.reserve(elements.len());
-    for (index, element) in elements.iter().enumerate() {
-        map.entry(element.id).or_insert(index);
-    }
-}
-
-fn find(
-    surface: &WlSurface,
-    elements: &[OutputElement],
-    index_by_id: &HashMap<Id, usize>,
-) -> Option<Found> {
-    let glass = glass_of(surface)?;
-    let id = scene::surface_id(surface);
-    let index = *index_by_id.get(&id)?;
-    let view = scene::view(surface)?;
-    let resizing = root_toplevel(surface).is_some_and(|toplevel| {
-        toplevel.with_asked(|state| state.states.contains(XdgState::Resizing))
-    });
-    place(
-        index,
-        &elements[index],
-        glass,
-        Point::default(),
-        view.dst.to_f64(),
-    )
-    .map(|found| Found { resizing, ..found })
-}
-
-fn root_toplevel(surface: &WlSurface) -> Option<crate::xdg::Toplevel> {
-    let mut current = Some(surface.clone());
-    for _ in 0..64 {
-        if let Some(toplevel) = current.as_ref().and_then(crate::xdg::toplevel_of) {
-            return Some(toplevel);
-        }
-        let Some(popup) = current.as_ref().and_then(crate::xdg::popup_of) else {
-            break;
-        };
-        current = popup.parent();
-    }
-    None
-}
-
-fn find_in_canvas(
-    surface: &WlSurface,
-    elements: &[OutputElement],
-    index_by_id: &HashMap<Id, usize>,
-    include_behind_window: bool,
-) -> Vec<Found> {
-    let at = |id: Id| index_by_id.get(&id).copied();
-    let has_window = with_states(surface, |states| {
-        with_canvas(states, |canvas| canvas.model.window.is_some()).unwrap_or(false)
-    });
-    let toplevel = root_toplevel(surface);
-    let app = has_window || toplevel.is_some();
-    let resizing =
-        toplevel.is_some_and(|t| t.with_asked(|state| state.states.contains(XdgState::Resizing)));
-    with_states(surface, |states| {
-        with_canvas(states, |canvas| {
-            canvas
-                .model
-                .glass
-                .iter()
-                .filter_map(|pane| {
-                    if pane.behind_window && !include_behind_window {
-                        return None;
-                    }
-                    let index = at(pane.id)?;
-                    let window = canvas.model.window.map(Rectangle::to_i32_round);
-                    let within = if pane.behind_window {
-                        match (window, elements[index].clip) {
-                            (Some(window), Some(cut)) => window.intersection(cut),
-                            (window, cut) => window.or(cut),
-                        }
-                    } else {
-                        match (window, elements[index].clip) {
-                            (Some(window), _) => Some(window),
-                            (None, cut) => cut,
-                        }
-                    };
-                    let floor = at(canvas.model.floor);
-                    let content_floor = at(canvas.model.content_floor).or(floor);
-                    let skip_below = if pane.behind_window {
-                        0
-                    } else {
-                        pane.skip_below
-                    };
-                    let behind = if pane.behind_window {
-                        floor.map_or(index + 1, |floor| floor + 1)
-                    } else {
-                        (index + 1 + skip_below).min(elements.len())
-                    };
-                    let behind_end = (!pane.behind_window && canvas.model.window.is_some())
-                        .then_some(content_floor)
-                        .flatten()
-                        .filter(|&end| end > behind);
-                    Some(Found {
-                        index,
-                        behind,
-                        skip_below,
-                        behind_end,
-                        behind_window: pane.behind_window,
-                        glass: Glass {
-                            shapes: Vec::new(),
-                            contrast: pane.contrast,
-                            frost: pane.frost,
-                            bends: pane.placed.at_edge != [true; 4],
-                        },
-                        placed: vec![Placed {
-                            opacity: pane.placed.opacity * elements[index].alpha,
-                            ..pane.placed
-                        }],
-                        room: behind_end.is_none().then_some(pane.room).flatten(),
-                        min_backdrop: None,
-                        within,
-                        clip: (!canvas.model.has_pending_corners())
-                            .then_some(pane.clip)
-                            .flatten(),
-                        app,
-                        content_stamp: canvas.model.content_stamp,
-                        surface_alpha: canvas.model.surface_alpha,
-                        stretched: canvas.model.stretched,
-                        resizing,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-    })
-}
-
-fn find_pictured(
-    pictured: &Pictured<'_>,
-    elements: &[OutputElement],
-    index_by_id: &HashMap<Id, usize>,
-) -> Option<Found> {
-    let index = *index_by_id.get(&pictured.id)?;
-    place(
-        index,
-        &elements[index],
-        pictured.glass.clone(),
-        pictured.surface,
-        pictured.size,
-    )
-    .map(|found| Found {
-        room: pictured.room,
-        min_backdrop: pictured.min_backdrop,
-        ..found
-    })
-}
-
-fn place(
-    index: usize,
-    element: &OutputElement,
-    glass: Glass,
-    surface: Point<i32, Logical>,
-    size: Size<f64, Logical>,
-) -> Option<Found> {
-    if size.w <= 0.0 || size.h <= 0.0 || element.alpha <= 0.0 {
-        return None;
-    }
-    let geometry = element.geometry.to_f64();
-    let stretch = (geometry.size.w / size.w, geometry.size.h / size.h);
-    let alpha = element.alpha;
-    let placed = glass
-        .shapes
-        .iter()
-        .map(|shape| {
-            let rect = shape.rect.to_f64();
-            let (x, y) = (
-                f64::from(surface.x) + rect.loc.x,
-                f64::from(surface.y) + rect.loc.y,
-            );
-            Placed {
-                rect: Rectangle::new(
-                    (
-                        geometry.loc.x + x * stretch.0,
-                        geometry.loc.y + y * stretch.1,
-                    )
-                        .into(),
-                    (rect.size.w * stretch.0, rect.size.h * stretch.1).into(),
-                ),
-                radii: shape
-                    .radii
-                    .map(|radius| f64::from(radius) * stretch.0.min(stretch.1)),
-                opacity: shape.opacity * alpha,
-                fade: 0.0,
-                scale: stretch.0.min(stretch.1),
-                at_edge: [false; 4],
-            }
-        })
-        .collect();
-    Some(Found {
-        index,
-        behind: index + 1,
-        skip_below: 0,
-        behind_end: None,
-        behind_window: false,
-        glass,
-        placed,
-        room: None,
-        within: None,
-        clip: None,
-        app: false,
-        content_stamp: None,
-        surface_alpha: 1.0,
-        stretched: false,
-        resizing: false,
-        min_backdrop: None,
-    })
 }
 
 /// Encodes a linear `blurred` wallpaper texture into an 8-bit texture with
@@ -1031,19 +567,25 @@ fn encode(
 #[cfg(test)]
 fn glaze_all(
     renderer: &mut Renderer,
-    target_and_bounds: (&Target, Rectangle<i32, Physical>, f64),
+    (target, whole, scale): (&Target, Rectangle<i32, Physical>, f64),
     found: Vec<Found>,
-    clear_and_optics: ([f32; 4], GlassOptics),
-    view_and_output: (Option<View>, Option<&Output>),
+    (clear, optics): ([f32; 4], GlassOptics),
+    (loupe_view, output): (Option<View>, Option<&Output>),
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
 ) {
     glaze_scene(
         renderer,
-        target_and_bounds,
+        SceneFrame {
+            target,
+            whole,
+            scale,
+            clear,
+            optics,
+            loupe_view,
+            output,
+        },
         found,
-        clear_and_optics,
-        view_and_output,
         panes,
         elements,
         Vec::new(),

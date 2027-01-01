@@ -3,7 +3,7 @@ mod waves;
 
 pub(super) use self::{
     wallpaper::{WallpaperBackdrop, WallpaperCtx, try_wallpaper_backdrop},
-    waves::glaze_waves,
+    waves::{WaveCtx, glaze_waves},
 };
 
 use std::{
@@ -17,6 +17,7 @@ use std::{
 use foldhash::HashMap;
 use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::{
+    cluster::{uniform_element_fill, uniform_solid_below},
     gauge::{Gauge, Measure},
     grown,
     pane::Contrast,
@@ -41,9 +42,6 @@ use crate::{
 // Outward rounding tolerance (in physical pixels) when checking whether a
 // scaled intra-window backdrop's mapped valid rect still covers sample_bounds.
 const SCALED_VALID_SLACK: i32 = 2;
-// Maximum uniform translucent layers composited over an opaque cover in the
-// strict uniform-solid backdrop fast path.
-const MAX_SOLID_LAYERS: usize = 8;
 // Minimum effective alpha of an element spanning the gauge area to count as an
 // intervening scrim or backdrop separating front glass panes from buried ones
 // (clears faint crystal glass fills while catching modal scrims and opaque cards).
@@ -287,75 +285,6 @@ pub fn tint(
     }
     panes.retain_tints(&seen);
     told
-}
-
-fn uniform_element_fill(
-    element: &OutputElement,
-    area: Rectangle<i32, Physical>,
-    needed: Rectangle<i32, Physical>,
-) -> Option<[f32; 4]> {
-    if element.rotation.is_some()
-        || !area.contains_rect(needed)
-        || element.hole.is_some_and(|hole| hole.overlaps(needed))
-    {
-        return None;
-    }
-    if let Draw::Solid(color) = &element.draw {
-        return Some(color.map(|c| c * element.alpha));
-    }
-    let (color, is_square) = meridian_renderer::rounded::uniform_rounded_fill(&element.draw)?;
-    let covers = is_square
-        || element
-            .opaque
-            .iter()
-            .any(|opaque| opaque.contains_rect(needed));
-    covers.then_some(color.map(|c| c * element.alpha))
-}
-
-fn composite_over(top: [f32; 4], bottom: [f32; 4]) -> [f32; 4] {
-    let inv = (1.0 - top[3]).max(0.0);
-    [
-        top[0] + bottom[0] * inv,
-        top[1] + bottom[1] * inv,
-        top[2] + bottom[2] * inv,
-        top[3] + bottom[3] * inv,
-    ]
-}
-
-pub(super) fn uniform_solid_below(
-    below: &[OutputElement],
-    needed: Rectangle<i32, Physical>,
-    clear: [f32; 4],
-) -> Option<[f32; 4]> {
-    let mut layers = [[0.0_f32; 4]; MAX_SOLID_LAYERS];
-    let mut layer_count = 0usize;
-    let mut base = None;
-    for element in below {
-        let Some(area) = element.area() else {
-            continue;
-        };
-        if !area.overlaps(needed) {
-            continue;
-        }
-        let color = uniform_element_fill(element, area, needed)?;
-        if color[3] >= 1.0 {
-            base = Some(color);
-            break;
-        }
-        if color[3] <= 0.0 {
-            continue;
-        }
-        if layer_count >= MAX_SOLID_LAYERS {
-            return None;
-        }
-        layers[layer_count] = color;
-        layer_count += 1;
-    }
-    let mut combined = base.or_else(|| (clear[3] >= 1.0).then_some(clear))?;
-    for layer in layers[..layer_count].iter().rev() {
-        combined = composite_over(*layer, combined);
-    }
-    Some(combined)
 }
 
 fn map_rect(

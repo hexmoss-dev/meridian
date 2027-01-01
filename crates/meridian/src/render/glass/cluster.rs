@@ -1,34 +1,27 @@
 use std::collections::VecDeque;
 
 use meridian_renderer::glass::{
+    cluster::{
+        MAX_CLUSTER_CANDIDATES, MAX_CLUSTER_ELEMENT_SPAN, SIBLING_GLYPH_SLACK, efficient_merge,
+        is_cut_band_slice, is_member_shadow, is_pictured_band_layer, is_translucent_band_fill,
+        pixels,
+    },
     grown,
     pane::{Contrast, Optics},
     reach, thinned,
 };
 
 use super::{
-    Found, GlassOptics, clipped_extent, needed_area_clipped,
-    panes::{Panes, pixels},
+    GlassOptics,
+    collect::Found,
+    cull::{clipped_extent, needed_area_clipped},
+    panes::Panes,
 };
 use crate::{
     geometry::{Physical, Rectangle, Size},
     render::OutputElement,
-    renderer::programs::{box_shadow, rounded_rect, rounded_texture},
-    scene::{Draw, Id},
+    scene::Id,
 };
-
-// Pixel slack around a sibling glass pane's extent to accept its own
-// anti-aliased border, stroke, or icon glyph painted on top of it.
-const SIBLING_GLYPH_SLACK: i32 = 2;
-// Upper physical thickness for a 1 logical px header divider up to 4x scale.
-const BAND_HAIRLINE_MAX_PX: i32 = 4;
-// Maximum compatible panes considered in one pairwise coalescing group:
-// covers frosted frames with mounted crystal controls and app glass groups
-// while keeping worst-case clustering work bounded.
-const MAX_CLUSTER_CANDIDATES: usize = 64;
-// Maximum `elements` span scanned between the topmost and bottommost
-// pane of a coalesced cluster.
-const MAX_CLUSTER_ELEMENT_SPAN: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClusterScope {
@@ -211,17 +204,6 @@ pub(super) fn prepare_found(
     }
 }
 
-fn efficient_merge(a: Rectangle<i32, Physical>, b: Rectangle<i32, Physical>) -> bool {
-    let merged = a.merge(b);
-    let merged_px = pixels(merged);
-    let separate_px = pixels(a) + pixels(b);
-    if merged_px <= separate_px * 2 {
-        return true;
-    }
-    let max_h = a.size.h.max(b.size.h);
-    i64::from(merged.size.h) * 20 <= i64::from(max_h) * 27 && merged_px * 10 <= separate_px * 22
-}
-
 fn is_backdrop_band(item: &Prepared) -> bool {
     item.found.glass.contrast == Contrast::None
         && !item.found.placed.is_empty()
@@ -278,28 +260,6 @@ fn element_on_sibling(
         })
 }
 
-fn is_member_shadow(
-    element_index: usize,
-    element: &OutputElement,
-    members: &[usize],
-    prepared: &[Prepared],
-    elements: &[OutputElement],
-) -> bool {
-    let Draw::Effect { shader, .. } = &element.draw else {
-        return false;
-    };
-    if shader.name != box_shadow::SHADER.name {
-        return false;
-    }
-    members.iter().any(|&member| {
-        let member_index = prepared[member].found.index;
-        element_index < member_index
-            && elements[element_index..member_index].iter().all(|el| {
-                matches!(&el.draw, Draw::Effect { shader, .. } if shader.name == box_shadow::SHADER.name)
-            })
-    })
-}
-
 fn overlaps_foreground_member(
     area: Rectangle<i32, Physical>,
     members: &[usize],
@@ -314,74 +274,6 @@ fn overlaps_foreground_member(
     })
 }
 
-fn is_pictured_band_layer(element: &OutputElement) -> bool {
-    if !element.opaque.is_empty() {
-        return false;
-    }
-    match &element.draw {
-        Draw::Texture(_) => true,
-        Draw::Effect { shader, .. } => shader.name == rounded_texture::SHADER.name,
-        Draw::Solid(_) => false,
-    }
-}
-
-fn band_edge_flags(area: Rectangle<i32, Physical>, visible: Rectangle<i32, Physical>) -> [bool; 4] {
-    let slack = SIBLING_GLYPH_SLACK;
-    [
-        area.loc.y <= visible.loc.y + slack,
-        area.loc.x + area.size.w >= visible.loc.x + visible.size.w - slack,
-        area.loc.y + area.size.h >= visible.loc.y + visible.size.h - slack,
-        area.loc.x <= visible.loc.x + slack,
-    ]
-}
-
-fn is_cut_band_slice(
-    area: Rectangle<i32, Physical>,
-    visible: Rectangle<i32, Physical>,
-    translucent_solid: bool,
-    members: &[usize],
-    prepared: &[Prepared],
-) -> bool {
-    let slack = SIBLING_GLYPH_SLACK;
-    if !grown(visible, slack).contains_rect(area) {
-        return false;
-    }
-    let [top, right, bottom, left] = band_edge_flags(area, visible);
-    let full_width = area.size.w >= visible.size.w - slack;
-    let full_height = area.size.h >= visible.size.h - slack;
-    if full_width && full_height {
-        return true;
-    }
-    if translucent_solid {
-        if full_width {
-            return true;
-        }
-        let left_inset = area.loc.x - visible.loc.x;
-        let right_inset = (visible.loc.x + visible.size.w) - (area.loc.x + area.size.w);
-        let trimmed_strip =
-            (top || bottom) && (left || right || (left_inset - right_inset).abs() <= slack);
-        if trimmed_strip {
-            return true;
-        }
-        let hairline = area.size.h <= BAND_HAIRLINE_MAX_PX || area.size.w <= BAND_HAIRLINE_MAX_PX;
-        return hairline && !overlaps_foreground_member(area, members, prepared);
-    }
-    // Rounded window corner pictures cut from the band touch one horizontal
-    // and one vertical edge of the band's visible rectangle.
-    (top || bottom) && (left || right)
-}
-
-fn is_translucent_band_fill(element: &OutputElement) -> bool {
-    if !element.opaque.is_empty() {
-        return false;
-    }
-    match &element.draw {
-        Draw::Solid(color) => color[3] * element.alpha < 1.0,
-        Draw::Effect { shader, .. } => shader.name == rounded_rect::SHADER.name,
-        Draw::Texture(_) => false,
-    }
-}
-
 fn element_on_backdrop_band(
     element_index: usize,
     element: &OutputElement,
@@ -391,8 +283,7 @@ fn element_on_backdrop_band(
     elements: &[OutputElement],
 ) -> bool {
     let translucent_fill = is_translucent_band_fill(element);
-    let pictured_band = !translucent_fill && is_pictured_band_layer(element);
-    if !translucent_fill && !pictured_band {
+    if !translucent_fill && !is_pictured_band_layer(element) {
         return false;
     }
     members.iter().copied().any(|other| {
@@ -403,7 +294,9 @@ fn element_on_backdrop_band(
         let clip = elements[band.found.index].clip;
         band.extents.iter().any(|&extent| {
             let visible = clipped_extent(extent, clip).unwrap_or(extent);
-            is_cut_band_slice(area, visible, translucent_fill, members, prepared)
+            is_cut_band_slice(area, visible, translucent_fill, || {
+                overlaps_foreground_member(area, members, prepared)
+            })
         })
     })
 }
@@ -428,7 +321,12 @@ fn pane_intervening_clean(
         };
         if area.overlaps(needed)
             && !element_on_sibling(elem_idx, area, owner, members, prepared)
-            && !is_member_shadow(elem_idx, element, members, prepared, elements)
+            && !is_member_shadow(
+                elem_idx,
+                element,
+                elements,
+                members.iter().map(|&m| prepared[m].found.index),
+            )
             && !element_on_backdrop_band(elem_idx, element, area, members, prepared, elements)
         {
             return false;

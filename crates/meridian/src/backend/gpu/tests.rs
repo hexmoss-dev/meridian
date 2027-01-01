@@ -658,10 +658,12 @@ fn output_readback_clips_color_pick_to_one_pixel_target() {
             &output,
             [0.0; 4],
             Vec::new(),
-            pick_region,
-            DrmFourcc::Nv12,
-            true,
-            None,
+            super::capture::ReadbackRequest {
+                region: pick_region,
+                fourcc: DrmFourcc::Nv12,
+                upright: true,
+                view: None,
+            },
         )
         .is_none()
     );

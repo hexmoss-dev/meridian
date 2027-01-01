@@ -1,15 +1,20 @@
 mod atlas;
 
-use std::{
-    os::fd::OwnedFd,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{os::fd::OwnedFd, rc::Rc, time::Instant};
 
 use foldhash::HashMap;
 use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::{
-    SLACK, atlas::BlurAtlas, backdrop::Backdrop, blur_unit, gauge::Gauge,
+    SLACK,
+    atlas::BlurAtlas,
+    backdrop::Backdrop,
+    blur_unit,
+    cluster::pixels,
+    gauge::Gauge,
+    pool::{
+        SHRINK_AFTER, SPARE_FOR, SolidCache, SpareQuery, keep_spare, moved_axis, moved_over,
+        take_spare,
+    },
 };
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
@@ -17,40 +22,20 @@ use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 pub(super) use self::atlas::{AtlasGlazed, ScratchAtlas};
 use super::bake::PaneSlots;
 use crate::{
-    geometry::{Physical, Rectangle, Size, Transform},
-    render::{OutputElement, wallpaper},
-    renderer,
-    scene::{self, Draw, History, Id},
+    geometry::{Physical, Rectangle, Size},
+    render::wallpaper,
+    scene::{History, Id},
 };
 
-const SPARE_FOR: Duration = Duration::from_secs(30);
-// Maximum spare full-size backdrops retained across transient closes and
-// Overview card splits/merges before evicting oldest entries.
-pub(super) const MAX_SPARE_BACKDROPS: usize = 6;
-// Total pixel budget across spare backdrops (auto-expired after SPARE_FOR and
-// dropped immediately when glass is disabled).
-pub(super) const MAX_SPARE_PIXELS: i64 = 3_000_000;
 // Pixel bucket granularity for stretched app backdrops (Overview enter/exit)
 // so growing cards allocate once per 64 px step without inflating peak VRAM.
 const STRETCHED_BACKDROP_BUCKET: i32 = 64;
 // Pixel bucket granularity for growing or interactively resized app backdrops
 // (matching canvas TILE_STEP = 128) so drags allocate 1-2 times instead of per step.
 const RESIZE_BACKDROP_BUCKET: i32 = 128;
-// Grace period before shrinking an oversized app-window backdrop so Overview
-// enter/exit and transient resizes avoid VM_BIND reallocations.
-const SHRINK_AFTER: Duration = Duration::from_secs(5);
-// Maximum cached 1x1 textures held for the uniform-solid glass fast path.
-const MAX_SOLID_CACHE: usize = 16;
 // Subpixel rounding slack around an intra-window backdrop so 1-2 px jitter
 // on fractional-scale drags stays inside the populated valid area.
 pub(super) const INTRA_WINDOW_JITTER_SLACK: i32 = 2;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct SolidKey {
-    color: [u32; 4],
-    fourcc: u32,
-    linear: bool,
-}
 
 /// What an output keeps of the glass on it from frame to frame, by the
 /// element of the surface it is under.
@@ -61,7 +46,7 @@ pub struct Panes {
     pub(super) atlas_surfaces: HashMap<Id, AtlasGlazed>,
     pub(super) slots: HashMap<Id, PaneSlots>,
     pub(super) spare: Vec<(Backdrop, Instant)>,
-    solid_cache: HashMap<SolidKey, Texture>,
+    solid_cache: SolidCache,
     /// What is behind each canvas measured, by the canvas' floor.
     pub(super) gauges: HashMap<Id, Gauge>,
     pub(super) tints: HashMap<Id, Gauge>,
@@ -252,11 +237,15 @@ impl Panes {
                 .surfaces
                 .values()
                 .any(|g| !g.backdrop.behind().0.on(device))
-            || self.solid_cache.values().any(|t| !t.on(device))
+            || !self.solid_cache.all_on(renderer)
             || self.atlases.iter().any(|a| !a.atlas.blurred().on(device));
         if stale {
             self.clear_own_backdrops();
         }
+    }
+
+    pub(super) fn keep(&mut self, backdrop: Backdrop, now: Instant) {
+        keep_spare(&mut self.spare, backdrop, now);
     }
 
     pub(super) fn release_scratch(&mut self, now: Instant) {
@@ -269,61 +258,6 @@ impl Panes {
         self.refresh_atlas_usage(now);
     }
 
-    pub(super) fn keep(&mut self, backdrop: Backdrop, now: Instant) {
-        if backdrop.is_solid() {
-            return;
-        }
-        self.spare.push((backdrop, now));
-        let mut total: i64 = self.spare.iter().map(|(b, _)| pixels(b.area)).sum();
-        while self.spare.len() > MAX_SPARE_BACKDROPS || total > MAX_SPARE_PIXELS {
-            let Some((drop_idx, _)) = self
-                .spare
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (b, since))| (*since, pixels(b.area)))
-            else {
-                break;
-            };
-            let (removed, _) = self.spare.swap_remove(drop_idx);
-            total -= pixels(removed.area);
-        }
-    }
-
-    fn solid_texture(
-        &mut self,
-        renderer: &mut Renderer,
-        color: [f32; 4],
-        fourcc: DrmFourcc,
-        linear: bool,
-    ) -> Result<Texture, VulkanError> {
-        let key = SolidKey {
-            color: color.map(f32::to_bits),
-            fourcc: fourcc as u32,
-            linear,
-        };
-        if let Some(texture) = self.solid_cache.get(&key)
-            && texture.on(renderer.device())
-        {
-            return Ok(texture.clone());
-        }
-        if self.solid_cache.len() >= MAX_SOLID_CACHE {
-            self.solid_cache.clear();
-        }
-        let fill = if linear { srgb_to_light(color) } else { color };
-        let texture = renderer::texture_of(renderer, "solid glass", fourcc, (1, 1))?;
-        let rect = Rectangle::from_size((1, 1).into());
-        scene::record_into(
-            renderer,
-            &texture,
-            vec![OutputElement::new(Id::new(), rect, Draw::Solid(fill))],
-            Size::from((1, 1)),
-            Transform::Normal,
-            [0.0; 4],
-        )?;
-        self.solid_cache.insert(key, texture.clone());
-        Ok(texture)
-    }
-
     pub(super) fn fit_solid(
         &mut self,
         renderer: &mut Renderer,
@@ -332,12 +266,13 @@ impl Panes {
         (blur, fourcc): ((u32, f32), DrmFourcc),
         (color, stamp): ([f32; 4], Option<u64>),
     ) -> Result<(), VulkanError> {
-        let behind = self.solid_texture(renderer, color, fourcc, false)?;
+        let behind = self.solid_cache.texture(renderer, color, fourcc, false)?;
         self.atlas_surfaces.remove(&key);
         let blurred = if blur.0 == 0 && blur.1 <= 0.0 {
             behind.clone()
         } else {
-            self.solid_texture(renderer, color, DrmFourcc::Abgr16161616f, true)?
+            self.solid_cache
+                .texture(renderer, color, DrmFourcc::Abgr16161616f, true)?
         };
         if let Some(glazed) = self.surfaces.get_mut(&key)
             && glazed.backdrop.is_solid()
@@ -361,7 +296,7 @@ impl Panes {
             last_under_glass: None,
         };
         if let Some(old) = self.surfaces.insert(key, glazed) {
-            self.keep(old.backdrop, Instant::now());
+            keep_spare(&mut self.spare, old.backdrop, Instant::now());
         }
         Ok(())
     }
@@ -475,15 +410,20 @@ impl Panes {
                     && !glazed.backdrop.area.contains_rect(ctx.needed)
             })
             .map(|glazed| glazed.backdrop.area);
-        let spare_ctx = if shrinking {
-            FitContext {
-                allow_oversize: false,
-                ..ctx
-            }
-        } else {
-            ctx
+        let allow_oversize = !shrinking && (ctx.allow_oversize || ctx.resizing);
+        let query = SpareQuery {
+            needed: ctx.needed,
+            whole: ctx.whole,
+            move_bounds: if allow_oversize {
+                ctx.move_bounds.merge(ctx.whole).merge(ctx.needed)
+            } else {
+                ctx.whole
+            },
+            blur: ctx.blur,
+            fourcc: ctx.fourcc,
+            allow_oversize,
         };
-        let backdrop = if let Some(mut backdrop) = self.spare_for(spare_ctx) {
+        let backdrop = if let Some(mut backdrop) = take_spare(&mut self.spare, query) {
             backdrop.set_blur(renderer, ctx.blur)?;
             backdrop
         } else {
@@ -522,61 +462,9 @@ impl Panes {
         if let Some(outgrown) = self.surfaces.insert(key, glazed)
             && !shrinking
         {
-            self.keep(outgrown.backdrop, ctx.now);
+            keep_spare(&mut self.spare, outgrown.backdrop, ctx.now);
         }
         Ok(())
-    }
-
-    fn spare_for(&mut self, ctx: FitContext) -> Option<Backdrop> {
-        let allow_oversize = ctx.allow_oversize || ctx.resizing;
-        let max_ratio = if allow_oversize { 4 } else { 2 };
-        let needed_px = pixels(ctx.needed);
-        let best = self
-            .spare
-            .iter()
-            .enumerate()
-            .filter(|(_, (spare, _))| {
-                matches_backdrop(spare, ctx.blur, ctx.fourcc)
-                    && spare.area.contains_rect(ctx.needed)
-                    && (ctx.whole.contains_rect(spare.area) || allow_oversize)
-                    && pixels(spare.area) <= max_ratio * needed_px
-            })
-            .min_by_key(|(_, (spare, _))| pixels(spare.area))
-            .map(|(idx, _)| idx);
-        if let Some(idx) = best {
-            return Some(self.spare.swap_remove(idx).0);
-        }
-        let move_bounds = if allow_oversize {
-            ctx.move_bounds.merge(ctx.whole).merge(ctx.needed)
-        } else {
-            ctx.whole
-        };
-        let movable = self
-            .spare
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, (spare, _))| {
-                if !matches_backdrop(spare, ctx.blur, ctx.fourcc)
-                    || pixels(spare.area) > max_ratio * needed_px
-                {
-                    return None;
-                }
-                let area =
-                    moved_over(spare.area.size, ctx.needed, ctx.whole, ctx.blur).or_else(|| {
-                        allow_oversize.then(|| {
-                            moved_over(spare.area.size, ctx.needed, move_bounds, ctx.blur)
-                                .unwrap_or_else(|| Rectangle::new(ctx.needed.loc, spare.area.size))
-                        })
-                    })?;
-                let fits = spare.area.size.w >= ctx.needed.size.w
-                    && spare.area.size.h >= ctx.needed.size.h;
-                fits.then_some((idx, pixels(spare.area), area))
-            })
-            .min_by_key(|&(_, px, _)| px);
-        let (idx, _, area) = movable?;
-        let mut backdrop = self.spare.swap_remove(idx).0;
-        backdrop.move_to(area);
-        Some(backdrop)
     }
 }
 
@@ -608,18 +496,6 @@ fn collect_gauge_fences(
 
 fn prune_watched(gauges: &HashMap<Id, Gauge>, watched: &mut HashMap<Id, u64>) {
     watched.retain(|id, seq| gauges.get(id).and_then(Gauge::reading_seq) == Some(*seq));
-}
-
-fn srgb_to_light([r, g, b, a]: [f32; 4]) -> [f32; 4] {
-    if a <= 0.0 {
-        return [r, g, b, a];
-    }
-    [
-        (r / a).max(0.0).powf(2.2) * a,
-        (g / a).max(0.0).powf(2.2) * a,
-        (b / a).max(0.0).powf(2.2) * a,
-        a,
-    ]
 }
 
 pub(super) fn blur_at_least((h_have, s_have): (u32, f32), (h_want, s_want): (u32, f32)) -> bool {
@@ -744,60 +620,6 @@ pub(super) fn backdrop_area(
         (y, h) = expand_aligned(y, h, min.h, whole.loc.y, whole.size.h, unit);
     }
     Rectangle::new((x, y).into(), (w, h).into())
-}
-
-fn moved_axis(start: i32, length: i32, wanted: i32, low: i32, room: i32, unit: i32) -> Option<i32> {
-    let min_pos = low.max(start + length - wanted);
-    let max_pos = start.min(low + room - wanted);
-    if min_pos > max_pos {
-        return None;
-    }
-    let ideal = (start - (wanted - length) / 2).clamp(min_pos, max_pos);
-    let grid_min = low + ((min_pos - low + unit - 1) / unit) * unit;
-    let grid_max = low + ((max_pos - low) / unit) * unit;
-    if grid_min <= grid_max {
-        let rounded = low + ((ideal - low + unit / 2) / unit) * unit;
-        return Some(rounded.clamp(grid_min, grid_max));
-    }
-    (wanted + unit > room).then_some(ideal)
-}
-
-pub(super) fn moved_over(
-    size: Size<i32, Physical>,
-    needed: Rectangle<i32, Physical>,
-    whole: Rectangle<i32, Physical>,
-    blur: (u32, f32),
-) -> Option<Rectangle<i32, Physical>> {
-    if size.w < needed.size.w
-        || size.h < needed.size.h
-        || size.w > whole.size.w
-        || size.h > whole.size.h
-    {
-        return None;
-    }
-    let unit = blur_unit(blur.0, blur.1);
-    let x = moved_axis(
-        needed.loc.x,
-        needed.size.w,
-        size.w,
-        whole.loc.x,
-        whole.size.w,
-        unit,
-    )?;
-    let y = moved_axis(
-        needed.loc.y,
-        needed.size.h,
-        size.h,
-        whole.loc.y,
-        whole.size.h,
-        unit,
-    )?;
-    let area = Rectangle::new((x, y).into(), size);
-    area.contains_rect(needed).then_some(area)
-}
-
-pub(super) fn pixels(area: Rectangle<i32, Physical>) -> i64 {
-    i64::from(area.size.w) * i64::from(area.size.h)
 }
 
 fn bucket_axis(len: i32, max: i32, step: i32) -> i32 {

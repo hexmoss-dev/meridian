@@ -215,18 +215,16 @@ fn build_pane_emits_single_texture_glass_and_tracks_blur_in_bake_key() {
         BackdropView::from_backdrop(Id::new(), &frosted_backdrop, frosted_backdrop.area);
     let lens_view = BackdropView::from_backdrop(Id::new(), &lens_backdrop, lens_backdrop.area);
     let is_single_texture = |view: &BackdropView<'_>, glass: &Glass, with_optics: Optics| {
-        let els = build_pane(
-            view,
-            (Id::new(), Id::new()),
-            shape,
+        let style = PaneStyle {
             glass,
-            (with_optics, 0.5, true),
+            optics: with_optics,
+            refraction: 0.5,
+            rimmed: true,
             window_clip,
-            1.0,
-            None,
-            [0.0; 4],
-        )
-        .elements_for(&Target::SDR);
+            tint: [0.0; 4],
+        };
+        let els = build_pane(view, (Id::new(), Id::new()), shape, style, 1.0, None)
+            .elements_for(&Target::SDR);
         matches!(
             els[0].draw,
             Draw::Effect {
@@ -244,18 +242,23 @@ fn build_pane_emits_single_texture_glass_and_tracks_blur_in_bake_key() {
     assert!(is_single_texture(&lens_view, &lens_glass, optics));
 
     let backdrop_id = Id::new();
+    let frosted_style = PaneStyle {
+        glass: &frosted_glass,
+        optics,
+        refraction: 0.5,
+        rimmed: true,
+        window_clip,
+        tint: [0.0; 4],
+    };
     let key_for = |blur_rev| {
         BakeKey::of(
             area,
             (backdrop_id, area, blur_rev, 0),
             DrmFourcc::Abgr8888,
             &shape,
-            &frosted_glass,
-            (optics, 0.5, true),
-            window_clip,
+            frosted_style,
             &Target::SDR,
             false,
-            [0.0; 4],
         )
     };
     assert_ne!(

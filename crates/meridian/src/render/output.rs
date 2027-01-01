@@ -113,11 +113,13 @@ pub fn output_elements(
     let mut elements = painter.finished();
     resolve_lamp_backdrops(
         renderer,
-        output,
-        target,
-        place,
+        LampPass {
+            output,
+            target,
+            place,
+            now,
+        },
         shell,
-        now,
         pending_lamps,
         &mut elements,
     );
@@ -128,24 +130,25 @@ pub fn output_elements(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "resolves live screen-space blurred backdrops for warping lamp windows after painting the scene below"
-)]
+#[derive(Clone, Copy)]
+struct LampPass<'a> {
+    output: &'a Output,
+    target: &'a Target,
+    place: Place,
+    now: Instant,
+}
+
 fn resolve_lamp_backdrops(
     renderer: &mut Renderer,
-    output: &Output,
-    target: &Target,
-    place: Place,
+    pass: LampPass<'_>,
     shell: &mut Shell,
-    now: Instant,
     pending_lamps: Vec<super::PendingLamp>,
     elements: &mut [OutputElement],
 ) {
     if pending_lamps.is_empty() {
         return;
     }
-    let clear = target.color(shell.desktop.look.wallpaper.primary);
+    let clear = pass.target.color(shell.desktop.look.wallpaper.primary);
     let optics = shell.desktop.app_optics;
     let glass = shell.desktop.glass;
     for entry in pending_lamps.into_iter().rev() {
@@ -154,10 +157,10 @@ fn resolve_lamp_backdrops(
         {
             lamp.resolve_live_backdrop(
                 renderer,
-                output,
-                target,
-                place,
-                (&entry.layout, now),
+                pass.output,
+                pass.target,
+                pass.place,
+                (&entry.layout, pass.now),
                 (optics, clear, glass),
                 entry.range,
                 elements,
@@ -308,77 +311,62 @@ impl Painter<'_> {
 
     fn paint_window_entry(
         &mut self,
-        output: &Output,
+        ctx: &OrderedWindowContext<'_>,
         window: &mut Window,
-        (workspaces, streams, overview): (
-            &crate::workspaces::Workspaces,
-            &crate::stream_workspaces::Streams,
-            Option<&Overview>,
-        ),
-        (selected, glass, motion_style, depth): (Option<(WindowId, Pose)>, bool, MotionStyle, f64),
+        depth: f64,
     ) {
         let now = self.now;
         let dimmed = window.dimmed.value(now) as f32;
-        let spread = overview.and_then(|open| open.pose(window.id, now, window.pose(now)));
-        let stream = streams.of_surface(window.wl_surface());
-        if let (Some(pose), Some(overview)) = (spread, overview) {
-            let lifted = selected.filter(|&(id, _)| id == window.id && stream.is_none());
-            if pose.frame.overlaps(output_area(output).to_f64()) {
+        let spread = ctx
+            .overview
+            .and_then(|open| open.pose(window.id, now, window.pose(now)));
+        let stream = ctx.streams.of_surface(window.wl_surface());
+        if let (Some(pose), Some(overview)) = (spread, ctx.overview) {
+            let lifted = ctx
+                .selected
+                .filter(|&(id, _)| id == window.id && stream.is_none());
+            if pose.frame.overlaps(output_area(ctx.output).to_f64()) {
                 if let Some(stream) = stream {
-                    let shown = workspaces.is_active(window.workspace);
-                    self.spread_stream(stream, window, pose, overview, (shown, glass));
+                    let shown = ctx.workspaces.is_active(window.workspace);
+                    self.spread_stream(stream, window, pose, overview, (shown, ctx.glass));
                 }
-                self.spread_window(window, pose, dimmed, overview, lifted, glass);
+                self.spread_window(window, pose, dimmed, overview, lifted, ctx.glass);
                 self.rounded = None;
             }
             return;
         }
-        let Some(travel) = workspaces
-            .window_travel(window, output, now)
+        let Some(travel) = ctx
+            .workspaces
+            .window_travel(window, ctx.output, now)
             .filter(|_| window.drawn())
         else {
             return;
         };
-        let opacity = workspaces.window_opacity(window, now);
+        let opacity = ctx.workspaces.window_opacity(window, now);
         if let Some(stream) = stream {
             let mut pose = window.pose(now);
             pose.frame.loc.x += travel.offset;
             let accent = self.accent();
-            self.stream_lost(stream, (pose.frame, 0.0, 1.0), accent, (glass, opacity));
+            self.stream_lost(stream, (pose.frame, 0.0, 1.0), accent, (ctx.glass, opacity));
         }
         let scratchpad_pose = (window.workspace == SCRATCHPAD)
-            .then(|| workspaces.scratchpad_pose(now))
+            .then(|| ctx.workspaces.scratchpad_pose(now))
             .flatten();
         self.window_on_workspace(
             window,
             dimmed,
-            output,
+            ctx.output,
             travel,
             scratchpad_pose,
-            (opacity, motion_style, depth),
+            (opacity, ctx.motion_style, depth),
         );
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "paints one ordered window with its surrounding leaving, snapping, closing, and scratchpad elements"
-    )]
     fn paint_ordered_window(
         &mut self,
-        output: &Output,
+        ctx: &OrderedWindowContext<'_>,
         window: &mut Window,
-        (leaving, gone, windows_ids, snapping): (
-            &[Leaving],
-            &[Closing],
-            &[WindowId],
-            Option<&Snapping>,
-        ),
-        (workspaces, streams, overview): (
-            &crate::workspaces::Workspaces,
-            &crate::stream_workspaces::Streams,
-            Option<&Overview>,
-        ),
-        (selected, glass, motion_style, depth): (Option<(WindowId, Pose)>, bool, MotionStyle, f64),
+        depth: f64,
         scratchpad: &mut Option<(&Id, f32)>,
         under_glass: &mut Vec<OutputElement>,
     ) {
@@ -386,20 +374,15 @@ impl Painter<'_> {
             && let Some(pane) = scratchpad.take()
         {
             self.covered_frames.clear();
-            self.glass_across(output, pane, glass);
+            self.glass_across(ctx.output, pane, ctx.glass);
             self.elements.append(under_glass);
         }
-        self.leaving_over(leaving, Some(window.id));
-        self.paint_window_entry(
-            output,
-            window,
-            (workspaces, streams, overview),
-            (selected, glass, motion_style, depth),
-        );
-        if let Some(snapping) = snapping.filter(|snapping| snapping.window == window.id) {
-            self.snap_preview(snapping, glass);
+        self.leaving_over(ctx.leaving, Some(window.id));
+        self.paint_window_entry(ctx, window, depth);
+        if let Some(snapping) = ctx.snapping.filter(|snapping| snapping.window == window.id) {
+            self.snap_preview(snapping, ctx.glass);
         }
-        self.closings_under(gone, windows_ids, Some(window.id));
+        self.closings_under(ctx.gone, ctx.windows_ids, Some(window.id));
     }
 
     fn paint_windows(
@@ -458,6 +441,19 @@ impl Painter<'_> {
                 1.0 - idx as f64 / (total - 1) as f64
             }
         };
+        let ctx = OrderedWindowContext {
+            output,
+            leaving,
+            gone,
+            windows_ids: &windows_ids,
+            snapping,
+            workspaces,
+            streams,
+            overview,
+            selected,
+            glass,
+            motion_style,
+        };
         if needs_sort {
             for (idx, window) in order_windows(
                 windows,
@@ -469,11 +465,9 @@ impl Painter<'_> {
             .enumerate()
             {
                 self.paint_ordered_window(
-                    output,
+                    &ctx,
                     window,
-                    (leaving, gone, &windows_ids, snapping),
-                    (workspaces, streams, overview),
-                    (selected, glass, motion_style, depth_of(idx)),
+                    depth_of(idx),
                     &mut scratchpad,
                     under_glass,
                 );
@@ -481,11 +475,9 @@ impl Painter<'_> {
         } else {
             for (idx, window) in windows.iter_mut().rev().enumerate() {
                 self.paint_ordered_window(
-                    output,
+                    &ctx,
                     window,
-                    (leaving, gone, &windows_ids, snapping),
-                    (workspaces, streams, overview),
-                    (selected, glass, motion_style, depth_of(idx)),
+                    depth_of(idx),
                     &mut scratchpad,
                     under_glass,
                 );
@@ -496,6 +488,20 @@ impl Painter<'_> {
             self.elements.append(under_glass);
         }
     }
+}
+
+struct OrderedWindowContext<'a> {
+    output: &'a Output,
+    leaving: &'a [Leaving],
+    gone: &'a [Closing],
+    windows_ids: &'a [WindowId],
+    snapping: Option<&'a Snapping>,
+    workspaces: &'a crate::workspaces::Workspaces,
+    streams: &'a crate::stream_workspaces::Streams,
+    overview: Option<&'a Overview>,
+    selected: Option<(WindowId, Pose)>,
+    glass: bool,
+    motion_style: MotionStyle,
 }
 
 struct SceneWindows<'a> {

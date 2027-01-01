@@ -733,12 +733,13 @@ impl Painter<'_> {
         };
         let strips = resized.elements(
             self.place,
-            clip,
             framing.real_content.size,
-            radii,
-            framing.pose.alpha,
-            self.look.simple_corners,
-            self.target.sdr,
+            (clip, radii),
+            (
+                framing.pose.alpha,
+                self.look.simple_corners,
+                self.target.sdr,
+            ),
         );
         if strips.iter().all(Option::is_none) {
             return;
