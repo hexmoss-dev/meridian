@@ -691,14 +691,24 @@ fn number(options: &Properties, key: &str) -> u32 {
     options::option(options, key).unwrap_or_default()
 }
 
-async fn ask(app_id: &str, parent_window: &str) -> bool {
-    let back = (meridian_config::Store::desktop())
-        .get::<meridian_config::groups::Shortcuts>()
+async fn restore_shortcut_label(store: meridian_config::Store) -> Option<String> {
+    let shortcuts =
+        meridian_loop::off_thread(move || store.get::<meridian_config::groups::Shortcuts>())
+            .await
+            .unwrap_or_default();
+    shortcuts
         .of("restore-shortcuts")
         .first()
         .map(|accelerator| accelerator::label(accelerator))
-        .filter(|back| !back.is_empty());
-    let who = question::app_name(app_id);
+        .filter(|back| !back.is_empty())
+}
+
+async fn ask(app_id: &str, parent_window: &str) -> bool {
+    let (back, who) = futures_util::future::join(
+        restore_shortcut_label(meridian_config::Store::desktop()),
+        question::app_name(app_id),
+    )
+    .await;
     let mut body = tr!("app-wants-to-take-the-keyboard", app = &who);
     if let Some(back) = back {
         // Translators: the shortcut is written as it is pressed, like Super+Escape.

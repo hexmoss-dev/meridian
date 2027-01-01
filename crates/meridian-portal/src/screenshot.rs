@@ -154,7 +154,7 @@ impl Camera {
         let settled = options::flag(options, "permission_store_checked", false)
             && !options::flag(options, "interactive", false);
         if !settled {
-            let who = crate::question::app_name(app_id);
+            let who = crate::question::app_name(app_id).await;
             let text = Text {
                 title: tr!("screenshot"),
                 subtitle: tr!("take-a-screenshot"),
