@@ -990,3 +990,111 @@ fn floating_osk_occlusion_scrolls_scrollable_entry_clear_and_reports_unhandled_f
         "non-scrolling layout must report unhandled so compositor nudges floating OSK"
     );
 }
+
+#[test]
+fn entry_on_paste_intercepts_when_returning_some_and_falls_back_to_native_paste() {
+    use crate::{
+        App, Body, Context, Page, Sender,
+        clipboard::ClipboardImage,
+        testing::AppDriver,
+        view::{View, Widget, WidgetAccess, WidgetLayout},
+    };
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Msg {
+        Edited(String),
+        StageAttachment,
+    }
+
+    struct Composer {
+        sender: Sender<Msg>,
+        text: String,
+        staged: usize,
+    }
+
+    impl App for Composer {
+        type Message = Msg;
+
+        fn update(&mut self, message: Msg) {
+            match message {
+                Msg::Edited(text) => self.text = text,
+                Msg::StageAttachment => self.staged += 1,
+            }
+        }
+
+        fn body(&self, _: &Context) -> Body<Msg> {
+            let sender = self.sender.clone();
+            let composer: View<Msg> = View::from(
+                entry(&self.text)
+                    .accessible_name("Composer")
+                    .on_input(Msg::Edited)
+                    .on_paste(move || {
+                        (sender.has_clipboard_files() || sender.has_clipboard_image())
+                            .then_some(Msg::StageAttachment)
+                    })
+                    .min_size(240.0, 36.0),
+            )
+            .map(std::convert::identity);
+            let sender_ro = self.sender.clone();
+            let read_only = entry("locked")
+                .accessible_name("Locked")
+                .read_only()
+                .on_paste(move || {
+                    sender_ro
+                        .has_clipboard_image()
+                        .then_some(Msg::StageAttachment)
+                })
+                .min_size(240.0, 36.0);
+            Body::page(Page::new(crate::col![composer, read_only]))
+        }
+    }
+
+    let mut driver = AppDriver::new(|sender| Composer {
+        sender,
+        text: "hello ".to_owned(),
+        staged: 0,
+    });
+    driver.set_clipboard_text(Some("world"));
+    driver.focus("Composer");
+    driver.shortcut("Right");
+
+    // No files or image on clipboard: on_paste returns None and native text paste runs.
+    driver.shortcut("<Control>v");
+    assert_eq!(driver.with(|app| app.text.clone()), "hello world");
+    assert_eq!(driver.with(|app| app.staged), 0);
+
+    // Undo after native text paste confirms native undo history is preserved.
+    driver.shortcut("<Control>z");
+    assert_eq!(driver.with(|app| app.text.clone()), "hello ");
+
+    // Image on clipboard: Ctrl+V intercepts via on_paste without inserting text.
+    driver.set_clipboard_image(Some(ClipboardImage {
+        mime: "image/png".to_owned(),
+        bytes: vec![0x89, 0x50],
+    }));
+    driver.shortcut("<Control>v");
+    assert_eq!(driver.with(|app| app.staged), 1);
+    assert_eq!(driver.with(|app| app.text.clone()), "hello ");
+
+    // Built-in text context menu Paste also runs on_paste and intercepts.
+    driver.open_context_menu("Composer");
+    driver.press("Paste");
+    assert_eq!(driver.with(|app| app.staged), 2);
+    assert_eq!(driver.with(|app| app.text.clone()), "hello ");
+
+    // Clearing the image restores native text paste through the context menu too.
+    driver.set_clipboard_image(None);
+    driver.open_context_menu("Composer");
+    driver.press("Paste");
+    assert_eq!(driver.with(|app| app.staged), 2);
+    assert_eq!(driver.with(|app| app.text.clone()), "hello world");
+
+    // Read-only entry never fires on_paste on Ctrl+V.
+    driver.set_clipboard_image(Some(ClipboardImage {
+        mime: "image/png".to_owned(),
+        bytes: vec![0x89, 0x50],
+    }));
+    driver.focus("Locked");
+    driver.shortcut("<Control>v");
+    assert_eq!(driver.with(|app| app.staged), 2);
+}

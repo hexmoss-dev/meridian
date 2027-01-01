@@ -586,7 +586,7 @@ fn field_key<M>(
         }
         Struck::Passed => return ControlFlow::Continue(()),
         Struck::Handled | Struck::Moved | Struck::Changed => None,
-        Struck::Paste => Some(Clip::Paste(id)),
+        Struck::Paste => entry_paste(&node.handlers, id, told),
         Struck::Copy { text, .. } => Some(Clip::Copy(text)),
     })
 }
@@ -598,6 +598,23 @@ pub(super) fn edited<M>(handlers: &HandlerBox<M>, text: &Secret, told: &mut Vec<
             .and_then(|h| h.input.as_ref())
             .map(|edited| edited(text.as_str())),
     );
+}
+
+pub(super) fn entry_paste<M>(
+    handlers: &HandlerBox<M>,
+    id: NodeId,
+    told: &mut Vec<M>,
+) -> Option<Clip> {
+    if let Some(message) = handlers
+        .get()
+        .and_then(|h| h.paste.as_ref())
+        .and_then(|paste| paste())
+    {
+        told.push(message);
+        None
+    } else {
+        Some(Clip::Paste(id))
+    }
 }
 
 pub(super) fn step_to(

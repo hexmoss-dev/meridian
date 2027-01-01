@@ -604,6 +604,11 @@ impl<M> View<M> {
         self
     }
 
+    pub(crate) fn on_paste(mut self, pasted: impl Fn() -> Option<M> + 'static) -> Self {
+        self.handlers_mut().paste = Some(Rc::new(pasted));
+        self
+    }
+
     fn access(&mut self) -> &mut Access<M> {
         self.handlers.access_mut()
     }
