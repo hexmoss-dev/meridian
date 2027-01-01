@@ -40,7 +40,7 @@ enum Taken {
     SwitchVt(i32),
     Shortcut(Action, Modifiers),
     Global(MeridianShortcutV1),
-    Overview(Keysym, Option<char>),
+    Overview(Option<(Keysym, Option<char>)>),
     SearchHandoff(Keysym, Option<char>),
     Switcher(Keysym),
     GiveUpPick,
@@ -178,7 +178,11 @@ impl State {
             }
             Taken::GiveUpPick => self.give_up_pick(time),
             Taken::ResetLoupe => self.reset_loupe(),
-            Taken::Overview(keysym, typed) => self.overview_key(keysym, typed),
+            Taken::Overview(key) => {
+                if let Some((keysym, typed)) = key {
+                    self.overview_key(keysym, typed);
+                }
+            }
             Taken::SearchHandoff(keysym, typed) => {
                 self.search_handoff_key(keysym, typed, true);
             }
@@ -280,14 +284,7 @@ impl State {
         // Shift turns Tab into ISO_Left_Tab and top-row digits into symbols,
         // so shortcuts also match against the unshifted level and Latin fallback.
         let candidates = shortcut_candidates(code, syms);
-        let inhibited = self.shortcuts_inhibited();
-        let locked = self.locked();
-        let holding = self.desktop_held();
-        let scratchpad = self.shell.workspaces.scratchpad().is_some();
-        let holder = self
-            .holding_layer()
-            .map(|layer| layer.namespace().to_owned());
-        candidates
+        let shortcut = candidates
             .iter()
             .filter_map(|&sym| {
                 self.shell
@@ -298,42 +295,61 @@ impl State {
                     .find(|shortcut| shortcut.modifiers == held && shortcut.keysym == sym)
             })
             .map(|shortcut| self.resolve_shortcut_action(shortcut, code, origin))
-            .find(|action| {
-                (!locked || matches!(action, Action::Shell(shell) if shell.works_locked()))
-                    && (!inhibited || *action == Action::RestoreShortcuts)
-                    && (!holding || action.works_held(holder.as_deref()))
-                    && (!scratchpad || action.works_over_scratchpad())
-            })
-            .map(|action| Taken::Shortcut(action, held))
-            .or_else(|| {
-                candidates
-                    .iter()
-                    .filter(|_| !locked && !inhibited && !holding)
-                    .find_map(|&sym| self.global_shortcuts.bound_to(held, sym))
-                    .cloned()
-                    .map(Taken::Global)
-            })
-            .or_else(|| {
-                let keysym = syms.modified_sym();
-                if locked || holding || is_modifier(keysym) {
-                    None
-                } else if self.switcher_open() {
-                    Some(Taken::Switcher(keysym))
-                } else {
-                    let typed = (!held.ctrl && !held.alt && !held.logo)
-                        .then(|| keysym.key_char())
-                        .flatten();
-                    if self.overview_active() {
-                        Some(Taken::Overview(keysym, typed))
-                    } else if self.search_handoff_active()
-                        && Self::search_handoff_takes(keysym, typed)
-                    {
-                        Some(Taken::SearchHandoff(keysym, typed))
-                    } else {
-                        None
-                    }
-                }
-            })
+            .find(|action| self.shortcut_allowed(action))
+            .map(|action| Taken::Shortcut(action, held));
+        if shortcut.is_some() {
+            return shortcut;
+        }
+        if self.locked() || self.desktop_held() {
+            return None;
+        }
+        if !self.shortcuts_inhibited()
+            && let Some(global) = candidates
+                .iter()
+                .find_map(|&sym| self.global_shortcuts.bound_to(held, sym))
+                .cloned()
+        {
+            return Some(Taken::Global(global));
+        }
+        self.take_modal_key(held, syms.modified_sym())
+    }
+
+    fn shortcut_allowed(&self, action: &Action) -> bool {
+        let works_locked = matches!(action, Action::Shell(shell) if shell.works_locked());
+        if self.locked() && !works_locked {
+            return false;
+        }
+        if self.shortcuts_inhibited() && *action != Action::RestoreShortcuts {
+            return false;
+        }
+        if self.desktop_held() {
+            let holder = self.holding_layer();
+            if !action.works_held(holder.as_ref().map(crate::layers::LayerSurface::namespace)) {
+                return false;
+            }
+        }
+        if self.shell.workspaces.scratchpad().is_some() && !action.works_over_scratchpad() {
+            return false;
+        }
+        !self.overview_active() || action.works_in_overview()
+    }
+
+    fn take_modal_key(&mut self, held: Modifiers, keysym: Keysym) -> Option<Taken> {
+        if is_modifier(keysym) {
+            return None;
+        }
+        if self.switcher_open() {
+            return Some(Taken::Switcher(keysym));
+        }
+        let modified = held.ctrl || held.alt || held.logo;
+        let typed = (!modified).then(|| keysym.key_char()).flatten();
+        if self.overview_active() {
+            // Swallow modified chords so blocked shortcuts neither navigate
+            // Overview nor leak to focused client windows behind it.
+            return Some(Taken::Overview((!modified).then_some((keysym, typed))));
+        }
+        (self.search_handoff_active() && Self::search_handoff_takes(keysym, typed))
+            .then_some(Taken::SearchHandoff(keysym, typed))
     }
 
     fn is_loupe_reset(&self, held: Modifiers, modified: &[Keysym]) -> bool {
@@ -456,8 +472,6 @@ impl State {
                 self.close_overview(None);
                 self.shell_actions.activate(ShellAction::ShowApps.name());
             }
-            Action::Shell(ShellAction::ClipboardHistory | ShellAction::EmojiPicker)
-                if self.overview_active() => {}
             Action::Shell(ShellAction::PowerButton) => self.power_button(),
             Action::Shell(ShellAction::SuspendKey) => self.suspend_key(),
             Action::Shell(ShellAction::LidClose) => self.lid_close_action(),

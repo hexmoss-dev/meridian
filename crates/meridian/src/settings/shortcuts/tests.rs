@@ -118,3 +118,77 @@ fn xf86_audio_pause_and_stop_have_dedicated_non_toggle_defaults() {
     assert!(ShellAction::MediaStop.works_locked());
     assert!(ShellAction::AvrcpPlay.works_locked());
 }
+
+#[test]
+fn overview_allows_shell_and_workspace_shortcuts() {
+    let allowed = [
+        Action::Overview,
+        Action::SwitchWorkspace(WorkspaceTarget::Left),
+        Action::SwitchWorkspace(WorkspaceTarget::Right),
+        Action::SwitchWorkspace(WorkspaceTarget::Last),
+        Action::SwitchWorkspace(WorkspaceTarget::Number(2)),
+        Action::PerformanceOverlay,
+        Action::ToggleStyle,
+        Action::LockScreen,
+        Action::SwitchLayout,
+        Action::SwitchLayoutBackward,
+        Action::Shell(ShellAction::Search),
+        Action::Shell(ShellAction::ShowApps),
+        Action::Shell(ShellAction::VolumeUp),
+        Action::Shell(ShellAction::VolumeDown),
+        Action::Shell(ShellAction::VolumeMute),
+        Action::Shell(ShellAction::MicMute),
+        Action::Shell(ShellAction::BrightnessUp),
+        Action::Shell(ShellAction::BrightnessDown),
+        Action::Shell(ShellAction::PlayPause),
+        Action::Shell(ShellAction::Screenshot),
+        Action::Shell(ShellAction::ScreenshotScreen),
+        Action::Shell(ShellAction::ScreenshotWindow),
+        Action::Shell(ShellAction::RecordScreen),
+        Action::Shell(ShellAction::PowerButton),
+    ];
+    for action in allowed {
+        assert!(
+            action.works_in_overview(),
+            "{action:?} should work in overview"
+        );
+    }
+}
+
+#[test]
+fn overview_blocks_window_and_launcher_shortcuts() {
+    let blocked = [
+        Action::Close,
+        Action::KillWindow,
+        Action::SwitchWindows,
+        Action::SwitchWindowsBackward,
+        Action::SwitchGroup,
+        Action::SwitchGroupBackward,
+        Action::Minimize,
+        Action::Maximize,
+        Action::Unmaximize,
+        Action::Tile(Side::Left),
+        Action::Tile(Side::Right),
+        Action::ToggleMaximized,
+        Action::ToggleFullscreen,
+        Action::Terminal,
+        Action::HomeFolder,
+        Action::RestoreShortcuts,
+        Action::ShowDesktop,
+        Action::Home,
+        Action::Scratchpad,
+        Action::MoveToScratchpad,
+        Action::MoveToWorkspace(WorkspaceTarget::Right),
+        Action::MoveToWorkspace(WorkspaceTarget::Number(2)),
+        Action::Command("true".to_owned()),
+        Action::Shell(ShellAction::ClipboardHistory),
+        Action::Shell(ShellAction::EmojiPicker),
+        Action::Shell(ShellAction::PickColor),
+    ];
+    for action in blocked {
+        assert!(
+            !action.works_in_overview(),
+            "{action:?} must be blocked in overview"
+        );
+    }
+}

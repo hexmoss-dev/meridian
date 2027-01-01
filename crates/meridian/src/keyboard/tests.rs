@@ -210,3 +210,166 @@ fn super_tap_is_ignored_while_picking() {
         "tapping Super after picking ends should open Overview"
     );
 }
+
+fn overview_selected(state: &State) -> Option<WindowId> {
+    state
+        .shell
+        .overview
+        .as_ref()
+        .and_then(crate::overview::Overview::selected)
+}
+
+fn press_chord_checked(state: &mut State, syms: &[Keysym]) {
+    let codes: Vec<Keycode> = syms
+        .iter()
+        .map(|&sym| {
+            state
+                .seat
+                .keyboard
+                .keycode_for_keysym(sym)
+                .unwrap_or_else(|| panic!("keycode for {sym:?}"))
+        })
+        .collect();
+    let now = InputTime::now();
+    for &code in &codes {
+        state.key(code, KeyState::Pressed, now, KeyOrigin::Local);
+    }
+    let action_code = *codes.last().expect("non-empty chord");
+    assert!(
+        state.taken_keys.contains(&action_code),
+        "chord {syms:?} leaked action key to focused client"
+    );
+    for &code in codes.iter().rev() {
+        state.key(code, KeyState::Released, now, KeyOrigin::Local);
+    }
+}
+
+fn assert_overview_and_window_intact(
+    state: &State,
+    focused: WindowId,
+    selected: Option<WindowId>,
+    workspace: crate::workspaces::WorkspaceId,
+    chord: &[Keysym],
+) {
+    assert!(state.overview_active(), "{chord:?} closed Overview");
+    assert_eq!(
+        overview_selected(state),
+        selected,
+        "{chord:?} moved Overview selection"
+    );
+    assert!(!state.switcher_open(), "{chord:?} opened switcher");
+    assert!(!state.picking(), "{chord:?} started kill picker");
+    assert!(
+        state.shell.workspaces.scratchpad().is_none(),
+        "{chord:?} opened scratchpad"
+    );
+    assert_eq!(
+        state.current_workspace(),
+        workspace,
+        "{chord:?} changed workspace"
+    );
+    assert_eq!(
+        state.shell.windows.len(),
+        2,
+        "{chord:?} changed window count"
+    );
+    let window = state.shell.window(focused).expect("focused window intact");
+    assert!(window.tile().is_none(), "{chord:?} tiled focused window");
+    assert!(!window.maximized(), "{chord:?} maximized focused window");
+    assert!(
+        !window.fullscreen(),
+        "{chord:?} fullscreened focused window"
+    );
+    assert!(!window.minimized, "{chord:?} minimized focused window");
+    assert_eq!(
+        window.workspace, workspace,
+        "{chord:?} moved focused window workspace"
+    );
+    assert!(state.shell.shows(window), "{chord:?} hid focused window");
+}
+
+const BLOCKED_OVERVIEW_CHORDS: &[&[Keysym]] = &[
+    &[Keysym::Super_L, Keysym::Left],
+    &[Keysym::Super_L, Keysym::Right],
+    &[Keysym::Super_L, Keysym::Up],
+    &[Keysym::Super_L, Keysym::Down],
+    &[Keysym::Alt_L, Keysym::F10],
+    &[Keysym::Super_L, Keysym::f],
+    &[Keysym::Super_L, Keysym::h],
+    &[Keysym::Alt_L, Keysym::F4],
+    &[Keysym::Super_L, Keysym::Escape],
+    &[Keysym::Super_L, Keysym::Return],
+    &[Keysym::Super_L, Keysym::Tab],
+    &[Keysym::Alt_L, Keysym::Tab],
+    &[Keysym::Shift_L, Keysym::Super_L, Keysym::Tab],
+    &[Keysym::Shift_L, Keysym::Super_L, Keysym::Page_Down],
+    &[Keysym::Super_L, Keysym::d],
+    &[Keysym::Super_L, Keysym::grave],
+    &[Keysym::Control_L, Keysym::Left],
+    &[Keysym::Alt_L, Keysym::Right],
+    &[Keysym::Control_L, Keysym::Return],
+    &[Keysym::Alt_L, Keysym::Escape],
+];
+
+fn assert_allowed_overview_controls(
+    state: &mut State,
+    initial_selected: Option<WindowId>,
+    workspace: crate::workspaces::WorkspaceId,
+) {
+    let places = state.shell.overview.as_ref().expect("overview").places();
+    assert_eq!(places.len(), 2);
+    let (left_id, right_id) = (places[0].0, places[1].0);
+    if initial_selected == Some(right_id) {
+        press_chord_checked(state, &[Keysym::Left]);
+        assert_eq!(overview_selected(state), Some(left_id));
+    }
+    press_chord_checked(state, &[Keysym::Right]);
+    assert_eq!(overview_selected(state), Some(right_id));
+    press_chord_checked(state, &[Keysym::Shift_L, Keysym::Tab]);
+    assert_eq!(overview_selected(state), Some(left_id));
+
+    press_chord_checked(state, &[Keysym::Super_L, Keysym::Page_Down]);
+    assert!(state.overview_active(), "Super+Page_Down closed Overview");
+    assert_ne!(state.current_workspace(), workspace);
+    press_chord_checked(state, &[Keysym::Super_L, Keysym::Page_Up]);
+    assert!(state.overview_active(), "Super+Page_Up closed Overview");
+    assert_eq!(state.current_workspace(), workspace);
+
+    press_chord_checked(state, &[Keysym::Super_L, Keysym::s]);
+    assert!(!state.overview_active(), "Super+S should close Overview");
+    press_chord_checked(state, &[Keysym::Super_L, Keysym::s]);
+    assert!(state.overview_active(), "Super+S should reopen Overview");
+
+    press_chord_checked(state, &[Keysym::Super_L, Keysym::x]);
+    assert!(!state.overview_active(), "Super+X should exit Overview");
+    assert!(state.search_handoff_active(), "Super+X should open search");
+
+    press_chord_checked(state, &[Keysym::Super_L, Keysym::s]);
+    assert!(state.overview_active());
+    press_chord_checked(state, &[Keysym::Super_L, Keysym::a]);
+    assert!(!state.overview_active(), "Super+A should exit Overview");
+}
+
+#[test]
+fn overview_blocks_window_shortcuts_and_swallows_modified_chords() {
+    let (mut event_loop, mut state) = crate::handlers::tests::headless_state(1, (1280, 800), false);
+    let _first =
+        crate::handlers::tests::spawn_shm_window(&mut state, (320, 220), None, 0xFF30_60C0);
+    let _second =
+        crate::handlers::tests::spawn_shm_window(&mut state, (360, 240), None, 0xFFC0_3030);
+    crate::handlers::tests::turn_until(&mut state, &mut event_loop, |s| {
+        s.shell.windows.len() == 2 && s.shell.windows.iter().all(|w| w.mapped)
+    });
+
+    let focused = state.focused().expect("focused window");
+    let workspace = state.current_workspace();
+    state.toggle_overview();
+    assert!(state.overview_active());
+    let initial_selected = overview_selected(&state);
+
+    for chord in BLOCKED_OVERVIEW_CHORDS {
+        press_chord_checked(&mut state, chord);
+        assert_overview_and_window_intact(&state, focused, initial_selected, workspace, chord);
+    }
+    assert_allowed_overview_controls(&mut state, initial_selected, workspace);
+}
