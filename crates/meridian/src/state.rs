@@ -80,6 +80,8 @@ pub struct State {
     pub started: Instant,
     /// The Wayland clients connected, Xwayland's own aside.
     pub clients: Arc<AtomicUsize>,
+    /// Active full-session locks; non-zero withholds data-control selection offers.
+    pub(crate) lock_depth: Arc<AtomicUsize>,
     last_frame: Instant,
     next_frame: Option<Instant>,
     frame_asked: Option<Instant>,

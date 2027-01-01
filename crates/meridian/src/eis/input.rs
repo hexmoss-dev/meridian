@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use reis::{eis, request::EisRequest};
 
-use super::{Connected, Device, SessionId};
+use super::{Connected, Device, SessionId, Shared, Target};
 use crate::{
     control::KeyAction,
     geometry::Point,
@@ -46,27 +46,79 @@ fn track_press(held: &mut HashSet<u32>, code: u32, pressed: bool, limit: usize) 
     }
 }
 
+fn is_stream_targets(stream_name: Option<&str>, targets: &[Target]) -> bool {
+    let Some(stream_name) = stream_name else {
+        return false;
+    };
+    !targets.is_empty()
+        && targets.iter().all(|target| match &target.shared {
+            Shared::Output(name) => name == stream_name,
+            Shared::Toplevel(_) => false,
+        })
+}
+
+fn request_numbers_finite(request: &EisRequest) -> bool {
+    // A client can send anything, and the pointer stays wherever one such
+    // number puts it.
+    let numbers = match request {
+        EisRequest::PointerMotion(motion) => [motion.dx, motion.dy],
+        EisRequest::PointerMotionAbsolute(motion) => [motion.dx_absolute, motion.dy_absolute],
+        EisRequest::ScrollDelta(scroll) => [scroll.dx, scroll.dy],
+        EisRequest::TouchDown(down) => [down.x, down.y],
+        EisRequest::TouchMotion(motion) => [motion.x, motion.y],
+        _ => [0.0; 2],
+    };
+    numbers.iter().all(|number| number.is_finite())
+}
+
+struct HeldInput {
+    keys: HashSet<u32>,
+    keysyms: HashSet<u32>,
+    buttons: HashSet<u32>,
+    fingers: Vec<u32>,
+}
+
+impl HeldInput {
+    fn take(device: &mut Device) -> Self {
+        device.touched = false;
+        Self {
+            keys: std::mem::take(&mut device.keys),
+            keysyms: std::mem::take(&mut device.keysyms),
+            buttons: std::mem::take(&mut device.buttons),
+            fingers: std::mem::take(&mut device.fingers).into_values().collect(),
+        }
+    }
+}
+
 impl State {
+    fn active_stream_display_name(&self) -> Option<String> {
+        self.stream_session
+            .as_ref()
+            .and(self.shell.stream_display.as_ref())
+            .map(crate::outputs::Output::name)
+    }
+
+    fn eis_allowed_while_locked(&self, session: SessionId) -> bool {
+        let stream_name = self.active_stream_display_name();
+        self.eis
+            .sessions
+            .get(&session)
+            .is_some_and(|held| is_stream_targets(stream_name.as_deref(), &held.targets))
+    }
+
     pub(super) fn eis_input(
         &mut self,
         session: SessionId,
         device: &mut Device,
         request: EisRequest,
     ) {
-        let time = InputTime::now();
-        // A client can send anything, and the pointer stays wherever one such
-        // number puts it.
-        let numbers = match &request {
-            EisRequest::PointerMotion(motion) => [motion.dx, motion.dy],
-            EisRequest::PointerMotionAbsolute(motion) => [motion.dx_absolute, motion.dy_absolute],
-            EisRequest::ScrollDelta(scroll) => [scroll.dx, scroll.dy],
-            EisRequest::TouchDown(down) => [down.x, down.y],
-            EisRequest::TouchMotion(motion) => [motion.x, motion.y],
-            _ => [0.0; 2],
-        };
-        if !numbers.iter().all(|number| number.is_finite()) {
+        if self.locked() && !self.eis_allowed_while_locked(session) {
             return;
         }
+        if !request_numbers_finite(&request) {
+            return;
+        }
+        let time = InputTime::now();
         if matches!(
             request,
             EisRequest::PointerMotion(_)
@@ -77,6 +129,33 @@ impl State {
         ) {
             self.pointer_device_used();
         }
+        match request {
+            EisRequest::PointerMotion(_)
+            | EisRequest::PointerMotionAbsolute(_)
+            | EisRequest::Button(_) => self.eis_pointer(session, device, request, time),
+            EisRequest::ScrollDelta(_)
+            | EisRequest::ScrollStop(_)
+            | EisRequest::ScrollCancel(_)
+            | EisRequest::ScrollDiscrete(_) => self.eis_scroll(device, request, time),
+            EisRequest::KeyboardKey(_) | EisRequest::TextKeysym(_) | EisRequest::TextUtf8(_) => {
+                self.eis_keys(device, request, time);
+            }
+            EisRequest::TouchDown(_)
+            | EisRequest::TouchMotion(_)
+            | EisRequest::TouchUp(_)
+            | EisRequest::TouchCancel(_)
+            | EisRequest::Frame(_) => self.eis_touch(session, device, request, time),
+            _ => {}
+        }
+    }
+
+    fn eis_pointer(
+        &mut self,
+        session: SessionId,
+        device: &mut Device,
+        request: EisRequest,
+        time: InputTime,
+    ) {
         match request {
             EisRequest::PointerMotion(motion) => {
                 let delta = Point::from((f64::from(motion.dx), f64::from(motion.dy)));
@@ -107,18 +186,6 @@ impl State {
                     self.pointer_button(button.button, state, time);
                 }
             }
-            EisRequest::ScrollDelta(_)
-            | EisRequest::ScrollStop(_)
-            | EisRequest::ScrollCancel(_)
-            | EisRequest::ScrollDiscrete(_) => self.eis_scroll(device, request, time),
-            EisRequest::KeyboardKey(_) | EisRequest::TextKeysym(_) | EisRequest::TextUtf8(_) => {
-                self.eis_keys(device, request, time);
-            }
-            EisRequest::TouchDown(_)
-            | EisRequest::TouchMotion(_)
-            | EisRequest::TouchUp(_)
-            | EisRequest::TouchCancel(_)
-            | EisRequest::Frame(_) => self.eis_touch(session, device, request, time),
             _ => {}
         }
     }
@@ -255,23 +322,43 @@ impl State {
         }
     }
 
-    pub(super) fn eis_release(&mut self, device: &mut Device) {
+    fn release_held_input(&mut self, held: HeldInput) {
         let time = InputTime::now();
-        for key in std::mem::take(&mut device.keys) {
+        for key in held.keys {
             if let Some(keycode) = evdev_keycode(key) {
                 self.key(keycode, KeyState::Released, time, KeyOrigin::Remote);
             }
         }
-        for keysym in std::mem::take(&mut device.keysyms) {
+        for keysym in held.keysyms {
             self.inject_keysym(Keysym::new(keysym), KeyAction::Release, KeyOrigin::Remote);
         }
-        for button in std::mem::take(&mut device.buttons) {
+        for button in held.buttons {
             self.pointer_button(button, ButtonState::Released, time);
         }
         // Lifted fingers would tap; these never finished what they began.
-        device.touched = false;
-        let fingers: Vec<u32> = std::mem::take(&mut device.fingers).into_values().collect();
-        self.touch_cancelled_many(&fingers);
+        self.touch_cancelled_many(&held.fingers);
+    }
+
+    pub(super) fn eis_release(&mut self, device: &mut Device) {
+        let held = HeldInput::take(device);
+        self.release_held_input(held);
+    }
+
+    pub(crate) fn eis_release_non_stream(&mut self) {
+        let stream_name = self.active_stream_display_name();
+        let held: Vec<HeldInput> = self
+            .eis
+            .sessions
+            .values_mut()
+            .filter(|session| !is_stream_targets(stream_name.as_deref(), &session.targets))
+            .flat_map(|session| &mut session.connections)
+            .flat_map(|connected| &mut connected.devices)
+            .filter(|device| !device.holds_nothing() || device.touched)
+            .map(HeldInput::take)
+            .collect();
+        for item in held {
+            self.release_held_input(item);
+        }
     }
 
     pub(super) fn eis_release_devices(&mut self, connected: &mut Connected) {

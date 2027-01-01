@@ -3,7 +3,10 @@
 //! without the keyboard, as clipboard managers and the portal do. Only
 //! clients outside a sandbox see them.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use wayland_protocols::ext::data_control::v1::server::{
     ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
@@ -32,72 +35,117 @@ pub fn create_globals(display: &DisplayHandle) {
     display.create_global::<State, ZwlrDataControlManagerV1, _>(2, ManagerGlobal);
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Device {
+#[derive(Debug, Clone)]
+pub struct Device {
+    kind: DeviceKind,
+    lock_depth: Arc<AtomicUsize>,
+}
+
+#[derive(Debug, Clone)]
+enum DeviceKind {
     Ext(ExtDataControlDeviceV1),
     Wlr(ZwlrDataControlDeviceV1),
 }
 
+fn send_ext_selection(
+    display: &DisplayHandle,
+    device: &ExtDataControlDeviceV1,
+    selection: Selection,
+    offer: Option<SelectionOffer>,
+) {
+    let offer = offer.and_then(|offer| {
+        let mime_types = Arc::clone(&offer.mime_types);
+        let resource = device
+            .client()?
+            .create_resource::<ExtDataControlOfferV1, _, State>(display, device.version(), offer)
+            .ok()?;
+        device.data_offer(&resource);
+        for mime_type in mime_types.iter() {
+            resource.offer(mime_type.clone());
+        }
+        Some(resource)
+    });
+    match selection {
+        Selection::Clipboard => device.selection(offer.as_ref()),
+        Selection::Primary => device.primary_selection(offer.as_ref()),
+    }
+}
+
+fn send_wlr_selection(
+    display: &DisplayHandle,
+    device: &ZwlrDataControlDeviceV1,
+    selection: Selection,
+    offer: Option<SelectionOffer>,
+) {
+    if selection == Selection::Primary && device.version() < 2 {
+        return;
+    }
+    let offer = offer.and_then(|offer| {
+        let mime_types = Arc::clone(&offer.mime_types);
+        let resource = device
+            .client()?
+            .create_resource::<ZwlrDataControlOfferV1, _, State>(display, device.version(), offer)
+            .ok()?;
+        device.data_offer(&resource);
+        for mime_type in mime_types.iter() {
+            resource.offer(mime_type.clone());
+        }
+        Some(resource)
+    });
+    match selection {
+        Selection::Clipboard => device.selection(offer.as_ref()),
+        Selection::Primary => device.primary_selection(offer.as_ref()),
+    }
+}
+
 impl Device {
+    fn new_ext(device: ExtDataControlDeviceV1, lock_depth: Arc<AtomicUsize>) -> Self {
+        Self {
+            kind: DeviceKind::Ext(device),
+            lock_depth,
+        }
+    }
+
+    fn new_wlr(device: ZwlrDataControlDeviceV1, lock_depth: Arc<AtomicUsize>) -> Self {
+        Self {
+            kind: DeviceKind::Wlr(device),
+            lock_depth,
+        }
+    }
+
+    fn is_ext(&self, resource: &ExtDataControlDeviceV1) -> bool {
+        matches!(&self.kind, DeviceKind::Ext(device) if device == resource)
+    }
+
+    fn is_wlr(&self, resource: &ZwlrDataControlDeviceV1) -> bool {
+        matches!(&self.kind, DeviceKind::Wlr(device) if device == resource)
+    }
+
     fn client(&self) -> Option<Client> {
-        match self {
-            Self::Ext(device) => device.client(),
-            Self::Wlr(device) => device.client(),
+        match &self.kind {
+            DeviceKind::Ext(device) => device.client(),
+            DeviceKind::Wlr(device) => device.client(),
         }
     }
 
     /// Tells the device of `selection`, or that it is empty. wlr devices
     /// older than version 2 know no primary selection.
     pub fn offer_selection(&self, display: &DisplayHandle, selection: Selection, slot: &Slot) {
-        let offer = || SelectionOffer::of(selection, slot);
-        match self {
-            Self::Ext(device) => {
-                let offer = offer().and_then(|offer| {
-                    let mime_types = Arc::clone(&offer.mime_types);
-                    let resource = device
-                        .client()?
-                        .create_resource::<ExtDataControlOfferV1, _, State>(
-                            display,
-                            device.version(),
-                            offer,
-                        )
-                        .ok()?;
-                    device.data_offer(&resource);
-                    for mime_type in mime_types.iter() {
-                        resource.offer(mime_type.clone());
-                    }
-                    Some(resource)
-                });
-                match selection {
-                    Selection::Clipboard => device.selection(offer.as_ref()),
-                    Selection::Primary => device.primary_selection(offer.as_ref()),
-                }
-            }
-            Self::Wlr(device) => {
-                if selection == Selection::Primary && device.version() < 2 {
-                    return;
-                }
-                let offer = offer().and_then(|offer| {
-                    let mime_types = Arc::clone(&offer.mime_types);
-                    let resource = device
-                        .client()?
-                        .create_resource::<ZwlrDataControlOfferV1, _, State>(
-                            display,
-                            device.version(),
-                            offer,
-                        )
-                        .ok()?;
-                    device.data_offer(&resource);
-                    for mime_type in mime_types.iter() {
-                        resource.offer(mime_type.clone());
-                    }
-                    Some(resource)
-                });
-                match selection {
-                    Selection::Clipboard => device.selection(offer.as_ref()),
-                    Selection::Primary => device.primary_selection(offer.as_ref()),
-                }
-            }
+        if self.lock_depth.load(Ordering::Acquire) > 0 {
+            return;
+        }
+        self.send_selection(display, selection, Some(slot));
+    }
+
+    fn clear_selection(&self, display: &DisplayHandle, selection: Selection) {
+        self.send_selection(display, selection, None);
+    }
+
+    fn send_selection(&self, display: &DisplayHandle, selection: Selection, slot: Option<&Slot>) {
+        let offer = slot.and_then(|slot| SelectionOffer::of(selection, slot));
+        match &self.kind {
+            DeviceKind::Ext(device) => send_ext_selection(display, device, selection, offer),
+            DeviceKind::Wlr(device) => send_wlr_selection(display, device, selection, offer),
         }
     }
 }
@@ -108,6 +156,22 @@ impl State {
             device.offer_selection(&self.display, selection, self.selections.slot(selection));
         }
         self.selections.controls.push(device);
+    }
+
+    pub(crate) fn clear_control_selections(&mut self) {
+        for device in &self.selections.controls {
+            for selection in [Selection::Clipboard, Selection::Primary] {
+                device.clear_selection(&self.display, selection);
+            }
+        }
+    }
+
+    pub(crate) fn sync_control_selections(&mut self) {
+        for device in &self.selections.controls {
+            for selection in [Selection::Clipboard, Selection::Primary] {
+                device.offer_selection(&self.display, selection, self.selections.slot(selection));
+            }
+        }
     }
 }
 
@@ -197,7 +261,7 @@ impl Requests<ExtDataControlManagerV1> for Manager {
                     return;
                 }
                 let device = data_init.init(id, ControlDevice(true));
-                state.control_device_bound(Device::Ext(device));
+                state.control_device_bound(Device::new_ext(device, Arc::clone(&state.lock_depth)));
             }
             _ => {}
         }
@@ -224,7 +288,7 @@ impl Requests<ZwlrDataControlManagerV1> for Manager {
                     return;
                 }
                 let device = data_init.init(id, ControlDevice(true));
-                state.control_device_bound(Device::Wlr(device));
+                state.control_device_bound(Device::new_wlr(device, Arc::clone(&state.lock_depth)));
             }
             _ => {}
         }
@@ -253,7 +317,7 @@ impl Requests<ExtDataControlDeviceV1> for ControlDevice {
             }
             _ => return,
         };
-        if !self.0 {
+        if !self.0 || state.locked() {
             if let Some(source) = source {
                 source.cancelled();
             }
@@ -277,8 +341,10 @@ impl Requests<ExtDataControlDeviceV1> for ControlDevice {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtDataControlDeviceV1) {
         if self.0 {
-            let gone = Device::Ext(resource.clone());
-            state.selections.controls.retain(|device| *device != gone);
+            state
+                .selections
+                .controls
+                .retain(|device| !device.is_ext(resource));
         }
     }
 }
@@ -302,7 +368,7 @@ impl Requests<ZwlrDataControlDeviceV1> for ControlDevice {
             }
             _ => return,
         };
-        if !self.0 {
+        if !self.0 || state.locked() {
             if let Some(source) = source {
                 source.cancelled();
             }
@@ -326,8 +392,10 @@ impl Requests<ZwlrDataControlDeviceV1> for ControlDevice {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrDataControlDeviceV1) {
         if self.0 {
-            let gone = Device::Wlr(resource.clone());
-            state.selections.controls.retain(|device| *device != gone);
+            state
+                .selections
+                .controls
+                .retain(|device| !device.is_wlr(resource));
         }
     }
 }
@@ -393,6 +461,9 @@ impl Requests<ExtDataControlOfferV1> for SelectionOffer {
         _data_init: &mut DataInit<'_, State>,
     ) {
         if let ext_data_control_offer_v1::Request::Receive { mime_type, fd } = request {
+            if state.locked() {
+                return;
+            }
             state.receive_selection(self, mime_type, fd);
         }
     }
@@ -409,6 +480,9 @@ impl Requests<ZwlrDataControlOfferV1> for SelectionOffer {
         _data_init: &mut DataInit<'_, State>,
     ) {
         if let zwlr_data_control_offer_v1::Request::Receive { mime_type, fd } = request {
+            if state.locked() {
+                return;
+            }
             state.receive_selection(self, mime_type, fd);
         }
     }
