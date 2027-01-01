@@ -2,9 +2,9 @@ use super::*;
 
 fn track(title: &str, length: i64, can_seek: bool) -> Playing {
     Playing {
-        player: "org.mpris.MediaPlayer2.firefox".to_owned(),
-        identity: "Firefox".to_owned(),
-        desktop_entry: "org.mozilla.firefox".to_owned(),
+        player: "org.mpris.MediaPlayer2.browser".to_owned(),
+        identity: "Browser".to_owned(),
+        desktop_entry: "org.example.browser".to_owned(),
         track_id: format!("/track/{title}"),
         title: title.to_owned(),
         artist: "Artist".to_owned(),

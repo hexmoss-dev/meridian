@@ -14,8 +14,8 @@ fn found<'a>(apps: &'a [(&'a str, Searchable)], text: &str, usage: &Usage) -> Ve
 #[test]
 fn a_name_starting_so_comes_before_a_word_of_it_before_the_rest() {
     let apps = [
-        ("keywords", app("Zed", "terminal emulator")),
-        ("holds", app("Gnometerminus", "")),
+        ("keywords", app("Console", "terminal emulator")),
+        ("holds", app("Intermission", "")),
         ("word", app("Black Terminal", "")),
         ("starts", app("Terminal", "")),
     ];
@@ -30,9 +30,9 @@ fn a_name_starting_so_comes_before_a_word_of_it_before_the_rest() {
 fn apps_found_alike_go_by_starts_then_by_how_lately_then_by_name() {
     let apps = [
         ("plain", app("Files", "")),
-        ("often", app("Firefox", "")),
+        ("often", app("Finch", "")),
         ("lately", app("Fish", "")),
-        ("also", app("Filezilla", "")),
+        ("also", app("Filter", "")),
     ];
     let usage = Usage::of(
         &[("often", 9), ("lately", 1), ("also", 1)],

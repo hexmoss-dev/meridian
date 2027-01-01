@@ -70,7 +70,7 @@ fn internal_volumes_include_unmounted_hint_system_and_skip_external_and_firmware
         &mut objects,
         "/org/freedesktop/UDisks2/block_devices/nvme0n1p4",
         &nvme,
-        "Windows",
+        "OS A",
         &[],
         Some("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"),
     );
@@ -110,7 +110,7 @@ fn internal_volumes_include_unmounted_hint_system_and_skip_external_and_firmware
 
     let internal = internal_volumes_in(&objects);
     assert_eq!(internal.len(), 1, "{internal:?}");
-    assert_eq!(internal[0].name, "Windows");
+    assert_eq!(internal[0].name, "OS A");
     assert!(!internal[0].removable);
     assert_eq!(internal[0].state, VolumeState::Unmounted);
     assert_eq!(internal[0].icon, "drive-harddisk");
@@ -141,7 +141,7 @@ fn internal_volumes_prefer_root_and_filter_non_root_system_mounts() {
         &mut objects,
         "/org/freedesktop/UDisks2/block_devices/nvme0n1p5",
         &nvme,
-        "Fedora",
+        "Core Linux",
         &[b"/home", b"/", b"/mnt/top"],
         None,
     );
@@ -156,7 +156,7 @@ fn internal_volumes_prefer_root_and_filter_non_root_system_mounts() {
 
     let internal = internal_volumes_in(&objects);
     let names: Vec<&str> = internal.iter().map(|vol| vol.name.as_str()).collect();
-    assert_eq!(names, vec!["Fedora", "Games"], "{internal:?}");
+    assert_eq!(names, vec!["Core Linux", "Games"], "{internal:?}");
     assert_eq!(internal[0].mount_point(), Some(Path::new("/")));
     assert_eq!(
         internal[1].mount_point(),

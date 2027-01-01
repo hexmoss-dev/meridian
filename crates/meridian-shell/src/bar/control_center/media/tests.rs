@@ -43,10 +43,10 @@ fn active(pairs: &[(&str, &str)]) -> HashSet<(String, String)> {
 
 #[test]
 fn a_window_and_a_desktop_entry_name_one_app_by_their_last_part() {
-    assert!(same_app("org.mozilla.firefox", "firefox"));
-    assert!(same_app("Spotify", "spotify.desktop"));
-    assert!(!same_app("firefox", ""));
-    assert!(!same_app("org.gnome.Music", "org.gnome.Totem"));
+    assert!(same_app("org.example.browser", "browser"));
+    assert!(same_app("Player", "player.desktop"));
+    assert!(!same_app("browser", ""));
+    assert!(!same_app("org.example.Music", "org.example.Video"));
 }
 
 #[test]

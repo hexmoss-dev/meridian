@@ -19,7 +19,7 @@ fn sums_follow_the_usual_order() {
 #[test]
 fn what_is_not_a_sum_is_left_alone() {
     for text in [
-        "firefox",
+        "browser",
         "2048",
         "",
         "1 +",

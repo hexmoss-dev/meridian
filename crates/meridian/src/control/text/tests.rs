@@ -5,7 +5,7 @@ fn windows(matching: &WindowMatch) -> Vec<WindowId> {
     match matching {
         WindowMatch::Focused => vec![WindowId(7)],
         WindowMatch::Id(id) => vec![*id],
-        WindowMatch::App(app) if app.as_str() == "foot" => vec![WindowId(9)],
+        WindowMatch::App(app) if app.as_str() == "terminal" => vec![WindowId(9)],
         WindowMatch::Identifier(id) if id == "toplevel-9" => vec![WindowId(9)],
         _ => Vec::new(),
     }
@@ -137,16 +137,16 @@ fn the_style_is_read_gone_to_and_picked() {
         [Request::Style(StyleAsk::Choices(StyleKind::Icon))]
     );
     assert_eq!(
-        requests("style gtk adw-gtk3"),
+        requests("style gtk classic-theme"),
         [Request::Style(StyleAsk::Pick(
             StyleKind::Gtk,
-            "adw-gtk3".to_owned()
+            "classic-theme".to_owned()
         ))]
     );
     assert_eq!(
-        requests("style cursor Bibata --dark"),
+        requests("style cursor Classic --dark"),
         [Request::Style(StyleAsk::Cursor {
-            name: Some("Bibata".to_owned()),
+            name: Some("Classic".to_owned()),
             side: Some(StyleSide::Dark),
             size: None,
         })]
@@ -167,7 +167,7 @@ fn the_style_is_read_gone_to_and_picked() {
         })]
     );
     assert_eq!(
-        mistake("style icon Papirus --dark"),
+        mistake("style icon Outline --dark"),
         "icon is the same for both styles"
     );
     assert_eq!(mistake("style icon --size 3"), "--size is for the cursor");
@@ -298,7 +298,7 @@ fn a_window_is_the_focused_one_unless_named() {
         [Request::Action(Action::KillWindow)]
     );
     assert_eq!(
-        requests("window focus app:foot"),
+        requests("window focus app:terminal"),
         [Request::Focus(WindowId(9))]
     );
     assert_eq!(requests("window focused"), [Request::Window(WindowId(7))]);
@@ -319,12 +319,12 @@ fn a_window_is_the_focused_one_unless_named() {
         }]
     );
     assert_eq!(
-        mistake("window close app:gedit"),
-        "no window matches app:gedit"
+        mistake("window close app:editor"),
+        "no window matches app:editor"
     );
     assert_eq!(
-        mistake("window close firefox"),
-        "firefox names no window: give an ID, app:, title: or pid:"
+        mistake("window close browser"),
+        "browser names no window: give an ID, app:, title: or pid:"
     );
 }
 
@@ -394,7 +394,7 @@ fn a_state_without_a_switch_toggles() {
         [Request::Above(WindowId(4), Switch::On)]
     );
     assert_eq!(
-        requests("window sticky app:foot"),
+        requests("window sticky app:terminal"),
         [Request::Sticky(WindowId(9), Switch::Toggle)]
     );
 }

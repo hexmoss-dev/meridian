@@ -109,8 +109,8 @@ fn the_player_shown_is_followed_and_asked() {
     let applications = directory.path().join("data/applications");
     std::fs::create_dir_all(&applications).expect("applications dir");
     std::fs::write(
-        applications.join("org.mozilla.firefox.desktop"),
-        "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nStartupWMClass=firefox\n",
+        applications.join("org.example.navigator.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Navigator\nExec=navigator %u\nStartupWMClass=navigator\n",
     )
     .expect("desktop entry written");
 
@@ -703,13 +703,13 @@ fn resets_vanished_choice(running: &mut Loop, bus: &Bus, players: &Players) {
 }
 
 fn resolves_player_identities(running: &mut Loop, bus: &Bus, players: &Players) {
-    let firefox = Service::builder("org.mpris.MediaPlayer2.firefox.instance_1_42")
+    let navigator = Service::builder("org.mpris.MediaPlayer2.navigator.instance_1_42")
         .object_with_properties(
             PATH,
             APPLICATION_XML,
             [
-                ("Identity", value("Mozilla org.mozilla.firefox")),
-                ("DesktopEntry", value("firefox")),
+                ("Identity", value("Example org.example.navigator")),
+                ("DesktopEntry", value("navigator")),
             ],
             |_, _| Ok(Reply::empty()),
         )
@@ -726,7 +726,7 @@ fn resolves_player_identities(running: &mut Loop, bus: &Bus, players: &Players) 
             |_, _| Ok(Reply::empty()),
         )
         .start(bus.address());
-    let fallback = Service::builder("org.mpris.MediaPlayer2.com.spotify.Client.instance99")
+    let fallback = Service::builder("org.mpris.MediaPlayer2.com.example.Player.instance99")
         .object_with_properties(
             PATH,
             APPLICATION_XML,
@@ -749,21 +749,21 @@ fn resolves_player_identities(running: &mut Loop, bus: &Bus, players: &Players) 
 
     wait(running, "both players listed", || players.list().len() == 2);
     let listed = players.list();
-    let fx = listed
+    let nav = listed
         .iter()
-        .find(|p| p.player == "org.mpris.MediaPlayer2.firefox.instance_1_42")
-        .expect("firefox listed");
-    assert_eq!(fx.identity, "Firefox");
-    let shown = players.shown().expect("firefox shown");
-    assert_eq!(shown.desktop_entry, "org.mozilla.firefox");
+        .find(|p| p.player == "org.mpris.MediaPlayer2.navigator.instance_1_42")
+        .expect("navigator listed");
+    assert_eq!(nav.identity, "Navigator");
+    let shown = players.shown().expect("navigator shown");
+    assert_eq!(shown.desktop_entry, "org.example.navigator");
 
     let fb = listed
         .iter()
-        .find(|p| p.player == "org.mpris.MediaPlayer2.com.spotify.Client.instance99")
+        .find(|p| p.player == "org.mpris.MediaPlayer2.com.example.Player.instance99")
         .expect("fallback listed");
-    assert_eq!(fb.identity, "Spotify");
+    assert_eq!(fb.identity, "Example");
 
-    drop(firefox);
+    drop(navigator);
     drop(fallback);
     wait(running, "identity test players gone", || {
         players.shown().is_none()

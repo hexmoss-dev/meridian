@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn words_are_quoted_for_the_shell_unless_plain() {
-    assert_eq!(quoted("firefox"), "firefox");
+    assert_eq!(quoted("browser"), "browser");
     assert_eq!(
         quoted("--new-window=https://x.org/a"),
         "--new-window=https://x.org/a"

@@ -256,7 +256,7 @@ fn terminal_picker_shows_without_xdg_terminal_exec() {
 #[test]
 fn shared_value_width_clamps_short_and_long_chosen_names_and_ignores_unchosen() {
     let short = apps(&[&app_entry("reel.desktop", "Reel", "video/mp4;")], None).expect("short");
-    let medium_chosen = app_entry("vscode.desktop", "Visual Studio Code", "text/plain;");
+    let medium_chosen = app_entry("code-editor.desktop", "Source Code Editor", "text/plain;");
     let unchosen_huge = app_entry(
         "huge.desktop",
         "An Unselected Candidate With A Very Long Application Name",
@@ -295,8 +295,8 @@ fn default_apps_page_renders_aligned_single_and_multi_choice_rows() {
     let root = tempfile::tempdir().unwrap();
     let types = mime_database(root.path());
     let associations = Associations::load_from(&[]);
-    let browser_a = app_entry("firefox.desktop", "Firefox", "x-scheme-handler/http;");
-    let browser_b = app_entry("chromium.desktop", "Chromium", "x-scheme-handler/http;");
+    let browser_a = app_entry("navigator.desktop", "Navigator", "x-scheme-handler/http;");
+    let browser_b = app_entry("browser.desktop", "Browser", "x-scheme-handler/http;");
     let single_video = app_entry("reel.desktop", "Reel", REEL_MIME);
     let long_editor = app_entry(
         "long-editor.desktop",
@@ -325,7 +325,7 @@ fn default_apps_page_renders_aligned_single_and_multi_choice_rows() {
     });
     driver.send(Shown::DefaultApps(Message::Read(1, Rc::new(loaded))));
 
-    assert_eq!(driver.value_of("Web").as_deref(), Some("Firefox"));
+    assert_eq!(driver.value_of("Web").as_deref(), Some("Navigator"));
     assert_eq!(driver.value_of("Video").as_deref(), Some("Reel"));
     assert_eq!(driver.value_of("Terminal").as_deref(), Some("Spiral"));
     assert_eq!(
