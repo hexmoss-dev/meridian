@@ -111,14 +111,17 @@ impl Pam {
         self.check(result)
     }
 
-    /// Checks that whoever answers the conversation is the user, and no
-    /// more.
+    /// Checks that whoever answers the conversation is the user and that their
+    /// account is permitted, without prompting to change an expired password.
     ///
     /// # Errors
     /// Why they are not.
     pub fn verify(&mut self) -> Result<(), PamError> {
         // SAFETY: the handle is PAM's, started in `start`.
         let result = unsafe { pam_authenticate(self.handle, 0) };
+        self.check(result)?;
+        // SAFETY: as above.
+        let result = unsafe { pam_acct_mgmt(self.handle, 0) };
         self.check(result)
     }
 
@@ -128,7 +131,9 @@ impl Pam {
     /// # Errors
     /// Why they are not.
     pub fn verify_and_unlock(&mut self) -> Result<(), PamError> {
-        self.verify()?;
+        // SAFETY: the handle is PAM's, started in `start`.
+        let result = unsafe { pam_authenticate(self.handle, 0) };
+        self.check(result)?;
         // SAFETY: the handle is PAM's, started in `start`; refreshing
         // credentials triggers unlock modules without establishing credentials
         // that Drop would delete.

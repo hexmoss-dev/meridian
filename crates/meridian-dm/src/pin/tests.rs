@@ -622,3 +622,192 @@ fn serve_checks_slot_limit_before_looking_up_person() {
         "rejected connection past slot limit must not invoke person() on the accept loop"
     );
 }
+
+#[test]
+fn remove_without_pin_short_circuits_before_invoking_pam() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let pins = Pins::new(directory.path().join("pins"));
+    let pam_calls = AtomicUsize::new(0);
+    let reply = pins.answer(
+        UID,
+        "ada",
+        Request::Remove {
+            password: secret("guess"),
+        },
+        |_, _| {
+            pam_calls.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+    );
+    assert_eq!(reply, Reply::Done);
+    assert_eq!(
+        pam_calls.load(Ordering::SeqCst),
+        0,
+        "Remove with no PIN must return Done without invoking PAM"
+    );
+}
+
+#[test]
+fn password_verify_escalates_backoff_per_uid_and_resets_on_success() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let pins = Pins::new(directory.path().join("pins"));
+    let clock = Mutex::new(Instant::now());
+    let now = || *clock.lock().unwrap();
+    let advance = |delta: Duration| {
+        *clock.lock().unwrap() += delta;
+    };
+    let pam_calls = AtomicUsize::new(0);
+    let check_pw = |_: &str, pw: &str| {
+        pam_calls.fetch_add(1, Ordering::SeqCst);
+        pw == "hunter2"
+    };
+    let try_set = |uid: u32, user: &str, pw: &str| {
+        pins.answer_with_clock(
+            uid,
+            user,
+            Request::Set {
+                password: secret(pw),
+                pin: secret("4711"),
+            },
+            check_pw,
+            now,
+        )
+    };
+
+    for _ in 0..PASSWORD_BACKOFF_THRESHOLD {
+        assert_eq!(try_set(UID, "ada", "wrong"), Reply::WrongPassword);
+    }
+    assert_eq!(pam_calls.load(Ordering::SeqCst), 3);
+
+    // During the 2s cooldown, even the right password is refused without calling PAM.
+    advance(Duration::from_secs(1));
+    assert!(matches!(
+        try_set(UID, "ada", "hunter2"),
+        Reply::Failed { .. }
+    ));
+    assert_eq!(
+        pam_calls.load(Ordering::SeqCst),
+        3,
+        "cooldown must reject before invoking PAM"
+    );
+
+    // Another UID is unaffected by UID's cooldown.
+    assert_eq!(try_set(UID + 1, "bob", "hunter2"), Reply::Done);
+    assert_eq!(pam_calls.load(Ordering::SeqCst), 4);
+
+    // After the 2s cooldown expires, a 4th wrong password doubles the wait to 4s.
+    advance(Duration::from_secs(1));
+    assert_eq!(try_set(UID, "ada", "wrong"), Reply::WrongPassword);
+    assert_eq!(pam_calls.load(Ordering::SeqCst), 5);
+
+    advance(Duration::from_secs(3));
+    assert!(matches!(
+        try_set(UID, "ada", "hunter2"),
+        Reply::Failed { .. }
+    ));
+    assert_eq!(pam_calls.load(Ordering::SeqCst), 5);
+
+    // Once the 4s cooldown passes, a right password succeeds and resets the counter.
+    advance(Duration::from_secs(1));
+    assert_eq!(try_set(UID, "ada", "hunter2"), Reply::Done);
+    assert_eq!(pam_calls.load(Ordering::SeqCst), 6);
+
+    let try_reset = |pw: &str| {
+        pins.answer_with_clock(
+            UID,
+            "ada",
+            Request::Reset {
+                password: secret(pw),
+            },
+            check_pw,
+            now,
+        )
+    };
+    assert_eq!(try_reset("wrong"), Reply::WrongPassword);
+    assert_eq!(try_reset("hunter2"), Reply::Done);
+}
+
+#[test]
+fn password_verifying_operations_serialize_per_uid_without_blocking_state() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let pins = Pins::new(directory.path().join("pins"));
+    assert_eq!(set(&pins, "4711"), Reply::Done);
+
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_seen = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+
+    let pins_first = pins.clone();
+    let in_flight_first = Arc::clone(&in_flight);
+    let max_first = Arc::clone(&max_seen);
+    let first = thread::spawn(move || {
+        pins_first.answer(
+            UID,
+            "ada",
+            Request::Reset {
+                password: secret("hunter2"),
+            },
+            |_, _| {
+                let current = in_flight_first.fetch_add(1, Ordering::SeqCst) + 1;
+                max_first.fetch_max(current, Ordering::SeqCst);
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                in_flight_first.fetch_sub(1, Ordering::SeqCst);
+                true
+            },
+        )
+    });
+
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("first worker entered PAM");
+
+    // Request::State must not block while PAM runs under the password mutex.
+    assert_eq!(
+        pins.answer(UID, "ada", Request::State, right),
+        Reply::State {
+            length: Some(4),
+            left: TRIES,
+        }
+    );
+
+    let pins_second = pins.clone();
+    let in_flight_second = Arc::clone(&in_flight);
+    let max_second = Arc::clone(&max_seen);
+    let second = thread::spawn(move || {
+        pins_second.answer(
+            UID,
+            "ada",
+            Request::Remove {
+                password: secret("hunter2"),
+            },
+            |_, _| {
+                let current = in_flight_second.fetch_add(1, Ordering::SeqCst) + 1;
+                max_second.fetch_max(current, Ordering::SeqCst);
+                in_flight_second.fetch_sub(1, Ordering::SeqCst);
+                true
+            },
+        )
+    });
+
+    thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        max_seen.load(Ordering::SeqCst),
+        1,
+        "second password-verifying request for same UID must wait for first"
+    );
+    release_tx.send(()).expect("release first");
+    assert_eq!(first.join().expect("first joins"), Reply::Done);
+    assert_eq!(second.join().expect("second joins"), Reply::Done);
+    assert_eq!(max_seen.load(Ordering::SeqCst), 1);
+}

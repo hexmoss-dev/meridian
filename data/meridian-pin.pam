@@ -3,9 +3,19 @@
 # removes their PIN, or lets it be tried again after too many wrong ones.
 # Uses password modules directly so non-interactive verification never blocks
 # on biometric modules such as pam_fprintd from interactive login stacks.
--auth optional   pam_faildelay.so delay=2000000
--auth sufficient pam_systemd_home.so
-auth  sufficient pam_unix.so try_first_pass
--auth sufficient pam_sss.so use_first_pass
--auth sufficient pam_krb5.so use_first_pass
-auth  required   pam_deny.so
+-auth optional                                                        pam_faildelay.so delay=2000000
+-auth [success=ok ignore=ignore module_unknown=ignore default=die]    pam_faillock.so preauth silent
+-auth [success=5 default=ignore]                                      pam_systemd_home.so
+auth  [success=4 default=ignore]                                      pam_unix.so try_first_pass
+-auth [success=3 default=ignore]                                      pam_sss.so use_first_pass
+-auth [success=2 default=ignore]                                      pam_krb5.so use_first_pass
+-auth [default=die module_unknown=ignore]                             pam_faillock.so authfail
+auth  requisite                                                       pam_deny.so
+-auth [success=done ignore=ignore module_unknown=ignore default=bad]  pam_faillock.so authsucc
+auth  required                                                        pam_permit.so
+
+-account [success=ok ignore=ignore module_unknown=ignore default=bad] pam_faillock.so
+-account [success=done authtok_expired=bad new_authtok_reqd=bad maxtries=bad acct_expired=bad default=ignore] pam_systemd_home.so
+account  required                                                     pam_unix.so
+-account [default=bad success=ok ignore=ignore user_unknown=ignore module_unknown=ignore] pam_sss.so
+-account [default=bad success=ok ignore=ignore user_unknown=ignore module_unknown=ignore] pam_krb5.so

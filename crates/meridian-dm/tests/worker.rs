@@ -432,3 +432,52 @@ fn worker_sigterm_stops_session_child_and_closes_pam_cleanly() {
         "worker SIGTERM must forward SIGTERM to session child before closing PAM"
     );
 }
+
+#[test]
+fn pin_verify_enforces_pam_account_management() {
+    let Some(setup) = Setup::new() else {
+        return;
+    };
+    let root = setup.directory.path();
+    let services = root.join("pam.d");
+    let passdb = root.join("passdb-pin");
+    fs::write(&passdb, format!("ada:{PASSWORD}:meridian-pin\n")).expect("pin passdb");
+    let matrix = format!("required {PAM_MATRIX} passdb={}", passdb.display());
+    fs::write(
+        services.join("meridian-pin"),
+        format!("auth {matrix}\naccount {matrix}\n"),
+    )
+    .expect("pin pam service");
+
+    let mdm = root.join("mdm");
+    let run_verify = |pw: &str| {
+        let mut child = std::process::Command::new(&mdm)
+            .args(["--verify", "ada"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn mdm --verify");
+        std::io::Write::write_all(child.stdin.as_mut().expect("stdin"), pw.as_bytes())
+            .expect("write password");
+        drop(child.stdin.take());
+        child.wait().expect("wait mdm --verify").success()
+    };
+
+    assert!(
+        run_verify(PASSWORD),
+        "right password with valid account succeeds"
+    );
+    assert!(!run_verify("wrong"), "wrong password fails");
+
+    // Account denial must fail Pam::verify even when authentication succeeds.
+    fs::write(
+        services.join("meridian-pin"),
+        format!("auth {matrix}\naccount required /usr/lib64/security/pam_deny.so\n"),
+    )
+    .expect("pin pam service with account deny");
+    assert!(
+        !run_verify(PASSWORD),
+        "Pam::verify must call pam_acct_mgmt and reject denied accounts"
+    );
+}
