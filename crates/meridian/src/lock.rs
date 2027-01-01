@@ -206,6 +206,7 @@ impl State {
             || self.shell.curtain.as_ref().is_some_and(Curtain::holding)
             || !self.backend.showing();
         let monitors_only = self
+            .runtime
             .stream_session
             .as_ref()
             .is_some_and(StreamSession::awake);
@@ -232,12 +233,12 @@ impl State {
     }
 
     fn clear_session_input(&mut self, now: Instant) {
-        self.pressed_button = None;
-        self.closing_press = None;
-        if let Some(repeat) = self.shell_actions.repeat.take() {
+        self.pointer.pressed_button = None;
+        self.pointer.closing_press = None;
+        if let Some(repeat) = self.runtime.shell_actions.repeat.take() {
             self.loop_handle.remove(repeat);
         }
-        self.super_tap = crate::keyboard::SuperTap::Up;
+        self.keys.super_tap = crate::keyboard::SuperTap::Up;
         self.shell.screen_loupe.reset_immediate();
         self.shell.text_loupe.reset_immediate();
         self.shell.snap_layouts = None;
@@ -259,8 +260,8 @@ impl State {
         self.seat.pointer.clear_pressed();
         self.deactivate_all_constraints();
         self.unset_keyboard_grab();
-        self.pointer_away = false;
-        self.pointer_home = None;
+        self.pointer.pointer_away = false;
+        self.pointer.pointer_home = None;
         self.shell.cursor.set_away(false);
         self.shell.cursor.used(now);
         self.shell.cursor.hold(None);

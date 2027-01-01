@@ -57,12 +57,12 @@ impl State {
             self.set_keyboard_focus_with(Some(menu), record_focus_change);
             return;
         }
-        let pressed = self.layer_focus.clone().filter(|layer| {
+        let pressed = self.keys.layer_focus.clone().filter(|layer| {
             layer.alive()
                 && layers::has_buffer(layer.wl_surface())
                 && layer.asked().keyboard_interactivity != KeyboardInteractivity::None
         });
-        self.layer_focus.clone_from(&pressed);
+        self.keys.layer_focus.clone_from(&pressed);
         let target = self
             .exclusive_layer()
             .or(pressed)
@@ -141,7 +141,7 @@ impl State {
             self.hide_scratchpad(false);
         }
         let previous = self.focused();
-        self.layer_focus = None;
+        self.keys.layer_focus = None;
         let Some(mut id) = target else {
             if let Some(previous) = previous {
                 self.set_activated(previous, false);

@@ -92,7 +92,8 @@ impl HeldInput {
 
 impl State {
     fn active_stream_display_name(&self) -> Option<String> {
-        self.stream_session
+        self.runtime
+            .stream_session
             .as_ref()
             .and(self.shell.stream_display.as_ref())
             .map(crate::outputs::Output::name)
@@ -100,7 +101,8 @@ impl State {
 
     fn eis_allowed_while_locked(&self, session: SessionId) -> bool {
         let stream_name = self.active_stream_display_name();
-        self.eis
+        self.protocols
+            .eis
             .sessions
             .get(&session)
             .is_some_and(|held| is_stream_targets(stream_name.as_deref(), &held.targets))
@@ -288,8 +290,8 @@ impl State {
                 }
                 let at = (f64::from(down.x), f64::from(down.y)).into();
                 if let Some(at) = self.eis_to_layout(session, device, at) {
-                    let finger = self.eis.next_finger;
-                    self.eis.next_finger = finger.wrapping_add(1);
+                    let finger = self.protocols.eis.next_finger;
+                    self.protocols.eis.next_finger = finger.wrapping_add(1);
                     device.fingers.insert(down.touch_id, finger);
                     device.touched = true;
                     self.touch_down(finger, at, time);
@@ -314,7 +316,7 @@ impl State {
             EisRequest::TouchCancel(cancel) => {
                 if let Some(finger) = device.fingers.remove(&cancel.touch_id) {
                     self.touch_cancelled(finger);
-                    device.touched = !self.pending_touch_frame.is_empty();
+                    device.touched = !self.touch.pending_touch_frame.is_empty();
                 }
             }
             EisRequest::Frame(_) if std::mem::take(&mut device.touched) => self.touch_frame(),
@@ -347,6 +349,7 @@ impl State {
     pub(crate) fn eis_release_non_stream(&mut self) {
         let stream_name = self.active_stream_display_name();
         let held: Vec<HeldInput> = self
+            .protocols
             .eis
             .sessions
             .values_mut()

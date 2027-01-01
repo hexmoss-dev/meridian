@@ -134,16 +134,16 @@ impl Dock {
 
 impl State {
     pub(crate) fn publish_dock(&mut self) {
-        if self.dock.managers.is_empty()
-            && self.dock.boxes.is_empty()
-            && self.dock.icons.is_empty()
-            && self.dock.pending_previews.is_empty()
+        if self.protocols.dock.managers.is_empty()
+            && self.protocols.dock.boxes.is_empty()
+            && self.protocols.dock.icons.is_empty()
+            && self.protocols.dock.pending_previews.is_empty()
         {
             return;
         }
-        if !self.dock.managers.is_empty() {
+        if !self.protocols.dock.managers.is_empty() {
             let popup_box = self.active_window_popup_box();
-            self.dock.managers.retain_mut(|(manager, told)| {
+            self.protocols.dock.managers.retain_mut(|(manager, told)| {
                 if !manager.is_alive() {
                     return false;
                 }
@@ -159,8 +159,8 @@ impl State {
                 true
             });
         }
-        if !self.dock.boxes.is_empty() {
-            let mut boxes = std::mem::take(&mut self.dock.boxes);
+        if !self.protocols.dock.boxes.is_empty() {
+            let mut boxes = std::mem::take(&mut self.protocols.dock.boxes);
             boxes.retain_mut(|window_box| {
                 let Some(window) = self.shell.window(window_box.window) else {
                     return false;
@@ -168,10 +168,10 @@ impl State {
                 self.tell_box(window_box, window);
                 true
             });
-            self.dock.boxes = boxes;
+            self.protocols.dock.boxes = boxes;
         }
         self.poll_pending_previews();
-        if !self.dock.icons.is_empty() {
+        if !self.protocols.dock.icons.is_empty() {
             self.publish_dock_icons();
         }
     }
@@ -183,7 +183,7 @@ impl State {
     }
 
     fn clear_pending_previews(&mut self) {
-        let pending = std::mem::take(&mut self.dock.pending_previews);
+        let pending = std::mem::take(&mut self.protocols.dock.pending_previews);
         for mut item in pending {
             self.unwatch_preview(&mut item);
         }
@@ -195,8 +195,9 @@ impl State {
         minimizations: u64,
         readback: meridian_vulkan::Readback,
     ) {
-        self.dock.next_preview_watch = self.dock.next_preview_watch.wrapping_add(1);
-        let id = self.dock.next_preview_watch;
+        self.protocols.dock.next_preview_watch =
+            self.protocols.dock.next_preview_watch.wrapping_add(1);
+        let id = self.protocols.dock.next_preview_watch;
         let watch = readback
             .sync_file()
             .and_then(|fence| fence.try_clone_to_owned().ok())
@@ -214,7 +215,7 @@ impl State {
                     })
                     .ok()
             });
-        self.dock.pending_previews.push(PendingPreview {
+        self.protocols.dock.pending_previews.push(PendingPreview {
             id,
             window,
             minimizations,
@@ -225,6 +226,7 @@ impl State {
 
     fn preview_fence_signaled(&mut self, id: u64) {
         if let Some(item) = self
+            .protocols
             .dock
             .pending_previews
             .iter_mut()
@@ -234,7 +236,7 @@ impl State {
             item.watch = None;
         }
         self.publish_dock();
-        if !self.dock.has_pending_previews() {
+        if !self.protocols.dock.has_pending_previews() {
             self.publish_toplevels();
         }
         self.backend.gpu_mut().renderer.cleanup();
@@ -245,17 +247,18 @@ impl State {
     }
 
     fn poll_pending_previews(&mut self) {
-        if self.dock.pending_previews.is_empty() {
+        if self.protocols.dock.pending_previews.is_empty() {
             return;
         }
-        if self.dock.icons.is_empty() || self.backend.gpu().renderer.device_lost() {
+        if self.protocols.dock.icons.is_empty() || self.backend.gpu().renderer.device_lost() {
             self.clear_pending_previews();
             return;
         }
         let kept_out = self.shell.kept_out();
-        let pending = std::mem::take(&mut self.dock.pending_previews);
+        let pending = std::mem::take(&mut self.protocols.dock.pending_previews);
         for mut item in pending {
             let subscribed = self
+                .protocols
                 .dock
                 .icons
                 .iter()
@@ -282,7 +285,7 @@ impl State {
                         self.mark_previewed(item.window, item.minimizations);
                     }
                 }
-                Ok(false) => self.dock.pending_previews.push(item),
+                Ok(false) => self.protocols.dock.pending_previews.push(item),
                 Err(_) => {
                     self.unwatch_preview(&mut item);
                     self.mark_previewed(item.window, item.minimizations);
@@ -292,7 +295,7 @@ impl State {
     }
 
     fn mark_previewed(&mut self, id: WindowId, minimizations: u64) {
-        for window_icon in &mut self.dock.icons {
+        for window_icon in &mut self.protocols.dock.icons {
             if window_icon.window == id && window_icon.previewed < minimizations {
                 window_icon.previewed = minimizations;
             }
@@ -305,12 +308,12 @@ impl State {
         // not.
         let mut kept_out: Option<Vec<WindowId>> = None;
         let live_previews = self.shell.desktop.live_previews;
-        let mut icons = std::mem::take(&mut self.dock.icons);
+        let mut icons = std::mem::take(&mut self.protocols.dock.icons);
         icons.retain_mut(|window_icon| {
             let Some(window) = self.shell.window(window_icon.window) else {
                 return false;
             };
-            let programs = self.x11.as_ref().map(|x11| &x11.icons);
+            let programs = self.runtime.x11.as_ref().map(|x11| &x11.icons);
             let icon = icon_of(window, programs);
             let attention = window.attention;
             let needs_preview = window.minimized && window.minimizations != window_icon.previewed;
@@ -337,7 +340,7 @@ impl State {
             }
             true
         });
-        self.dock.icons = icons;
+        self.protocols.dock.icons = icons;
     }
 
     fn send_initial_preview(
@@ -366,6 +369,7 @@ impl State {
             return;
         }
         if self
+            .protocols
             .dock
             .pending_previews
             .iter()
@@ -456,7 +460,7 @@ impl State {
         }
         if window_box.resource.version() >= 4
             && !window_box.told_identifier
-            && let Some(identifier) = self.toplevels.identifier_of(window.id)
+            && let Some(identifier) = self.protocols.toplevels.identifier_of(window.id)
         {
             window_box.told_identifier = true;
             window_box.resource.identifier(identifier);
@@ -604,7 +608,7 @@ impl State {
         }
         let kept_out = self.shell.kept_out();
         let mut live = false;
-        let mut icons = std::mem::take(&mut self.dock.icons);
+        let mut icons = std::mem::take(&mut self.protocols.dock.icons);
         for window_icon in &mut icons {
             let Some(window) = self.shell.window(window_icon.window) else {
                 continue;
@@ -628,7 +632,7 @@ impl State {
                 self.draw_live_picture(window_icon, size, false);
             }
         }
-        self.dock.icons = icons;
+        self.protocols.dock.icons = icons;
         live
     }
 
@@ -646,8 +650,8 @@ impl State {
                 let Some(dmabuf) = self.backend.gpu_mut().picture_buffer(size) else {
                     return false;
                 };
-                let index = self.dock.next_buffer;
-                self.dock.next_buffer += 1;
+                let index = self.protocols.dock.next_buffer;
+                self.protocols.dock.next_buffer += 1;
                 give_buffer(&window_icon.resource, index, &dmabuf);
                 window_icon.live.push(LiveBuffer {
                     index,
@@ -693,12 +697,12 @@ impl State {
     }
 
     pub(crate) fn take_preview(&mut self, id: WindowId) {
-        let pending = std::mem::take(&mut self.dock.pending_previews);
+        let pending = std::mem::take(&mut self.protocols.dock.pending_previews);
         for mut item in pending {
             if item.window == id {
                 self.unwatch_preview(&mut item);
             } else {
-                self.dock.pending_previews.push(item);
+                self.protocols.dock.pending_previews.push(item);
             }
         }
         if let Some(window) = self.shell.window_mut(id) {
@@ -795,7 +799,7 @@ impl Binds<MeridianWindowBoxesV1> for BoxesGlobal {
             );
             told = Some(popup_box);
         }
-        state.dock.managers.push((manager, told));
+        state.protocols.dock.managers.push((manager, told));
     }
 
     fn can_view(&self, client: &Client) -> bool {
@@ -821,7 +825,7 @@ impl Requests<MeridianWindowBoxesV1> for Boxes {
                 (id, window_of(state, &toplevel))
             }
             meridian_window_boxes_v1::Request::GetForToplevel { id, toplevel } => {
-                (id, state.toplevels.window_of(&toplevel))
+                (id, state.protocols.toplevels.window_of(&toplevel))
             }
             _ => return,
         };
@@ -842,12 +846,13 @@ impl Requests<MeridianWindowBoxesV1> for Boxes {
             if let Some(window) = state.shell.window(window) {
                 state.tell_box(&mut window_box, window);
             }
-            state.dock.boxes.push(window_box);
+            state.protocols.dock.boxes.push(window_box);
         }
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianWindowBoxesV1) {
         state
+            .protocols
             .dock
             .managers
             .retain(|(manager, _)| manager != resource);
@@ -871,6 +876,7 @@ impl Requests<MeridianWindowBoxV1> for BoxData {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianWindowBoxV1) {
         state
+            .protocols
             .dock
             .boxes
             .retain(|window_box| window_box.resource != *resource);
@@ -913,7 +919,7 @@ impl Requests<MeridianWindowIconsV1> for Icons {
         if let meridian_window_icons_v1::Request::GetIcon { id, toplevel } = request {
             let resource = data_init.init(id, IconData);
             if let Some(window) = window_of(state, &toplevel) {
-                state.dock.icons.push(WindowIcon {
+                state.protocols.dock.icons.push(WindowIcon {
                     resource,
                     window,
                     told: None,
@@ -944,6 +950,7 @@ impl Requests<MeridianWindowIconV1> for IconData {
             return;
         };
         if let Some(buffer) = state
+            .protocols
             .dock
             .icons
             .iter_mut()
@@ -957,6 +964,7 @@ impl Requests<MeridianWindowIconV1> for IconData {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianWindowIconV1) {
         state
+            .protocols
             .dock
             .icons
             .retain(|window_icon| window_icon.resource != *resource);

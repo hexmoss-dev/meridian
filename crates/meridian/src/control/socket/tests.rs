@@ -278,7 +278,7 @@ fn subscriptions_are_capped_per_connection_and_globally() {
             );
         }
     }
-    assert_eq!(state.subscribers.len(), 4);
+    assert_eq!(state.control_state.subscribers.len(), 4);
 
     let mut clients = vec![first];
     for _ in 1..16 {
@@ -291,7 +291,7 @@ fn subscriptions_are_capped_per_connection_and_globally() {
         }
         clients.push(client);
     }
-    assert_eq!(state.subscribers.len(), 64);
+    assert_eq!(state.control_state.subscribers.len(), 64);
 
     let mut overflow = UnixStream::connect(&path).expect("connect");
     overflow.set_nonblocking(true).expect("nonblocking");
@@ -302,7 +302,7 @@ fn subscriptions_are_capped_per_connection_and_globally() {
         "65th global subscriber must fail: {}",
         String::from_utf8_lossy(&reply)
     );
-    assert_eq!(state.subscribers.len(), 64);
+    assert_eq!(state.control_state.subscribers.len(), 64);
 
     // Dropping a client prunes its closed subscribers and frees slots.
     drop(clients.pop());

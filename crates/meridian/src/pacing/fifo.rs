@@ -151,8 +151,8 @@ impl Requests<WpFifoManagerV1> for Manager {
         });
         if first {
             add_pre_commit_hook(&surface, hold);
-            state.fifo_surfaces += 1;
-            add_destruction_hook(&surface, |state, _| state.fifo_surfaces -= 1);
+            state.pacing.fifo_surfaces += 1;
+            add_destruction_hook(&surface, |state, _| state.pacing.fifo_surfaces -= 1);
         }
     }
 }

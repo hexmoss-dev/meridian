@@ -88,7 +88,10 @@ impl Exports {
 
 impl State {
     pub(crate) fn foreign_toplevel_destroyed(&mut self, surface: &WlSurface) {
-        let detached = self.exports.end(|export| export.surface == *surface);
+        let detached = self
+            .protocols
+            .exports
+            .end(|export| export.surface == *surface);
         for child in detached {
             self.foreign_parent_changed(&child);
         }
@@ -151,15 +154,18 @@ impl Requests<ZxdgExporterV2> for Exporter {
         }
         let client_id = client.id();
         let client_exports = state
+            .protocols
             .exports
             .0
             .iter()
             .filter(|export| export.client == client_id)
             .count();
-        if client_exports >= MAX_EXPORTS_PER_CLIENT || state.exports.0.len() >= MAX_EXPORTS {
+        if client_exports >= MAX_EXPORTS_PER_CLIENT
+            || state.protocols.exports.0.len() >= MAX_EXPORTS
+        {
             warn!(
                 client_exports,
-                total_exports = state.exports.0.len(),
+                total_exports = state.protocols.exports.0.len(),
                 "xdg-foreign export limit reached"
             );
             let exported = data_init.init(id, Exported(String::new()));
@@ -169,7 +175,7 @@ impl Requests<ZxdgExporterV2> for Exporter {
         let handle = unguessable_name();
         let exported = data_init.init(id, Exported(handle.clone()));
         exported.handle(handle.clone());
-        state.exports.0.push(Export {
+        state.protocols.exports.0.push(Export {
             client: client_id,
             handle,
             surface,
@@ -198,7 +204,10 @@ impl Requests<ZxdgExportedV2> for Exported {
         if self.0.is_empty() {
             return;
         }
-        let detached = state.exports.end(|export| export.handle == self.0);
+        let detached = state
+            .protocols
+            .exports
+            .end(|export| export.handle == self.0);
         for child in detached {
             state.foreign_parent_changed(&child);
         }
@@ -239,7 +248,7 @@ impl Requests<ZxdgImporterV2> for Importer {
             return;
         };
         let imported = data_init.init(id, Imported(handle.clone()));
-        match state.exports.find(&handle) {
+        match state.protocols.exports.find(&handle) {
             Some(export) => export.imports.push(imported),
             None => imported.destroyed(),
         }
@@ -263,7 +272,7 @@ impl Requests<ZxdgImportedV2> for Imported {
             return;
         };
         // An import whose export ended is inert.
-        let Some(export) = state.exports.find(&self.0) else {
+        let Some(export) = state.protocols.exports.find(&self.0) else {
             return;
         };
         let Some(toplevel) =
@@ -283,7 +292,7 @@ impl Requests<ZxdgImportedV2> for Imported {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZxdgImportedV2) {
         let mut detached = Vec::new();
-        if let Some(export) = state.exports.find(&self.0) {
+        if let Some(export) = state.protocols.exports.find(&self.0) {
             export.imports.retain(|import| import != resource);
             let parent = export.surface.clone();
             export.children.retain(|(child, by)| {

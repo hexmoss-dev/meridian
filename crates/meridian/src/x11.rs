@@ -153,7 +153,7 @@ impl State {
             .push(("DISPLAY".into(), display.name().into()));
         self.environment
             .push(("XAUTHORITY".into(), authority.path().into()));
-        self.x11_display = Some(X11Display {
+        self.runtime.x11_display = Some(X11Display {
             display,
             sockets,
             authority,
@@ -163,7 +163,7 @@ impl State {
     }
 
     fn wait_for_x11(&mut self) {
-        let Some(held) = &mut self.x11_display else {
+        let Some(held) = &mut self.runtime.x11_display else {
             return;
         };
         held.waiting = watch_x11_sockets(&self.loop_handle, &held.sockets, |state| {
@@ -172,7 +172,7 @@ impl State {
     }
 
     fn close_x11(&mut self) {
-        if let Some(held) = self.x11_display.take() {
+        if let Some(held) = self.runtime.x11_display.take() {
             for token in held.waiting {
                 self.loop_handle.remove(token);
             }
@@ -180,10 +180,10 @@ impl State {
     }
 
     fn start_xwayland(&mut self) {
-        let Some(held) = &mut self.x11_display else {
+        let Some(held) = &mut self.runtime.x11_display else {
             return;
         };
-        if self.x11.is_some() {
+        if self.runtime.x11.is_some() {
             return;
         }
         for token in held.waiting.drain(..) {
@@ -208,7 +208,7 @@ impl State {
             return;
         };
         let spawn_tx = watch.spawn_tx;
-        self.x11 = Some(Xwayland::new(
+        self.runtime.x11 = Some(Xwayland::new(
             server,
             watch.client,
             Rc::new(Shared::new()),
@@ -216,7 +216,7 @@ impl State {
             watch.starting,
         ));
         self.sync_x11_scale(false);
-        crate::spawner::dispatch(self.spawner.as_ref(), program, move |result| {
+        crate::spawner::dispatch(self.runtime.spawner.as_ref(), program, move |result| {
             let _ = spawn_tx.send(result);
         });
     }
@@ -276,7 +276,7 @@ impl State {
     fn xwayland_spawned(&mut self, result: std::io::Result<crate::spawner::Started>) {
         match result {
             Ok(started) => {
-                let Some(x11) = &mut self.x11 else {
+                let Some(x11) = &mut self.runtime.x11 else {
                     Server::terminate(started);
                     return;
                 };
@@ -285,13 +285,13 @@ impl State {
                 }
                 let pid = started.pid;
                 x11.server.attach(started);
-                if self.priority.is_some() {
+                if self.runtime.priority.is_some() {
                     self.place_xwayland_in_scope(pid);
                 }
             }
             Err(error) => {
                 warn!("no X11 apps: Xwayland does not start: {error}");
-                if let Some(x11) = self.x11.take() {
+                if let Some(x11) = self.runtime.x11.take() {
                     for token in [x11.spawning, x11.starting, x11.hearing]
                         .into_iter()
                         .flatten()
@@ -325,7 +325,7 @@ impl State {
     }
 
     fn xwayland_readiness(&mut self, ready: BorrowedFd<'_>) -> PostAction {
-        let Some(x11) = &mut self.x11 else {
+        let Some(x11) = &mut self.runtime.x11 else {
             return PostAction::Remove;
         };
         match x11.server.readiness(ready) {
@@ -338,7 +338,7 @@ impl State {
             Readiness::Failed => {
                 warn!("no X11 apps: Xwayland ended as it started");
                 x11.starting = None;
-                self.x11 = None;
+                self.runtime.x11 = None;
                 self.close_x11();
                 PostAction::Remove
             }
@@ -354,7 +354,7 @@ impl State {
                     state.heard_from_x11(heard);
                 }
             });
-        let Some(x11) = &mut self.x11 else {
+        let Some(x11) = &mut self.runtime.x11 else {
             return;
         };
         let hearing = match hearing {
@@ -369,7 +369,7 @@ impl State {
         let mut first = vec![xsettings(scale, &self.shell.desktop)];
         // What was copied before it ran.
         for selection in [Selection::Clipboard, Selection::Primary] {
-            if let Some(mime_types) = self.selections.client_mime_types(selection) {
+            if let Some(mime_types) = self.protocols.selections.client_mime_types(selection) {
                 first.push(Asked::Own {
                     selection,
                     mime_types: Some(mime_types),
@@ -384,7 +384,7 @@ impl State {
             }
         };
         x11.shared.connect(link);
-        if let Some(held) = &self.x11_display {
+        if let Some(held) = &self.runtime.x11_display {
             info!("X11 apps on {}", held.name());
         }
         self.request_x11_cursor();
@@ -406,7 +406,7 @@ impl State {
             .iter()
             .map(Output::current_scale)
             .fold(1.0, f64::max);
-        let Some(x11) = &mut self.x11 else {
+        let Some(x11) = &mut self.runtime.x11 else {
             return;
         };
         if x11.shared.scale().total_cmp(&scale).is_eq() {
@@ -443,7 +443,7 @@ impl State {
     }
 
     pub(crate) fn tell_x11_look(&mut self) {
-        if let Some(x11) = &self.x11 {
+        if let Some(x11) = &self.runtime.x11 {
             let scale = x11.shared.scale();
             x11.shared.ask(xsettings(scale, &self.shell.desktop));
             if x11.hearing.is_some() {
@@ -453,13 +453,13 @@ impl State {
     }
 
     pub(crate) fn request_x11_cursor(&mut self) {
-        if let Some(x11) = &self.x11 {
+        if let Some(x11) = &self.runtime.x11 {
             self.shell.cursor.request_x11_default(x11.shared.scale());
         }
     }
 
     pub(crate) fn apply_x11_cursor(&self, asked: Asked) {
-        if let Some(x11) = &self.x11 {
+        if let Some(x11) = &self.runtime.x11 {
             x11.shared.ask(asked);
         }
     }
@@ -485,7 +485,7 @@ impl State {
         let (link, asked_rx) = wm::Link::test_pair();
         let shared = Rc::new(Shared::new());
         shared.connect(link);
-        self.x11 = Some(Xwayland::new(Server::empty(), client, shared, None, None));
+        self.runtime.x11 = Some(Xwayland::new(Server::empty(), client, shared, None, None));
         (asked_rx, client_end)
     }
 
@@ -494,7 +494,7 @@ impl State {
             .and_then(|surface| self.shell.window_by_surface(surface))
             .and_then(Window::x11)
             .map(X11Window::window_id);
-        if let Some(x11) = &self.x11 {
+        if let Some(x11) = &self.runtime.x11 {
             x11.shared.ask(Asked::Focus(window));
         }
     }
@@ -508,12 +508,12 @@ impl State {
     }
 
     pub(crate) fn xwayland_pid(&self) -> Option<i32> {
-        let x11 = self.x11.as_ref()?;
+        let x11 = self.runtime.x11.as_ref()?;
         Some(x11.client.get_credentials(&self.display).ok()?.pid)
     }
 
     pub(crate) fn tell_x11_menus_drawn(&mut self, taking: &[Output]) {
-        if self.x11.is_none() {
+        if self.runtime.x11.is_none() {
             return;
         }
         for output in taking {
@@ -536,7 +536,7 @@ impl State {
     }
 
     fn xwayland_ended(&mut self) {
-        let Some(x11) = self.x11.take() else {
+        let Some(x11) = self.runtime.x11.take() else {
             return;
         };
         let soon = x11.started.elapsed() < RESTARTED_AFTER;
@@ -569,7 +569,7 @@ impl State {
         selection: Selection,
         mime_types: Option<Vec<String>>,
     ) {
-        if let Some(x11) = &self.x11 {
+        if let Some(x11) = &self.runtime.x11 {
             x11.shared.ask(Asked::Own {
                 selection,
                 mime_types,
@@ -578,14 +578,14 @@ impl State {
     }
 
     pub(crate) fn x11_shared(&self) -> Option<Rc<Shared>> {
-        self.x11.as_ref().map(|x11| Rc::clone(&x11.shared))
+        self.runtime.x11.as_ref().map(|x11| Rc::clone(&x11.shared))
     }
 
     pub(crate) fn x11_window_of_surface(
         &self,
         surface: &WlSurface,
     ) -> Option<(XWindow, Rc<Shared>)> {
-        let x11 = self.x11.as_ref()?;
+        let x11 = self.runtime.x11.as_ref()?;
         let window = x11
             .windows
             .values()
@@ -594,7 +594,7 @@ impl State {
     }
 
     pub(crate) fn x11_root_point(&self, point: Point<f64, Logical>) -> Option<(i16, i16)> {
-        let scale = self.x11.as_ref()?.shared.scale();
+        let scale = self.runtime.x11.as_ref()?.shared.scale();
         let at = |value: f64| {
             let value = (value * scale)
                 .round()
@@ -610,7 +610,7 @@ impl State {
         mime_type: String,
         fd: OwnedFd,
     ) {
-        if let Some(x11) = &self.x11 {
+        if let Some(x11) = &self.runtime.x11 {
             x11.shared.ask(Asked::Read {
                 selection,
                 mime_type,

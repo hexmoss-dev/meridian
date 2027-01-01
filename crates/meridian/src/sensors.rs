@@ -551,12 +551,12 @@ impl State {
         asked: async_channel::Sender<Asked>,
         initial_orientation: &mpsc::Receiver<Option<rotation::Orientation>>,
     ) {
-        self.sensors.asked = Some(asked);
-        self.sensors.light.claimed = false;
-        self.sensors.rotation.claimed = false;
+        self.touch.sensors.asked = Some(asked);
+        self.touch.sensors.light.claimed = false;
+        self.touch.sensors.rotation.claimed = false;
         self.reconsider_rotation();
         self.reconsider_light();
-        if self.sensors.rotation.claimed
+        if self.touch.sensors.rotation.claimed
             && let Ok(Some(orientation)) =
                 initial_orientation.recv_timeout(INITIAL_ORIENTATION_WAIT)
         {

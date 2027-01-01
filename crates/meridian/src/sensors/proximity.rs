@@ -69,31 +69,37 @@ async fn call(sensors: &Proxy<'_>, method: &str) -> zbus::Result<()> {
 
 impl State {
     pub(crate) fn wake_unless_near(&mut self) {
-        let Some(asked) = self.sensors.asked.as_ref().filter(|_| self.displays_dark()) else {
+        let Some(asked) = self
+            .touch
+            .sensors
+            .asked
+            .as_ref()
+            .filter(|_| self.displays_dark())
+        else {
             self.seat_used();
             return;
         };
-        if std::mem::replace(&mut self.sensors.proximity.reading, true) {
+        if std::mem::replace(&mut self.touch.sensors.proximity.reading, true) {
             return;
         }
         if asked.try_send(Asked::ReadProximity).is_err() {
-            self.sensors.asked = None;
-            self.sensors.proximity.reading = false;
+            self.touch.sensors.asked = None;
+            self.touch.sensors.proximity.reading = false;
             self.seat_used();
         }
     }
 
     pub(super) fn proximity_read(&mut self, near: Option<bool>) {
         debug!("something is near the screen: {near:?}");
-        self.sensors.proximity.reading = false;
+        self.touch.sensors.proximity.reading = false;
         if near != Some(true) && self.displays_dark() {
             self.seat_used();
         }
     }
 
     pub(super) fn proximity_gone(&mut self) {
-        self.sensors.asked = None;
-        if std::mem::take(&mut self.sensors.proximity.reading) && self.displays_dark() {
+        self.touch.sensors.asked = None;
+        if std::mem::take(&mut self.touch.sensors.proximity.reading) && self.displays_dark() {
             self.seat_used();
         }
     }

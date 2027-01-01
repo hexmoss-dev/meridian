@@ -57,6 +57,7 @@ fn lid_open_during_stream_wakes_pc_lock_without_lid_close_doing_so() {
     state.switch_input(Some(Switch::Lid), SwitchState::On);
     assert!(
         !state
+            .runtime
             .stream_session
             .as_ref()
             .expect("stream session")
@@ -67,6 +68,7 @@ fn lid_open_during_stream_wakes_pc_lock_without_lid_close_doing_so() {
     state.switch_input(Some(Switch::Lid), SwitchState::Off);
     assert!(
         state
+            .runtime
             .stream_session
             .as_ref()
             .expect("stream session")

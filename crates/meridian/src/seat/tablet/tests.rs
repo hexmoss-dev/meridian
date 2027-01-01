@@ -373,9 +373,9 @@ fn get_tablet_seat_is_capped_and_tool_cursor_queues_frame() {
         }
     }
     assert!(
-        state.tablets.seats.len() <= 8,
+        state.touch.tablets.seats.len() <= 8,
         "per-client ZwpTabletSeatV2 count must be capped at 8, got {}",
-        state.tablets.seats.len()
+        state.touch.tablets.seats.len()
     );
 
     let window = state.shell.windows.first().expect("window");

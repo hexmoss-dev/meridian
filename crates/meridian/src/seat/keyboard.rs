@@ -571,17 +571,17 @@ impl State {
         if changed.modifiers && (grabbed || keyboard.typed_by.is_none()) {
             keyboard.send_modifiers(Serial::next(), locked);
         }
-        if changed.modifiers && self.input_capture.taken() {
+        if changed.modifiers && self.protocols.input_capture.taken() {
             self.input_capture_send_modifiers();
         }
     }
 
     pub(crate) fn release_held_keys(&mut self, time: InputTime) {
-        if let Some(repeat) = self.shell_actions.repeat.take() {
+        if let Some(repeat) = self.runtime.shell_actions.repeat.take() {
             self.loop_handle.remove(repeat);
         }
-        self.super_tap = crate::keyboard::SuperTap::Up;
-        self.workspace_scroll = 0.0;
+        self.keys.super_tap = crate::keyboard::SuperTap::Up;
+        self.pointer.workspace_scroll = 0.0;
         let held: Vec<Keycode> = self.seat.keyboard.held.clone();
         let mut modifiers_changed = false;
         let no_change = Changed {
@@ -608,8 +608,8 @@ impl State {
                 leds: false,
             });
         }
-        for code in std::mem::take(&mut self.taken_keys) {
-            self.global_shortcuts.release(code, time.millis());
+        for code in std::mem::take(&mut self.keys.taken_keys) {
+            self.keys.global_shortcuts.release(code, time.millis());
         }
     }
 

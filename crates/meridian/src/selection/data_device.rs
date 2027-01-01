@@ -81,7 +81,7 @@ impl Requests<WlDataDeviceManager> for Manager {
                 data_init.init(id, Offered::default());
             }
             wl_data_device_manager::Request::GetDataDevice { id, seat: _ } => {
-                let selections = &mut state.selections;
+                let selections = &mut state.protocols.selections;
                 if !super::can_register_device(&selections.data_devices, client) {
                     tracing::warn!(
                         per_client = super::MAX_DEVICES_PER_CLIENT,
@@ -138,7 +138,9 @@ impl Requests<WlDataDevice> for DataDevice {
             } => state.start_drag(resource, source, &origin, icon, serial.into()),
             wl_data_device::Request::SetSelection { source, serial } => {
                 // Only the client with the keyboard, for input it was sent.
-                if !state.selections.focused(resource) || !serials::sent(resource, serial.into()) {
+                if !state.protocols.selections.focused(resource)
+                    || !serials::sent(resource, serial.into())
+                {
                     if let Some(source) = source {
                         source.cancelled();
                     }
@@ -170,6 +172,7 @@ impl Requests<WlDataDevice> for DataDevice {
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &WlDataDevice) {
         if self.0 {
             state
+                .protocols
                 .selections
                 .data_devices
                 .retain(|device| device != resource);

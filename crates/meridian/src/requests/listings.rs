@@ -102,7 +102,8 @@ impl State {
             Request::Rules => Response::Rules(self.rules_info()),
             Request::Version => Response::Version(env!("CARGO_PKG_VERSION").to_owned()),
             Request::Devices => Response::Devices(
-                self.devices
+                self.touch
+                    .devices
                     .iter()
                     .map(|(_, device)| device.clone())
                     .collect(),
@@ -185,7 +186,8 @@ impl State {
                 action: shortcut.action.name(),
             })
             .chain(
-                self.global_shortcuts
+                self.keys
+                    .global_shortcuts
                     .keys()
                     .map(|(modifiers, keysym)| ShortcutInfo {
                         keys: keys(modifiers, keysym),

@@ -4,16 +4,16 @@ use super::{headless_state, headless_state_sized};
 #[test]
 fn queue_refresh_frame_schedules_render_without_setting_frame_asked() {
     let (_loop, mut state, _output) = headless_state();
-    state.next_frame = None;
-    state.frame_asked = None;
+    state.pacing.next_frame = None;
+    state.pacing.frame_asked = None;
 
     state.queue_refresh_frame();
-    assert!(state.next_frame.is_some());
-    assert!(state.frame_asked.is_none());
+    assert!(state.pacing.next_frame.is_some());
+    assert!(state.pacing.frame_asked.is_none());
     assert!(!state.frame_queued());
 
     state.queue_frame();
-    assert!(state.frame_asked.is_some());
+    assert!(state.pacing.frame_asked.is_some());
     assert!(state.frame_queued());
 }
 
@@ -269,60 +269,60 @@ fn refresh_policy_triggers_on_overview_lock_fullscreen_title_tag_and_close() {
     state.apply_desktop(desktop);
     assert_eq!(state.shell.refresh_cap_on(&output), None);
 
-    let before = state.refresh_policy_checks;
+    let before = state.pacing.refresh_policy_checks;
     cmd_tx
         .send(RefreshStep::SetTitle("Movie Night"))
         .expect("send");
     wait_client_ack(&mut state, &mut event_loop, &ack_rx);
-    assert!(state.refresh_policy_checks > before);
+    assert!(state.pacing.refresh_policy_checks > before);
     assert_eq!(state.shell.refresh_cap_on(&output), Some(48));
 
-    let before = state.refresh_policy_checks;
+    let before = state.pacing.refresh_policy_checks;
     state.open_overview();
-    assert!(state.refresh_policy_checks > before);
+    assert!(state.pacing.refresh_policy_checks > before);
     assert_eq!(state.shell.refresh_cap_on(&output), None);
 
-    let before = state.refresh_policy_checks;
+    let before = state.pacing.refresh_policy_checks;
     state.close_overview(None);
     state.frame();
-    assert!(state.refresh_policy_checks > before);
+    assert!(state.pacing.refresh_policy_checks > before);
     assert_eq!(state.shell.refresh_cap_on(&output), Some(48));
 
-    let before = state.refresh_policy_checks;
+    let before = state.pacing.refresh_policy_checks;
     cmd_tx.send(RefreshStep::Lock).expect("send");
     wait_client_ack(&mut state, &mut event_loop, &ack_rx);
-    assert!(state.refresh_policy_checks > before);
+    assert!(state.pacing.refresh_policy_checks > before);
     assert_eq!(state.shell.refresh_cap_on(&output), None);
     state.frame();
 
-    let before = state.refresh_policy_checks;
+    let before = state.pacing.refresh_policy_checks;
     cmd_tx.send(RefreshStep::Unlock).expect("send");
     wait_client_ack(&mut state, &mut event_loop, &ack_rx);
-    assert!(state.refresh_policy_checks > before);
+    assert!(state.pacing.refresh_policy_checks > before);
     assert_eq!(state.shell.refresh_cap_on(&output), Some(48));
 
-    let before = state.refresh_policy_checks;
+    let before = state.pacing.refresh_policy_checks;
     state.set_fullscreen(id, true);
-    assert!(state.refresh_policy_checks > before);
+    assert!(state.pacing.refresh_policy_checks > before);
 
-    let before = state.refresh_policy_checks;
+    let before = state.pacing.refresh_policy_checks;
     cmd_tx
         .send(RefreshStep::SetAppId("org.example.Reader"))
         .expect("send");
     wait_client_ack(&mut state, &mut event_loop, &ack_rx);
-    assert!(state.refresh_policy_checks > before);
+    assert!(state.pacing.refresh_policy_checks > before);
     assert_eq!(state.shell.refresh_cap_on(&output), Some(60));
 
-    let before = state.refresh_policy_checks;
+    let before = state.pacing.refresh_policy_checks;
     cmd_tx.send(RefreshStep::SetTag("slow")).expect("send");
     wait_client_ack(&mut state, &mut event_loop, &ack_rx);
-    assert!(state.refresh_policy_checks > before);
+    assert!(state.pacing.refresh_policy_checks > before);
     assert_eq!(state.shell.refresh_cap_on(&output), Some(30));
 
-    let before = state.refresh_policy_checks;
+    let before = state.pacing.refresh_policy_checks;
     cmd_tx.send(RefreshStep::Close).expect("send");
     wait_client_ack(&mut state, &mut event_loop, &ack_rx);
-    assert!(state.refresh_policy_checks > before);
+    assert!(state.pacing.refresh_policy_checks > before);
     assert_eq!(state.shell.refresh_cap_on(&output), None);
 
     drop(cmd_tx);
@@ -366,12 +366,12 @@ fn video_candidate_is_gated_when_adaptive_step_down_is_disabled_and_cached_cap_t
     // Rules without refresh_cap keep has_refresh_cap_rules false and cached cap None.
     assert!(!state.shell.has_refresh_cap_rules);
     assert_eq!(state.shell.window(id).and_then(|w| w.refresh_cap), None);
-    let checks_before = state.refresh_policy_checks;
+    let checks_before = state.pacing.refresh_policy_checks;
     cmd_tx
         .send(RefreshStep::SetTitle("Episode 1"))
         .expect("send");
     wait_client_ack(&mut state, &mut event_loop, &ack_rx);
-    assert_eq!(state.refresh_policy_checks, checks_before);
+    assert_eq!(state.pacing.refresh_policy_checks, checks_before);
 
     // Adding a title-matched refresh_cap rule updates the cached cap on rule reload and title edits.
     let mut with_cap = state.shell.desktop.clone();

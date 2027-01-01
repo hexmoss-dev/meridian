@@ -606,7 +606,9 @@ impl State {
         {
             self.let_snap_layouts_go();
         }
-        self.pressed_button.take_if(|(window, _)| *window == id);
+        self.pointer
+            .pressed_button
+            .take_if(|(window, _)| *window == id);
         self.cancel_pointer_window_grab(id);
         self.cancel_touch_window_grab(id);
     }

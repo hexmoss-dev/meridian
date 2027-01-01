@@ -61,7 +61,7 @@ impl Requests<MeridianFramesV1> for Manager {
         _display: &DisplayHandle,
         data_init: &mut DataInit<'_, State>,
     ) {
-        let had_session = state.stream_session.is_some();
+        let had_session = state.runtime.stream_session.is_some();
         let (id, shown, made) = match request {
             meridian_frames_v1::Request::GetOutput { id, output } => {
                 (id, Output::from_resource(&output), false)
@@ -98,10 +98,10 @@ impl Requests<MeridianFramesV1> for Manager {
             if state.pointer_is_locked() {
                 taker.pointer_held(1);
             }
-            state.frame_takers.push(taker);
+            state.protocols.frame_takers.push(taker);
             state.queue_frame();
         } else {
-            if made && !had_session && state.stream_session.is_some() {
+            if made && !had_session && state.runtime.stream_session.is_some() {
                 state.hand_session_back();
             } else if made
                 && let Some(display) = state.shell.stream_display.clone()
@@ -198,7 +198,10 @@ impl Requests<MeridianOutputFramesV1> for Taker {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianOutputFramesV1) {
-        state.frame_takers.retain(|taker| taker != resource);
+        state
+            .protocols
+            .frame_takers
+            .retain(|taker| taker != resource);
         if !self.attached.load(Ordering::Acquire) {
             return;
         }
@@ -220,7 +223,7 @@ impl State {
 
     pub(crate) fn nobody_watches(&self, output: &Output) -> bool {
         self.shell.stream_display.as_ref() == Some(output)
-            && !self.frame_takers.iter().any(|taker| {
+            && !self.protocols.frame_takers.iter().any(|taker| {
                 taker
                     .data::<Taker>()
                     .and_then(|taker| taker.output.as_ref())
@@ -232,7 +235,7 @@ impl State {
         let Some(output) = self.shell.stream_display.clone() else {
             return;
         };
-        let takers = std::mem::take(&mut self.frame_takers);
+        let takers = std::mem::take(&mut self.protocols.frame_takers);
         for taker in takers {
             if taker
                 .data::<Taker>()
@@ -244,7 +247,7 @@ impl State {
                 }
                 taker.stopped();
             } else {
-                self.frame_takers.push(taker);
+                self.protocols.frame_takers.push(taker);
             }
         }
         self.stream_left(&output);
@@ -252,9 +255,9 @@ impl State {
 
     pub(crate) fn tell_pointer_held(&mut self) {
         let held = self.pointer_is_locked();
-        if self.pointer_held_told != held {
-            self.pointer_held_told = held;
-            for taker in &self.frame_takers {
+        if self.pointer.pointer_held_told != held {
+            self.pointer.pointer_held_told = held;
+            for taker in &self.protocols.frame_takers {
                 taker.pointer_held(u32::from(held));
             }
         }

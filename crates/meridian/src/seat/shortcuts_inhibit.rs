@@ -176,7 +176,11 @@ impl Requests<ZwpKeyboardShortcutsInhibitManagerV1> for Manager {
                 active: AtomicBool::new(false),
             },
         );
-        state.shortcut_inhibitors.inhibitors.push(inhibitor.clone());
+        state
+            .keys
+            .shortcut_inhibitors
+            .inhibitors
+            .push(inhibitor.clone());
         if granted {
             state.shortcuts_follow_focus(state.keyboard_focus().as_ref());
         } else if let Some(app_id) = app_id.as_deref() {
@@ -213,6 +217,7 @@ impl Requests<ZwpKeyboardShortcutsInhibitorV1> for Inhibitor {
         resource: &ZwpKeyboardShortcutsInhibitorV1,
     ) {
         state
+            .keys
             .shortcut_inhibitors
             .inhibitors
             .retain(|inhibitor| inhibitor != resource);
@@ -220,6 +225,7 @@ impl Requests<ZwpKeyboardShortcutsInhibitorV1> for Inhibitor {
             return;
         };
         let still_waiting = state
+            .keys
             .shortcut_inhibitors
             .inhibitors
             .iter()
@@ -227,7 +233,7 @@ impl Requests<ZwpKeyboardShortcutsInhibitorV1> for Inhibitor {
         if still_waiting {
             return;
         }
-        if let Some(request_path) = state.shortcut_inhibitors.asking.remove(app_id) {
+        if let Some(request_path) = state.keys.shortcut_inhibitors.asking.remove(app_id) {
             state.close_shortcuts_inhibit_prompt(request_path);
         }
     }
@@ -260,14 +266,15 @@ impl State {
         &self,
         surface: &WlSurface,
     ) -> Option<&ZwpKeyboardShortcutsInhibitorV1> {
-        self.shortcut_inhibitors
+        self.keys
+            .shortcut_inhibitors
             .inhibitors
             .iter()
             .find(|inhibitor| inhibitor_of(inhibitor).surface == *surface)
     }
 
     fn ask_shortcuts_inhibit_grant(&mut self, app_id: &str) {
-        let Some((request_path, grants)) = self.shortcut_inhibitors.begin_ask(app_id) else {
+        let Some((request_path, grants)) = self.keys.shortcut_inhibitors.begin_ask(app_id) else {
             return;
         };
         let bus_address = session::bus_address(&self.environment, BusType::Session);
@@ -284,7 +291,9 @@ impl State {
             });
         if let Err(error) = spawned {
             warn!("cannot check shortcut inhibition permission: {error}");
-            self.shortcut_inhibitors.finish_ask(app_id, &request_path);
+            self.keys
+                .shortcut_inhibitors
+                .finish_ask(app_id, &request_path);
         }
     }
 
@@ -301,11 +310,13 @@ impl State {
     }
 
     fn shortcuts_inhibit_answered(&mut self, app_id: &str, request_path: &str, allowed: bool) {
-        self.shortcut_inhibitors.finish_ask(app_id, request_path);
+        self.keys
+            .shortcut_inhibitors
+            .finish_ask(app_id, request_path);
         if !allowed {
             return;
         }
-        for inhibitor in &self.shortcut_inhibitors.inhibitors {
+        for inhibitor in &self.keys.shortcut_inhibitors.inhibitors {
             let data = inhibitor_of(inhibitor);
             if data.app_id.as_deref() == Some(app_id) {
                 data.granted.store(true, Ordering::Relaxed);
@@ -350,7 +361,7 @@ impl State {
 
     pub(crate) fn shortcuts_follow_focus(&self, focused: Option<&WlSurface>) {
         let focused = focused.filter(|surface| self.surface_inhibits_allowed(surface));
-        for inhibitor in &self.shortcut_inhibitors.inhibitors {
+        for inhibitor in &self.keys.shortcut_inhibitors.inhibitors {
             if Some(&inhibitor_of(inhibitor).surface) == focused {
                 activate(inhibitor);
             } else {

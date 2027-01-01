@@ -47,12 +47,12 @@ fn bounce_within_debounce_window_cancels_lid_close() {
         .expect("built-in output");
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(80));
-    assert!(!state.lid.is_closed());
+    assert!(!state.keys.lid.is_closed());
     assert!(!state.displays_dark());
 
     state.lid_switch(false);
     pump(&mut event_loop, &mut state, Duration::from_millis(320));
-    assert!(!state.lid.is_closed());
+    assert!(!state.keys.lid.is_closed());
     assert!(!state.displays_dark());
 }
 
@@ -64,11 +64,11 @@ fn tablet_cover_close_blanks_after_debounce_and_reopen_wakes() {
         .expect("built-in output");
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(360));
-    assert!(state.lid.is_closed());
+    assert!(state.keys.lid.is_closed());
     assert!(state.displays_dark());
 
     state.lid_switch(false);
-    assert!(!state.lid.is_closed());
+    assert!(!state.keys.lid.is_closed());
     assert!(!state.displays_dark());
 }
 
@@ -82,14 +82,14 @@ fn tablet_escape_hatch_ignores_cover_close_and_keeps_touch_active() {
 
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(360));
-    assert!(!state.lid.is_closed());
+    assert!(!state.keys.lid.is_closed());
     assert!(!state.displays_dark());
 
     let now = InputTime::now();
     state.touch_down(1, (100.0, 100.0).into(), now);
     state.touch_frame();
     pump(&mut event_loop, &mut state, Duration::from_millis(50));
-    assert!(state.touches.contains_key(&1));
+    assert!(state.touch.touches.contains_key(&1));
 }
 
 #[test]
@@ -99,11 +99,11 @@ fn closed_cover_suppresses_touch_built_in_pen_and_wakeup_key_but_keeps_volume_ke
     state
         .add_output(None, None, Some("DSI-1"))
         .expect("built-in output");
-    state.display_pens.insert("event9".to_owned());
+    state.touch.display_pens.insert("event9".to_owned());
 
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(360));
-    assert!(state.lid.is_closed());
+    assert!(state.keys.lid.is_closed());
     assert!(state.displays_dark());
 
     let now = InputTime::now();
@@ -115,7 +115,7 @@ fn closed_cover_suppresses_touch_built_in_pen_and_wakeup_key_but_keeps_volume_ke
     state.touch_frame();
     state.touch_up(2, now);
     state.touch_frame();
-    assert!(state.touches.is_empty());
+    assert!(state.touch.touches.is_empty());
     assert!(
         state.displays_dark(),
         "double tap must not wake closed cover"
@@ -149,7 +149,7 @@ fn closed_cover_suppresses_touch_built_in_pen_and_wakeup_key_but_keeps_volume_ke
         KeyOrigin::Local,
     );
     assert!(state.displays_dark());
-    assert!(state.taken_keys.contains(&Keycode::new(VOLUME_UP)));
+    assert!(state.keys.taken_keys.contains(&Keycode::new(VOLUME_UP)));
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn clamshell_mode_works_on_laptop_and_tablet_and_handles_hotplug() {
 
         state.lid_switch(true);
         pump(&mut event_loop, &mut state, Duration::from_millis(360));
-        assert!(state.lid.is_closed());
+        assert!(state.keys.lid.is_closed());
         assert!(
             !state.enabled(&built_in),
             "built-in should disable in clamshell"
@@ -178,7 +178,7 @@ fn clamshell_mode_works_on_laptop_and_tablet_and_handles_hotplug() {
         assert!(!state.displays_dark(), "clamshell must not blank displays");
 
         state.lid_switch(false);
-        assert!(!state.lid.is_closed());
+        assert!(!state.keys.lid.is_closed());
         assert!(
             state.enabled(&built_in),
             "built-in should restore on lid open"
@@ -214,7 +214,7 @@ fn laptop_lid_close_nothing_leaves_screen_lit() {
 
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(360));
-    assert!(state.lid.is_closed());
+    assert!(state.keys.lid.is_closed());
     assert!(!state.displays_dark());
 }
 
@@ -225,7 +225,7 @@ fn cover_open_checks_proximity_before_waking_dark_screen() {
         .add_output(None, None, Some("DSI-1"))
         .expect("built-in output");
     let (tx, rx) = async_channel::unbounded();
-    state.sensors.set_asked_for_test(tx);
+    state.touch.sensors.set_asked_for_test(tx);
 
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(360));
@@ -298,7 +298,7 @@ fn restore_layout_while_lid_closed_keeps_built_in_disabled_in_clamshell() {
 
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(360));
-    assert!(state.lid.is_closed());
+    assert!(state.keys.lid.is_closed());
 
     // Mirror `tty_scan()`: `output_plugged` enters clamshell, then
     // `restore_layout()` applies the saved `(eDP-1, HDMI-A-1)` layout.
@@ -341,7 +341,7 @@ fn restore_layout_with_disabled_external_does_not_leave_all_displays_off() {
 
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(360));
-    assert!(state.lid.is_closed());
+    assert!(state.keys.lid.is_closed());
 
     let external = state
         .add_output(None, None, Some("HDMI-A-1"))
@@ -364,12 +364,12 @@ fn session_pause_cancels_lid_debounce_timer() {
 
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(80));
-    assert!(!state.lid.is_closed());
+    assert!(!state.keys.lid.is_closed());
 
     state.lid_session_paused();
     pump(&mut event_loop, &mut state, Duration::from_millis(360));
     assert!(
-        !state.lid.is_closed(),
+        !state.keys.lid.is_closed(),
         "paused session must not let lid debounce settle"
     );
     assert!(!state.displays_dark());
@@ -387,7 +387,7 @@ fn session_resume_reconciles_lid_opened_while_paused_and_preserves_closed_lid() 
 
     state.lid_switch(true);
     pump(&mut event_loop, &mut state, Duration::from_millis(360));
-    assert!(state.lid.is_closed());
+    assert!(state.keys.lid.is_closed());
     assert!(!state.enabled(&built_in));
     assert!(state.enabled(&external));
 
@@ -397,16 +397,16 @@ fn session_resume_reconciles_lid_opened_while_paused_and_preserves_closed_lid() 
     state.lid_resume_begin();
     state.lid_switch(true);
     state.lid_resume_finish();
-    assert!(state.lid.is_closed());
+    assert!(state.keys.lid.is_closed());
     assert!(!state.enabled(&built_in));
-    assert!(state.lid.debounce.is_none());
+    assert!(state.keys.lid.debounce.is_none());
 
     // Resume without SW_LID = On means the lid opened while paused.
     state.lid_session_paused();
     state.lid_resume_begin();
     state.lid_resume_finish();
     assert!(
-        !state.lid.is_closed(),
+        !state.keys.lid.is_closed(),
         "lid.closed must clear when libinput does not re-assert closed on resume"
     );
     assert!(

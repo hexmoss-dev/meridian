@@ -192,7 +192,7 @@ fn top_edge_touch_swipe_opens_connectivity_shelf_and_preserves_fullscreen_two_st
         ..Config::default()
     };
     let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
-    let actions = state.shell_actions.intercept();
+    let actions = state.runtime.shell_actions.intercept();
     let now = InputTime::now();
 
     // Visible panel: single downward swipe from the top edge opens Connectivity Shelf.

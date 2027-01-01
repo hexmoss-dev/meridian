@@ -522,23 +522,23 @@ fn backoff_and_permanent_device_loss_prevent_spin_and_stop_cleanly() {
     state.backend.gpu().renderer.device().mark_lost();
     state.frame();
     assert!(state.backend.gpu().renderer.device_lost());
-    assert!(state.gpu_recovery.retry_at().is_some());
-    assert!(state.next_frame.is_none());
+    assert!(state.pacing.gpu_recovery.retry_at().is_some());
+    assert!(state.pacing.next_frame.is_none());
     assert!(!state.stopped.get());
 
     // Exhausting all recovery budgets stops the compositor cleanly.
     let mut now = Instant::now();
     let mut software = state.backend.gpu().node().is_none();
     loop {
-        match state.gpu_recovery.on_loss(now, software) {
+        match state.pacing.gpu_recovery.on_loss(now, software) {
             LossAction::WaitUntil(at) => now = at,
             LossAction::RecoverNow { software_only, .. } => {
                 software = software_only;
-                state.gpu_recovery.on_recovered();
+                state.pacing.gpu_recovery.on_recovered();
             }
             LossAction::FallbackSoftware => {
                 software = true;
-                state.gpu_recovery.on_recovered();
+                state.pacing.gpu_recovery.on_recovered();
             }
             LossAction::Stop => break,
         }
@@ -802,7 +802,7 @@ fn file_backed_wallpaper_releases_pixels_and_vram_after_paint_and_reloads() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("red.png");
     write_solid_png(&path, 32, 32, [0xFF, 0, 0, 0xFF]);
-    state.wallpaper_copies = Some(dir.path().join("copies"));
+    state.runtime.wallpaper_copies = Some(dir.path().join("copies"));
 
     state.shell.desktop.look.wallpaper.picture = meridian_desktop::exec::uri_of_path(&path);
     state.shell.desktop.look.wallpaper.placement = crate::settings::Placement::Zoomed;

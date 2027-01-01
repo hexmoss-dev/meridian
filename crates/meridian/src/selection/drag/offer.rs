@@ -38,12 +38,13 @@ impl Requests<WlDataOffer> for DragOffer {
             resource.post_error(wl_data_offer::Error::InvalidFinish, "the offer is finished");
             return;
         }
+        let drags = &mut state.protocols.selections.drags;
         match request {
             wl_data_offer::Request::Accept {
                 serial: _,
                 mime_type,
             } => {
-                let Some(session) = state.selections.drags.of_offer(self, resource) else {
+                let Some(session) = drags.of_offer(self, resource) else {
                     return;
                 };
                 let accepted = mime_type.filter(|mime_type| session.mime_types.contains(mime_type));
@@ -56,7 +57,7 @@ impl Requests<WlDataOffer> for DragOffer {
                 }
             }
             wl_data_offer::Request::Receive { mime_type, fd } => {
-                let Some(session) = state.selections.drags.of_offer(self, resource) else {
+                let Some(session) = drags.of_offer(self, resource) else {
                     return;
                 };
                 session.send(mime_type, fd);
@@ -88,7 +89,7 @@ impl Requests<WlDataOffer> for DragOffer {
                         return;
                     }
                 };
-                let Some(session) = state.selections.drags.of_offer(self, resource) else {
+                let Some(session) = drags.of_offer(self, resource) else {
                     return;
                 };
                 // Once dropped, only an asked action is still chosen.
@@ -109,7 +110,6 @@ impl Requests<WlDataOffer> for DragOffer {
                 session.renegotiate();
             }
             wl_data_offer::Request::Finish => {
-                let drags = &mut state.selections.drags;
                 let Some(session) = drags.session(self.session) else {
                     return;
                 };
@@ -137,7 +137,7 @@ impl Requests<WlDataOffer> for DragOffer {
         if self.finished.load(Ordering::Relaxed) {
             return;
         }
-        let drags = &mut state.selections.drags;
+        let drags = &mut state.protocols.selections.drags;
         let Some(session) = drags.of_offer(self, resource) else {
             return;
         };

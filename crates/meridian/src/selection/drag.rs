@@ -305,7 +305,7 @@ impl State {
             });
         let Some((from, start, pressed)) = pointer
             .or(touch)
-            .filter(|_| self.selections.drags.holding.is_none())
+            .filter(|_| self.protocols.selections.drags.holding.is_none())
         else {
             if let Some(source) = source {
                 source.cancelled();
@@ -319,7 +319,7 @@ impl State {
             return;
         }
         let (source, mime_types, source_actions) = if let Some(source) = source {
-            if self.selections.holds_data_source(&source) {
+            if self.protocols.selections.holds_data_source(&source) {
                 source.post_error(
                     wl_data_source::Error::InvalidSource,
                     "the clipboard's source cannot start a drag",
@@ -349,7 +349,7 @@ impl State {
             .any(|mime_type| mime_type == meridian_motion::THROWN_AWAY);
         let touch_at = match start {
             Start::Touch(slot) => {
-                let at = self.finger_places.get(&slot).copied().unwrap_or(from);
+                let at = self.touch.finger_places.get(&slot).copied().unwrap_or(from);
                 Some((slot, at))
             }
             Start::Pointer => None,
@@ -377,13 +377,13 @@ impl State {
             Some((_, at)) => (at, self.surface_under(at)),
             None => (self.seat.pointer.current_location(), self.pointer_under()),
         };
-        let id = self.selections.drags.next;
+        let id = self.protocols.selections.drags.next;
         self.drag_motion(id, focus, location, InputTime::now().millis());
     }
 
     fn hold_drag(&mut self, held: Held, start: Start, keep: Option<SurfaceHit>, serial: Serial) {
         self.release_menus(InputTime::now());
-        let drags = &mut self.selections.drags;
+        let drags = &mut self.protocols.selections.drags;
         drags.next += 1;
         let id = drags.next;
         drags.sessions.push(Session {
@@ -424,7 +424,7 @@ impl State {
 
     pub(crate) fn drag_modifiers(&mut self, modifiers: &ModifiersState) {
         let held = held_action(modifiers);
-        let drags = &mut self.selections.drags;
+        let drags = &mut self.protocols.selections.drags;
         let Some(id) = drags.holding.as_ref().map(|holding| holding.session) else {
             return;
         };
@@ -442,6 +442,7 @@ impl State {
         time: u32,
     ) {
         let Some(holding) = self
+            .protocols
             .selections
             .drags
             .holding
@@ -460,6 +461,7 @@ impl State {
         let Some((surface, origin)) = focus else {
             // Nothing under an X11 drag: it finds the drop window there.
             if let Some(DragSource::X11(shared)) = self
+                .protocols
                 .selections
                 .drags
                 .session(id)
@@ -471,7 +473,7 @@ impl State {
         };
         let local = (location - origin).upscale(compositor::client_scale_of(&surface));
         let x11_position = self.x11_root_point(location);
-        let drags = &mut self.selections.drags;
+        let drags = &mut self.protocols.selections.drags;
         if drags
             .holding
             .as_ref()
@@ -507,13 +509,14 @@ impl State {
     ) {
         let x11_window = self.x11_window_of_surface(&surface);
         let devices: Vec<WlDataDevice> = self
+            .protocols
             .selections
             .data_devices
             .iter()
             .filter(|device| device.id().same_client_as(&surface.id()))
             .cloned()
             .collect();
-        let drags = &mut self.selections.drags;
+        let drags = &mut self.protocols.selections.drags;
         let Some(session) = drags.session(id) else {
             return;
         };
@@ -595,13 +598,13 @@ impl State {
                 devices
             }
         };
-        if let Some(holding) = self.selections.drags.holding.as_mut() {
+        if let Some(holding) = self.protocols.selections.drags.holding.as_mut() {
             holding.over = Some(Over { surface, devices });
         }
     }
 
     fn drag_leave(&mut self, id: u64) {
-        let drags = &mut self.selections.drags;
+        let drags = &mut self.protocols.selections.drags;
         let Some(over) = drags
             .holding
             .as_mut()
@@ -634,12 +637,12 @@ impl State {
     }
 
     pub(crate) fn drag_let_go(&mut self, id: u64, dropping: bool) {
-        let drags = &mut self.selections.drags;
+        let drags = &mut self.protocols.selections.drags;
         let Some(holding) = drags.holding.take_if(|holding| holding.session == id) else {
             return;
         };
         let over_nothing = self.surface_under(holding.location).is_none();
-        let drags = &mut self.selections.drags;
+        let drags = &mut self.protocols.selections.drags;
         let Some(session) = drags.session(id) else {
             return;
         };
@@ -692,12 +695,13 @@ impl State {
         }
         self.shell.drag_icon = None;
         self.shell.drag_finger = None;
-        self.carried = None;
+        self.pointer.carried = None;
     }
 
     pub(super) fn drag_source_gone(&mut self, source: &WlDataSource) {
         let of_source = |session: &Session| session.source() == Some(source);
         let held = self
+            .protocols
             .selections
             .drags
             .holding
@@ -705,6 +709,7 @@ impl State {
             .map(|holding| holding.session);
         if let Some(id) = held
             && self
+                .protocols
                 .selections
                 .drags
                 .sessions
@@ -713,7 +718,8 @@ impl State {
         {
             self.cancel_drag();
         }
-        self.selections
+        self.protocols
+            .selections
             .drags
             .sessions
             .retain(|session| !of_source(session));

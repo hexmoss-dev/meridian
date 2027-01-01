@@ -117,14 +117,15 @@ fn identity(layer: &LayerInfo) -> (&str, &str, &str) {
 
 impl State {
     fn hears(&self, kind: &str) -> bool {
-        self.subscribers
+        self.control_state
+            .subscribers
             .iter()
             .any(|subscriber| subscriber.wants(kind))
     }
 
     pub(crate) fn tell_changes(&mut self) {
-        if self.subscribers.is_empty() {
-            self.told = Told::default();
+        if self.control_state.subscribers.is_empty() {
+            self.control_state.told = Told::default();
             return;
         }
         let mut events = Vec::new();
@@ -133,41 +134,42 @@ impl State {
         self.tell_outputs_changed(&mut events);
         self.tell_layers(&mut events);
         let overview = self.hears("overview").then(|| self.overview_active());
-        if let (Some(before), Some(open)) = (self.told.overview, overview)
+        if let (Some(before), Some(open)) = (self.control_state.told.overview, overview)
             && before != open
         {
             events.push(Event::Overview { open });
         }
-        self.told.overview = overview;
+        self.control_state.told.overview = overview;
         let locked = self.hears("lock").then(|| self.locked());
-        if let (Some(before), Some(locked)) = (self.told.locked, locked)
+        if let (Some(before), Some(locked)) = (self.control_state.told.locked, locked)
             && before != locked
         {
             events.push(Event::Lock { locked });
         }
-        self.told.locked = locked;
+        self.control_state.told.locked = locked;
         self.tell_on_screen_keyboard(&mut events);
         for event in &events {
-            self.subscribers
+            self.control_state
+                .subscribers
                 .retain_mut(|subscriber| subscriber.tell(event));
         }
     }
 
     fn tell_on_screen_keyboard(&mut self, events: &mut Vec<Event>) {
         if !self.hears("on-screen-keyboard") {
-            self.told.on_screen_keyboard = None;
+            self.control_state.told.on_screen_keyboard = None;
             return;
         }
-        if let Some(before) = &self.told.on_screen_keyboard
+        if let Some(before) = &self.control_state.told.on_screen_keyboard
             && self.on_screen_keyboard_matches(before)
         {
             return;
         }
         let now = self.on_screen_keyboard_event();
-        if self.told.on_screen_keyboard.is_some() {
+        if self.control_state.told.on_screen_keyboard.is_some() {
             events.push(now.clone());
         }
-        self.told.on_screen_keyboard = Some(now);
+        self.control_state.told.on_screen_keyboard = Some(now);
     }
 
     fn window_snapshot(&self, window: &Window) -> WindowSnapshot {
@@ -204,16 +206,16 @@ impl State {
 
     fn tell_windows(&mut self, events: &mut Vec<Event>) {
         if !self.hears("window") {
-            self.told.windows = None;
+            self.control_state.told.windows = None;
             return;
         }
         let dragging = self.seat.pointer.is_grabbed();
-        if let Some(told) = &self.told.windows
+        if let Some(told) = &self.control_state.told.windows
             && self.windows_unchanged(told, dragging)
         {
             return;
         }
-        let Some(mut told) = self.told.windows.take() else {
+        let Some(mut told) = self.control_state.told.windows.take() else {
             let initial = self
                 .shell
                 .windows
@@ -221,7 +223,7 @@ impl State {
                 .filter(|window| window.mapped)
                 .map(|window| (window.id, self.window_snapshot(window)))
                 .collect();
-            self.told.windows = Some(initial);
+            self.control_state.told.windows = Some(initial);
             return;
         };
         told.retain(|&id, _| self.shell.window(id).is_some_and(|window| window.mapped));
@@ -243,15 +245,15 @@ impl State {
                 }
             }
         }
-        self.told.windows = Some(told);
+        self.control_state.told.windows = Some(told);
     }
 
     fn tell_workspaces(&mut self, events: &mut Vec<Event>) {
         if !self.hears("workspace") {
-            self.told.workspaces = None;
+            self.control_state.told.workspaces = None;
             return;
         }
-        if let Some(told) = &self.told.workspaces {
+        if let Some(told) = &self.control_state.told.workspaces {
             let rows = self.shell.workspaces.rows();
             let unchanged = rows.len() == told.len()
                 && rows.iter().zip(told).all(|(row, before)| {
@@ -265,7 +267,7 @@ impl State {
             }
         }
         let now = self.workspace_list();
-        if let Some(told) = &self.told.workspaces {
+        if let Some(told) = &self.control_state.told.workspaces {
             for row in &now {
                 let same = told.iter().any(|before| {
                     (&before.output, before.count, before.streams, before.active)
@@ -278,15 +280,15 @@ impl State {
                 }
             }
         }
-        self.told.workspaces = Some(now);
+        self.control_state.told.workspaces = Some(now);
     }
 
     fn outputs_unchanged(&self, told: &[OutputInfo]) -> bool {
-        if self.heads.len() != told.len() {
+        if self.protocols.heads.len() != told.len() {
             return false;
         }
         let primary = self.primary_output();
-        self.heads.iter().zip(told).all(|(head, before)| {
+        self.protocols.heads.iter().zip(told).all(|(head, before)| {
             let output = &head.output;
             let (area, usable) = if self.enabled(output) {
                 (output_area(output), usable_area(output))
@@ -312,22 +314,22 @@ impl State {
                 && before.hdr == (self.backend.hdr(output) == Some(true))
                 && before.ten_bit == (self.backend.ten_bit(output) == Some(true))
                 && before.tearing == self.shell.tearing(output)
-                && before.app_gamma == self.gamma.held(output)
+                && before.app_gamma == self.protocols.gamma.held(output)
         })
     }
 
     fn tell_outputs_changed(&mut self, events: &mut Vec<Event>) {
         if !self.hears("output") {
-            self.told.outputs = None;
+            self.control_state.told.outputs = None;
             return;
         }
-        if let Some(told) = &self.told.outputs
+        if let Some(told) = &self.control_state.told.outputs
             && self.outputs_unchanged(told)
         {
             return;
         }
         let now = self.outputs_info();
-        if let Some(told) = &self.told.outputs {
+        if let Some(told) = &self.control_state.told.outputs {
             let tell = |change, output: &OutputInfo| Event::Output {
                 change,
                 output: Box::new(output.clone()),
@@ -347,7 +349,7 @@ impl State {
                 }
             }
         }
-        self.told.outputs = Some(now);
+        self.control_state.told.outputs = Some(now);
     }
 
     fn layers_unchanged(&self, told: &[LayerInfo]) -> bool {
@@ -374,16 +376,16 @@ impl State {
 
     fn tell_layers(&mut self, events: &mut Vec<Event>) {
         if !self.hears("layer") {
-            self.told.layers = None;
+            self.control_state.told.layers = None;
             return;
         }
-        if let Some(told) = &self.told.layers
+        if let Some(told) = &self.control_state.told.layers
             && self.layers_unchanged(told)
         {
             return;
         }
         let now = self.layers_info();
-        if let Some(told) = &self.told.layers {
+        if let Some(told) = &self.control_state.told.layers {
             let tell = |change, layer: &LayerInfo| Event::Layer {
                 change,
                 layer: layer.clone(),
@@ -402,7 +404,7 @@ impl State {
                 }
             }
         }
-        self.told.layers = Some(now);
+        self.control_state.told.layers = Some(now);
     }
 
     pub(crate) fn events_of_now(&mut self) -> Vec<Event> {

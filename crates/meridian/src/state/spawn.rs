@@ -77,7 +77,7 @@ impl State {
         if self.locked() {
             return None;
         }
-        let tx = self.startup_cursor.events_sender()?;
+        let tx = self.runtime.startup_cursor.events_sender()?;
         let launch = self.begin_spawner_launch(app_id, std::time::Instant::now());
         Some((launch, tx))
     }
@@ -88,7 +88,7 @@ impl State {
     pub fn spawn_app(&mut self, command: &str, id: &str) {
         let tracker = self.start_launch_tracker(Some(id.to_owned()));
         dispatch_scoped(
-            self.spawner.as_ref(),
+            self.runtime.spawner.as_ref(),
             self.environment.clone(),
             "/bin/sh".into(),
             vec!["-c".into(), command.into()],
@@ -101,7 +101,7 @@ impl State {
     /// Resolves and starts the preferred terminal emulator off the compositor
     /// loop without requiring `xdg-terminal-exec`.
     pub fn spawn_terminal(&mut self) {
-        let spawner = self.spawner.clone();
+        let spawner = self.runtime.spawner.clone();
         let environment = self.environment.clone();
         let tracker = self.start_launch_tracker(None);
         let launch_id = tracker.as_ref().map(|(id, _)| *id);
@@ -165,7 +165,7 @@ impl State {
         on_done: impl FnOnce(Option<Started>) + Send + 'static,
     ) {
         dispatch_program(
-            self.spawner.as_ref(),
+            self.runtime.spawner.as_ref(),
             self.environment.clone(),
             "/bin/sh".into(),
             vec!["-c".into(), command.into()],

@@ -260,7 +260,7 @@ impl Binds<ZwlrForeignToplevelManagerV1> for ManagerGlobal {
         data_init: &mut DataInit<'_, State>,
     ) {
         let manager = data_init.init(resource, ManagerData);
-        let management = &mut state.toplevels.management;
+        let management = &mut state.protocols.toplevels.management;
         let windows: Vec<WindowId> = management
             .published
             .iter()
@@ -277,7 +277,7 @@ impl Binds<ZwlrForeignToplevelManagerV1> for ManagerGlobal {
             }
         }
         management.managers.push(manager);
-        state.toplevels.mark_subscribers_changed();
+        state.protocols.toplevels.mark_subscribers_changed();
         // Before anything else the dock asks of them, as of their boxes.
         state.publish_toplevels();
     }
@@ -302,6 +302,7 @@ impl Requests<ZwlrForeignToplevelManagerV1> for ManagerData {
     ) {
         if let zwlr_foreign_toplevel_manager_v1::Request::Stop = request {
             state
+                .protocols
                 .toplevels
                 .management
                 .managers
@@ -317,6 +318,7 @@ impl Requests<ZwlrForeignToplevelManagerV1> for ManagerData {
         resource: &ZwlrForeignToplevelManagerV1,
     ) {
         state
+            .protocols
             .toplevels
             .management
             .managers
@@ -330,7 +332,12 @@ struct HandleData(WindowId);
 /// The window a dock's handle stands for, while it is open.
 pub fn window_of(state: &State, resource: &ZwlrForeignToplevelHandleV1) -> Option<WindowId> {
     let window = resource.data::<HandleData>()?.0;
-    state.toplevels.management.live(resource).then_some(window)
+    state
+        .protocols
+        .toplevels
+        .management
+        .live(resource)
+        .then_some(window)
 }
 
 impl Requests<ZwlrForeignToplevelHandleV1> for HandleData {
@@ -366,7 +373,7 @@ impl Requests<ZwlrForeignToplevelHandleV1> for HandleData {
             ),
             _ => return,
         };
-        if state.toplevels.management.live(resource) {
+        if state.protocols.toplevels.management.live(resource) {
             state.toplevel_requested(self.0, request);
         }
     }
@@ -377,7 +384,7 @@ impl Requests<ZwlrForeignToplevelHandleV1> for HandleData {
         _client: ClientId,
         resource: &ZwlrForeignToplevelHandleV1,
     ) {
-        for published in &mut state.toplevels.management.published {
+        for published in &mut state.protocols.toplevels.management.published {
             published
                 .handles
                 .retain(|handle| handle.resource != *resource);

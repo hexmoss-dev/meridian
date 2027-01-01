@@ -42,8 +42,8 @@ fn dark_screen_pen_away_releases_pointer_buttons_without_waking() {
     assert!(state.displays_dark());
     assert_eq!(state.seat.pointer.pressed().len(), 0);
     assert!(!state.seat.pointer.is_grabbed());
-    assert!(state.pen.tip.is_none());
-    assert_eq!(state.pen.buttons.len(), 0);
+    assert!(state.touch.pen.tip.is_none());
+    assert_eq!(state.touch.pen.buttons.len(), 0);
 }
 
 #[derive(Default)]

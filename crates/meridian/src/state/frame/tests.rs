@@ -118,15 +118,15 @@ fn tell_drawn_matches_told_windows_and_reuses_out_of_sight_buffer() {
 
     let hidden_id = state.shell.windows[1].id;
     state.set_minimized(hidden_id, true);
-    state.out_of_sight = Vec::with_capacity(8);
-    let initial_ptr = state.out_of_sight.as_ptr();
+    state.pacing.out_of_sight = Vec::with_capacity(8);
+    let initial_ptr = state.pacing.out_of_sight.as_ptr();
     state.frame();
 
     let (_, expected_hidden) = state.told_windows(false);
-    assert_eq!(state.out_of_sight, expected_hidden);
-    assert_eq!(state.out_of_sight, vec![hidden_id]);
+    assert_eq!(state.pacing.out_of_sight, expected_hidden);
+    assert_eq!(state.pacing.out_of_sight, vec![hidden_id]);
     assert_eq!(
-        state.out_of_sight.as_ptr(),
+        state.pacing.out_of_sight.as_ptr(),
         initial_ptr,
         "tell_drawn must reuse out_of_sight capacity across frames"
     );

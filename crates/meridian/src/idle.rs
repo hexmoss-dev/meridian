@@ -93,20 +93,21 @@ impl State {
 
     pub(crate) fn seat_stirred(&mut self) {
         self.undim();
-        self.idle.used = Instant::now();
-        self.shell.performance.input_seen(self.idle.used);
+        self.protocols.idle.used = Instant::now();
+        self.shell.performance.input_seen(self.protocols.idle.used);
         if self.backend.logs_pacing() {
             self.backend.log_event("input", format_args!(""));
         }
         self.tell_idle();
-        self.tty_note_input(self.idle.used);
+        self.tty_note_input(self.protocols.idle.used);
         self.frame_early(true);
     }
 
     pub(crate) fn tell_idle(&mut self) {
         let now = Instant::now();
-        if !self.idle.global_inhibitors.is_empty()
+        if !self.protocols.idle.global_inhibitors.is_empty()
             || self
+                .protocols
                 .idle
                 .inhibitors
                 .iter()
@@ -117,10 +118,10 @@ impl State {
                 })
                 .any(|surface| surface.is_alive() && self.on_screen(surface))
         {
-            self.idle.held = Some(now);
+            self.protocols.idle.held = Some(now);
         }
-        let Idle { used, held, .. } = self.idle;
-        for notification in &self.idle.notifications {
+        let Idle { used, held, .. } = self.protocols.idle;
+        for notification in &self.protocols.idle.notifications {
             let Some(watch) = notification.data::<Watch>() else {
                 continue;
             };
@@ -141,8 +142,9 @@ impl State {
     }
 
     pub(crate) fn next_idle(&self) -> Option<Instant> {
-        let Idle { used, held, .. } = self.idle;
-        self.idle
+        let Idle { used, held, .. } = self.protocols.idle;
+        self.protocols
+            .idle
             .notifications
             .iter()
             .filter_map(|notification| notification.data::<Watch>())
@@ -224,6 +226,7 @@ impl Requests<ZwpIdleInhibitManagerV1> for Inhibitors {
         if let zwp_idle_inhibit_manager_v1::Request::CreateInhibitor { id, surface } = request {
             let client_id = client.id();
             let per_client = state
+                .protocols
                 .idle
                 .inhibitors
                 .iter()
@@ -233,7 +236,7 @@ impl Requests<ZwpIdleInhibitManagerV1> for Inhibitors {
                         .is_some_and(|owner| owner.id() == client_id)
                 })
                 .count();
-            if state.idle.inhibitors.len() >= MAX_INHIBITORS
+            if state.protocols.idle.inhibitors.len() >= MAX_INHIBITORS
                 || per_client >= MAX_INHIBITORS_PER_CLIENT
             {
                 tracing::warn!(
@@ -245,7 +248,7 @@ impl Requests<ZwpIdleInhibitManagerV1> for Inhibitors {
                 return;
             }
             let inhibitor = data_init.init(id, Inhibitor(Some(surface)));
-            state.idle.inhibitors.push(inhibitor);
+            state.protocols.idle.inhibitors.push(inhibitor);
             state.tell_idle();
         }
     }
@@ -270,14 +273,15 @@ impl Requests<ZwpIdleInhibitorV1> for Inhibitor {
         let Some(surface) = &self.0 else {
             return;
         };
-        let before = state.idle.inhibitors.len();
+        let before = state.protocols.idle.inhibitors.len();
         state
+            .protocols
             .idle
             .inhibitors
             .retain(|inhibitor| inhibitor != resource);
-        if state.idle.inhibitors.len() < before {
+        if state.protocols.idle.inhibitors.len() < before {
             if surface.is_alive() && state.on_screen(surface) {
-                state.idle.held = Some(Instant::now());
+                state.protocols.idle.held = Some(Instant::now());
             }
             state.tell_idle();
         }
@@ -315,7 +319,7 @@ impl Requests<MeridianIdleInhibitV1> for GlobalInhibitors {
         data_init: &mut DataInit<'_, State>,
     ) {
         if let meridian_idle_inhibit_v1::Request::Inhibit { id } = request {
-            if state.idle.global_inhibitors.len() >= MAX_GLOBAL_INHIBITORS {
+            if state.protocols.idle.global_inhibitors.len() >= MAX_GLOBAL_INHIBITORS {
                 tracing::warn!(
                     limit = MAX_GLOBAL_INHIBITORS,
                     "global idle inhibitor limit reached"
@@ -324,7 +328,7 @@ impl Requests<MeridianIdleInhibitV1> for GlobalInhibitors {
                 return;
             }
             let inhibitor = data_init.init(id, GlobalInhibitor(true));
-            state.idle.global_inhibitors.push(inhibitor);
+            state.protocols.idle.global_inhibitors.push(inhibitor);
             state.tell_idle();
         }
     }
@@ -349,13 +353,14 @@ impl Requests<MeridianIdleInhibitorV1> for GlobalInhibitor {
         if !self.0 {
             return;
         }
-        let before = state.idle.global_inhibitors.len();
+        let before = state.protocols.idle.global_inhibitors.len();
         state
+            .protocols
             .idle
             .global_inhibitors
             .retain(|inhibitor| inhibitor != resource);
-        if state.idle.global_inhibitors.len() < before {
-            state.idle.held = Some(Instant::now());
+        if state.protocols.idle.global_inhibitors.len() < before {
+            state.protocols.idle.held = Some(Instant::now());
             state.tell_idle();
         }
     }
@@ -403,7 +408,7 @@ impl Requests<ExtIdleNotifierV1> for Notifier {
             }
             _ => return,
         };
-        let active = state.idle.notifications.len() < MAX_NOTIFICATIONS;
+        let active = state.protocols.idle.notifications.len() < MAX_NOTIFICATIONS;
         let notification = data_init.init(
             id,
             Watch {
@@ -418,7 +423,7 @@ impl Requests<ExtIdleNotifierV1> for Notifier {
             tracing::warn!(limit = MAX_NOTIFICATIONS, "idle notification limit reached");
             return;
         }
-        state.idle.notifications.push(notification);
+        state.protocols.idle.notifications.push(notification);
         state.tell_idle();
     }
 }
@@ -438,6 +443,7 @@ impl Requests<ExtIdleNotificationV1> for Watch {
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtIdleNotificationV1) {
         if self.active {
             state
+                .protocols
                 .idle
                 .notifications
                 .retain(|notification| notification != resource);

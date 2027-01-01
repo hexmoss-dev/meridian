@@ -153,13 +153,17 @@ impl Device {
 impl State {
     fn control_device_bound(&mut self, device: Device) {
         for selection in [Selection::Clipboard, Selection::Primary] {
-            device.offer_selection(&self.display, selection, self.selections.slot(selection));
+            device.offer_selection(
+                &self.display,
+                selection,
+                self.protocols.selections.slot(selection),
+            );
         }
-        self.selections.controls.push(device);
+        self.protocols.selections.controls.push(device);
     }
 
     pub(crate) fn clear_control_selections(&mut self) {
-        for device in &self.selections.controls {
+        for device in &self.protocols.selections.controls {
             for selection in [Selection::Clipboard, Selection::Primary] {
                 device.clear_selection(&self.display, selection);
             }
@@ -167,9 +171,13 @@ impl State {
     }
 
     pub(crate) fn sync_control_selections(&mut self) {
-        for device in &self.selections.controls {
+        for device in &self.protocols.selections.controls {
             for selection in [Selection::Clipboard, Selection::Primary] {
-                device.offer_selection(&self.display, selection, self.selections.slot(selection));
+                device.offer_selection(
+                    &self.display,
+                    selection,
+                    self.protocols.selections.slot(selection),
+                );
             }
         }
     }
@@ -225,7 +233,7 @@ struct Manager;
 
 fn can_register_control(state: &State, client: &Client) -> bool {
     let allowed = super::within_client_limits(
-        &state.selections.controls,
+        &state.protocols.selections.controls,
         client,
         super::MAX_DEVICES_PER_CLIENT,
         super::MAX_DEVICES,
@@ -342,6 +350,7 @@ impl Requests<ExtDataControlDeviceV1> for ControlDevice {
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtDataControlDeviceV1) {
         if self.0 {
             state
+                .protocols
                 .selections
                 .controls
                 .retain(|device| !device.is_ext(resource));
@@ -393,6 +402,7 @@ impl Requests<ZwlrDataControlDeviceV1> for ControlDevice {
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrDataControlDeviceV1) {
         if self.0 {
             state
+                .protocols
                 .selections
                 .controls
                 .retain(|device| !device.is_wlr(resource));

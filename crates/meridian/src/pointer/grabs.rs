@@ -456,7 +456,7 @@ impl State {
         let to = self.clamp_move(grab.window, raw_to, location, grab.by_touch);
         // A press that drags the window is no click, nor the first of two.
         if raw_to != grab.origin {
-            self.last_titlebar_click = None;
+            self.pointer.last_titlebar_click = None;
         }
         if let Some(window) = self.shell.window_mut(grab.window) {
             let by = (to - window.location).to_f64();

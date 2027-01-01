@@ -87,7 +87,7 @@ impl TimedRelease {
 
 impl State {
     fn lower_fifo_roots(&mut self, roots: &[WlSurface]) -> TimedRelease {
-        if self.fifo_surfaces == 0 {
+        if self.pacing.fifo_surfaces == 0 {
             return TimedRelease {
                 wake: None,
                 applied: false,
@@ -135,11 +135,11 @@ impl State {
     }
 
     pub(crate) fn release_due_updates(&mut self, taking: &[Output]) -> bool {
-        if self.fifo_surfaces == 0 || !self.backend.showing() {
+        if self.pacing.fifo_surfaces == 0 || !self.backend.showing() {
             return false;
         }
         let roots: Vec<WlSurface> = self
-            .client_roots_excluding(&self.out_of_sight)
+            .client_roots_excluding(&self.pacing.out_of_sight)
             .into_iter()
             .filter_map(|(root, output)| {
                 output
@@ -148,7 +148,7 @@ impl State {
             })
             .collect();
         let release = self.lower_fifo_roots(&roots);
-        let queue = release.queues_frame(!self.unfinished.is_empty());
+        let queue = release.queues_frame(!self.pacing.unfinished.is_empty());
         if queue && !release.applied {
             self.backend.update_let_through();
         }
@@ -165,7 +165,7 @@ impl State {
             };
             let pending = pending_counter(surface);
             if !accept_timed(
-                &mut state.timed,
+                &mut state.pacing.timed,
                 pending.load(Ordering::Relaxed),
                 |entry| entry.surface.is_alive(),
                 |entry| entry.barrier.signal(),
@@ -182,7 +182,7 @@ impl State {
             );
             let barrier = Barrier::new(false);
             add_blocker(surface, barrier.clone());
-            state.timed.push(Timed {
+            state.pacing.timed.push(Timed {
                 surface: surface.clone(),
                 due,
                 barrier,
@@ -199,7 +199,7 @@ impl State {
     }
 
     pub(crate) fn release_timed_updates(&mut self, now: Instant) -> TimedRelease {
-        if self.timed.is_empty() {
+        if self.pacing.timed.is_empty() {
             return TimedRelease {
                 wake: None,
                 applied: false,
@@ -214,7 +214,7 @@ impl State {
         let mut wake: Option<Instant> = None;
         let mut signalled = false;
         let mut not_before: Vec<(Output, Instant)> = Vec::new();
-        for timed in std::mem::take(&mut self.timed) {
+        for timed in std::mem::take(&mut self.pacing.timed) {
             let output = surface_output(&timed.surface, &roots, first.as_ref());
             let target = self.timed_target(output.as_ref(), instant);
             // One whose surface is gone goes, not to hold up those after it.
@@ -223,7 +223,7 @@ impl State {
                 if let Some(at) = wake_for(left, instant, target) {
                     wake = Some(wake.map_or(at, |wake| wake.min(at)));
                 }
-                self.timed.push(timed);
+                self.pacing.timed.push(timed);
                 continue;
             }
             timed.barrier.signal();
@@ -233,7 +233,7 @@ impl State {
                     (output, vrr_not_before(timed.due, clock, instant, target))
                 {
                     merge_not_before(&mut not_before, output.clone(), due_at);
-                    merge_not_before(&mut self.timed_not_before, output, due_at);
+                    merge_not_before(&mut self.pacing.timed_not_before, output, due_at);
                 }
             }
             let id = timed.surface.id().protocol_id();
@@ -265,19 +265,20 @@ impl State {
 
     pub(crate) fn arm_timed_wake(&mut self, wake: Option<Instant>) {
         if let Some(wake) = wake {
-            self.timed_wake = Some(self.timed_wake.map_or(wake, |at| at.min(wake)));
+            self.pacing.timed_wake = Some(self.pacing.timed_wake.map_or(wake, |at| at.min(wake)));
         }
     }
 
     pub(crate) fn set_timed_wake(&mut self, wake: Option<Instant>) {
-        self.timed_wake = None;
+        self.pacing.timed_wake = None;
         self.come_back_for_timed(wake);
     }
 
     pub(crate) fn come_back_for_timed(&mut self, wake: Option<Instant>) {
         match wake {
             Some(wake) if wake > Instant::now() => {
-                self.timed_wake = Some(self.timed_wake.map_or(wake, |at| at.min(wake)));
+                self.pacing.timed_wake =
+                    Some(self.pacing.timed_wake.map_or(wake, |at| at.min(wake)));
             }
             Some(_) => {
                 self.backend.update_let_through();
@@ -300,8 +301,8 @@ impl State {
     pub(crate) fn tell_hidden(&mut self, hidden: &[WindowId]) -> Option<Instant> {
         let output = self.shell.outputs.first()?.clone();
         let now = Instant::now();
-        if now >= self.hidden_told + HIDDEN_PACE {
-            self.hidden_told = now;
+        if now >= self.pacing.hidden_told + HIDDEN_PACE {
+            self.pacing.hidden_told = now;
             let time = clock::now();
             let mut feedback = Presented::new(&output);
             let mut roots = Vec::new();
@@ -323,15 +324,15 @@ impl State {
             .iter()
             .filter(|window| hidden.contains(&window.id))
             .any(|window| window.surface_trees().any(|surface| awaits_frame(&surface)))
-            .then_some(self.hidden_told + HIDDEN_PACE)
+            .then_some(self.pacing.hidden_told + HIDDEN_PACE)
     }
 
     pub(crate) fn tell_unseen(&mut self) -> Option<Instant> {
         let first = self.shell.outputs.first()?.clone();
         let roots = self.client_roots();
         let now = Instant::now();
-        if now >= self.hidden_told + HIDDEN_PACE {
-            self.hidden_told = now;
+        if now >= self.pacing.hidden_told + HIDDEN_PACE {
+            self.pacing.hidden_told = now;
             let time = clock::now();
             for (root, home) in &roots {
                 let output = home.as_ref().unwrap_or(&first);
@@ -346,7 +347,7 @@ impl State {
         roots
             .iter()
             .any(|(root, _)| awaits_frame(root))
-            .then_some(self.hidden_told + HIDDEN_PACE)
+            .then_some(self.pacing.hidden_told + HIDDEN_PACE)
     }
 
     fn client_roots(&self) -> Vec<(WlSurface, Option<Output>)> {

@@ -256,7 +256,7 @@ impl State {
     }
 
     pub(crate) fn tell_colors(&mut self) {
-        let mut followers = std::mem::take(&mut self.color_followers);
+        let mut followers = std::mem::take(&mut self.protocols.color_followers);
         let Followers {
             outputs,
             feedbacks,
@@ -298,7 +298,7 @@ impl State {
                 resource.preferred_changed(identity as u32);
             }
         }
-        self.color_followers = followers;
+        self.protocols.color_followers = followers;
     }
 }
 
@@ -421,10 +421,15 @@ impl Requests<WpColorManagerV1> for Manager {
             Request::GetOutput { id, output } => {
                 let output = Output::from_resource(&output);
                 let (target, primaries) = state.output_color(output.as_ref());
-                let (_, identity) = identify(&mut state.color_followers.told, &target, primaries);
+                let (_, identity) = identify(
+                    &mut state.protocols.color_followers.told,
+                    &target,
+                    primaries,
+                );
                 let resource = data_init.init(id, OutputColor);
                 let weak = output.as_ref().map(Output::downgrade);
                 state
+                    .protocols
                     .color_followers
                     .outputs
                     .push((resource, weak, identity));
@@ -440,12 +445,17 @@ impl Requests<WpColorManagerV1> for Manager {
             }
             Request::GetSurfaceFeedback { id, surface } => {
                 let (target, primaries) = state.output_color(shown_output(&surface).as_ref());
-                let (_, identity) = identify(&mut state.color_followers.told, &target, primaries);
+                let (_, identity) = identify(
+                    &mut state.protocols.color_followers.told,
+                    &target,
+                    primaries,
+                );
                 let resource = data_init.init(id, Feedback(surface.downgrade()));
-                state
-                    .color_followers
-                    .feedbacks
-                    .push((resource, surface.downgrade(), identity));
+                state.protocols.color_followers.feedbacks.push((
+                    resource,
+                    surface.downgrade(),
+                    identity,
+                ));
             }
             Request::CreateParametricCreator { obj } => {
                 data_init.init(obj, Creator::new());
@@ -512,7 +522,11 @@ fn output_description(
     data_init: &mut DataInit<'_, State>,
     id: New<WpImageDescriptionV1>,
 ) {
-    let (description, identity) = identify(&mut state.color_followers.told, target, edid_primaries);
+    let (description, identity) = identify(
+        &mut state.protocols.color_followers.told,
+        target,
+        edid_primaries,
+    );
     let object = data_init.init(
         id,
         Record {
@@ -648,6 +662,7 @@ impl Requests<WpColorManagementOutputV1> for OutputColor {
             request
         {
             let output = state
+                .protocols
                 .color_followers
                 .outputs
                 .iter()

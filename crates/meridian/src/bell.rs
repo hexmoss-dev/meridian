@@ -46,7 +46,7 @@ impl Requests<XdgSystemBellV1> for Bell {
         _data_init: &mut DataInit<'_, State>,
     ) {
         if let xdg_system_bell_v1::Request::Ring { .. } = request {
-            state.shell_actions.activate("bell");
+            state.runtime.shell_actions.activate("bell");
         }
     }
 }

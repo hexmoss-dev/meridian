@@ -75,7 +75,7 @@ impl Haptics {
 
 impl State {
     pub(crate) fn has_motor(&self) -> bool {
-        self.haptics.fake.is_some() || self.backend.has_motor()
+        self.touch.haptics.fake.is_some() || self.backend.has_motor()
     }
 
     pub(crate) fn feel(&mut self, feel: Feel) {
@@ -98,7 +98,7 @@ impl State {
     }
 
     fn pulse(&mut self, feel: Feel) {
-        match &mut self.haptics.fake {
+        match &mut self.touch.haptics.fake {
             Some(felt) => felt.push(feel),
             None => self.backend.feel(feel),
         }
@@ -114,18 +114,18 @@ impl State {
                 if left > 0 {
                     return TimeoutAction::ToDuration(URGENT_EVERY);
                 }
-                state.haptics.urgent = None;
+                state.touch.haptics.urgent = None;
                 TimeoutAction::Drop
             },
         );
         match timer {
-            Ok(timer) => self.haptics.urgent = Some(timer),
+            Ok(timer) => self.touch.haptics.urgent = Some(timer),
             Err(error) => tracing::warn!("an urgent feel buzzes once: {error}"),
         }
     }
 
     pub(crate) fn stop_feeling(&mut self) {
-        if let Some(timer) = self.haptics.urgent.take() {
+        if let Some(timer) = self.touch.haptics.urgent.take() {
             self.loop_handle.remove(timer);
         }
         self.backend.stop_feeling(Feel::Urgent);
@@ -133,18 +133,19 @@ impl State {
 
     pub(crate) fn tell_motor(&self) {
         let present = u32::from(self.has_motor());
-        for bound in &self.haptics.bound {
+        for bound in &self.touch.haptics.bound {
             bound.motor(present);
         }
     }
 
     pub(crate) fn fake_motor(&mut self, there: bool) {
-        self.haptics.fake = there.then(Vec::new);
+        self.touch.haptics.fake = there.then(Vec::new);
         self.tell_motor();
     }
 
     pub(crate) fn felt(&mut self) -> Vec<Feel> {
-        self.haptics
+        self.touch
+            .haptics
             .fake
             .as_mut()
             .map(std::mem::take)
@@ -166,7 +167,7 @@ impl Binds<MeridianHapticsV1> for HapticsGlobal {
     ) {
         let bound = data_init.init(resource, Bound);
         bound.motor(u32::from(state.has_motor()));
-        state.haptics.bound.push(bound);
+        state.touch.haptics.bound.push(bound);
     }
 
     fn can_view(&self, client: &Client) -> bool {
@@ -209,6 +210,7 @@ impl Requests<MeridianHapticsV1> for Bound {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianHapticsV1) {
         state
+            .touch
             .haptics
             .bound
             .retain(|bound| bound.id() != resource.id());

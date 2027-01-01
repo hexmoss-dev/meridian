@@ -112,11 +112,12 @@ fn take_session_rolls_back_when_give_frames_fails() {
     }
     client_thread.join().expect("client thread");
 
-    assert!(state.stream_session.is_none());
+    assert!(state.runtime.stream_session.is_none());
     assert!(state.shell.stream_display.is_none());
     assert!(state.enabled(&monitor));
     assert!(
         state
+            .protocols
             .heads
             .iter()
             .all(|head| head.output.name() != "STREAM-1")

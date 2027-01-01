@@ -97,25 +97,26 @@ pub(crate) enum Pressing {
 
 impl State {
     pub(crate) fn add_touchscreen(&mut self) {
-        if self.touchscreens == 0 {
+        if self.touch.touchscreens == 0 {
             self.seat.set_touch(true);
         }
-        self.touchscreens += 1;
+        self.touch.touchscreens += 1;
     }
 
     pub(crate) fn remove_touchscreen(&mut self) {
-        self.touchscreens = self.touchscreens.saturating_sub(1);
-        if self.touchscreens == 0 {
+        self.touch.touchscreens = self.touch.touchscreens.saturating_sub(1);
+        if self.touch.touchscreens == 0 {
             self.cancel_touches();
             self.seat.set_touch(false);
         }
     }
 
     pub(crate) fn touch_down(&mut self, id: u32, at: Point<f64, Logical>, time: InputTime) {
-        if self.lid.is_closed() || self.dark_touch_down(id, at, time) {
+        if self.keys.lid.is_closed() || self.dark_touch_down(id, at, time) {
             return;
         }
-        self.pending_touch_frame
+        self.touch
+            .pending_touch_frame
             .push(PendingTouchEvent::Down { id, at, time });
     }
 
@@ -128,7 +129,7 @@ impl State {
         match &finger {
             Finger::Pointer => {
                 // Its press is known as a finger's, which reaches further.
-                self.touches.insert(id, Finger::Pointer);
+                self.touch.touches.insert(id, Finger::Pointer);
                 self.take_pointer_for_finger();
                 self.pointer_moved(at, time);
                 self.pointer_button(BTN_LEFT, ButtonState::Pressed, time);
@@ -151,19 +152,20 @@ impl State {
                 })
                 .ok();
         }
-        self.touches.insert(id, finger);
+        self.touch.touches.insert(id, finger);
     }
 
     pub(crate) fn touch_moved(&mut self, id: u32, at: Point<f64, Logical>, time: InputTime) {
-        if self.lid.is_closed() || self.dark_touch_moved(id, at) {
+        if self.keys.lid.is_closed() || self.dark_touch_moved(id, at) {
             return;
         }
-        self.pending_touch_frame
+        self.touch
+            .pending_touch_frame
             .push(PendingTouchEvent::Motion { id, at, time });
     }
 
     pub(crate) fn deliver_moved(&mut self, id: u32, at: Point<f64, Logical>, time: InputTime) {
-        match self.touches.get_mut(&id) {
+        match self.touch.touches.get_mut(&id) {
             Some(Finger::Pointer) => self.pointer_moved(at, time),
             Some(Finger::Untouched(untouched)) => {
                 let (from, last) = (untouched.from, untouched.last);
@@ -209,15 +211,16 @@ impl State {
     }
 
     pub(crate) fn touch_up(&mut self, id: u32, time: InputTime) {
-        if self.lid.is_closed() || self.dark_touch_up(id, time) {
+        if self.keys.lid.is_closed() || self.dark_touch_up(id, time) {
             return;
         }
-        self.pending_touch_frame
+        self.touch
+            .pending_touch_frame
             .push(PendingTouchEvent::Up { id, time });
     }
 
     pub(crate) fn deliver_up(&mut self, id: u32, time: InputTime) {
-        match self.touches.remove(&id) {
+        match self.touch.touches.remove(&id) {
             Some(Finger::Pointer) => {
                 self.pointer_button(BTN_LEFT, ButtonState::Released, time);
                 self.put_pointer_away(time);
@@ -234,7 +237,7 @@ impl State {
             }
             Some(Finger::ScratchpadGlass { moved: true, .. } | Finger::Nothing) | None => {}
         }
-        if self.touches.is_empty() && !self.seat.touch.has_fingers() {
+        if self.touch.touches.is_empty() && !self.seat.touch.has_fingers() {
             self.hide_text_loupe();
         }
     }
@@ -247,7 +250,7 @@ impl State {
     }
 
     pub(crate) fn touch_cancelled_many(&mut self, ids: &[u32]) {
-        if self.lid.is_closed() || ids.is_empty() {
+        if self.keys.lid.is_closed() || ids.is_empty() {
             return;
         }
         let mut active = Vec::new();
@@ -255,12 +258,15 @@ impl State {
             if self.dark_touch_cancelled(id) {
                 continue;
             }
-            let only_unframed = !self.finger_places.contains_key(&id)
+            let only_unframed = !self.touch.finger_places.contains_key(&id)
                 && self
+                    .touch
                     .pending_touch_frame
                     .iter()
                     .any(|event| event.id() == id);
-            self.pending_touch_frame.retain(|event| event.id() != id);
+            self.touch
+                .pending_touch_frame
+                .retain(|event| event.id() != id);
             if !only_unframed {
                 active.push(id);
             }
@@ -269,27 +275,27 @@ impl State {
             return;
         }
         for id in active {
-            self.finger_places.remove(&id);
+            self.touch.finger_places.remove(&id);
             if !self.touch_gesture_cancelled(id) {
                 self.withdraw_touch(id);
             }
         }
-        if !self.pending_touch_frame.is_empty() {
+        if !self.touch.pending_touch_frame.is_empty() {
             self.flush_touch_frame();
             self.touch_frame_end();
         }
     }
 
     fn withdraw_touch(&mut self, id: u32) {
-        match self.touches.get(&id) {
+        match self.touch.touches.get(&id) {
             Some(Finger::Pointer) => {
-                self.touches.remove(&id);
+                self.touch.touches.remove(&id);
                 let now = InputTime::now();
                 self.withdraw_pointer_press(now);
                 self.put_pointer_away(now);
             }
             Some(Finger::Untouched(_)) => {
-                if let Some(Finger::Untouched(mut untouched)) = self.touches.remove(&id) {
+                if let Some(Finger::Untouched(mut untouched)) = self.touch.touches.remove(&id) {
                     if let Some(token) = untouched.long_press.take() {
                         self.loop_handle.remove(token);
                     }
@@ -309,7 +315,7 @@ impl State {
                 self.withdraw_surface_touch(id, &surface);
             }
             Some(Finger::ScratchpadGlass { .. } | Finger::Nothing) => {
-                self.touches.remove(&id);
+                self.touch.touches.remove(&id);
             }
             None => {}
         }
@@ -319,7 +325,7 @@ impl State {
         let window_slot = self.seat.touch.window_slot();
         let mut cancelled_slots = vec![id];
         let mut cancelled_surfaces = vec![surface.clone()];
-        self.touches.retain(|&slot, finger| {
+        self.touch.touches.retain(|&slot, finger| {
             let sibling_surface = (slot != id && window_slot != Some(slot))
                 .then_some(finger)
                 .and_then(|finger| match finger {
@@ -351,10 +357,10 @@ impl State {
     }
 
     fn flush_touch_frame(&mut self) {
-        if self.pending_touch_frame.is_empty() {
+        if self.touch.pending_touch_frame.is_empty() {
             return;
         }
-        let batch = std::mem::take(&mut self.pending_touch_frame);
+        let batch = std::mem::take(&mut self.touch.pending_touch_frame);
         self.seat_used();
         let mut downs: Vec<(u32, Point<f64, Logical>, InputTime)> = Vec::new();
         let mut motions: Vec<(u32, Point<f64, Logical>, InputTime)> = Vec::new();
@@ -414,10 +420,10 @@ impl State {
                 "input",
                 format_args!("touch down id={id} x={:.1} y={:.1}", at.x, at.y),
             );
-            if self.touches.contains_key(&id) || self.finger_places.contains_key(&id) {
+            if self.touch.touches.contains_key(&id) || self.touch.finger_places.contains_key(&id) {
                 continue;
             }
-            self.finger_places.insert(id, at);
+            self.touch.finger_places.insert(id, at);
             fresh.push((id, at, time));
         }
         let Some(&(_, _, first_time)) = fresh.first() else {
@@ -437,7 +443,7 @@ impl State {
             return;
         }
         for &(id, at, _) in motions {
-            if let Some(place) = self.finger_places.get_mut(&id) {
+            if let Some(place) = self.touch.finger_places.get_mut(&id) {
                 *place = at;
             }
         }
@@ -451,14 +457,14 @@ impl State {
     fn apply_touch_up(&mut self, id: u32, time: InputTime) {
         self.backend
             .log_event("input", format_args!("touch up id={id}"));
-        self.finger_places.remove(&id);
+        self.touch.finger_places.remove(&id);
         if !self.touch_gesture_up(id, time) {
             self.deliver_up(id, time);
         }
     }
 
     pub(crate) fn inject_touch(&mut self, action: TouchAction, ago: Duration) -> Response {
-        if self.touchscreens == 0 {
+        if self.touch.touchscreens == 0 {
             return Response::error("there is no touchscreen");
         }
         let micros = u64::try_from(ago.as_micros()).unwrap_or(u64::MAX);
@@ -474,7 +480,7 @@ impl State {
     }
 
     fn held_long(&mut self, id: u32) {
-        let Some(Finger::Untouched(untouched)) = self.touches.get_mut(&id) else {
+        let Some(Finger::Untouched(untouched)) = self.touch.touches.get_mut(&id) else {
             return;
         };
         untouched.long_press = None;
@@ -513,15 +519,15 @@ impl State {
     }
 
     pub(crate) fn cancel_touches(&mut self) {
-        self.pending_touch_frame.clear();
+        self.touch.pending_touch_frame.clear();
         self.cancel_touch_gesture();
-        self.finger_places.clear();
+        self.touch.finger_places.clear();
         self.withdraw_touches();
         self.touch_cancel_all();
     }
 
     pub(crate) fn withdraw_touches(&mut self) {
-        let ids: Vec<u32> = self.touches.keys().copied().collect();
+        let ids: Vec<u32> = self.touch.touches.keys().copied().collect();
         for id in ids {
             self.withdraw_touch(id);
         }
@@ -624,8 +630,9 @@ impl State {
         let held = self.seat.pointer.is_grabbed()
             || self.seat.touch.grab().is_some()
             || self.seat.touch.holds_window()
-            || self.pressed_button.is_some()
+            || self.pointer.pressed_button.is_some()
             || self
+                .touch
                 .touches
                 .values()
                 .any(|finger| matches!(finger, Finger::Pointer | Finger::Untouched(_)));

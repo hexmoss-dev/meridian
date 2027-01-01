@@ -182,7 +182,7 @@ fn setup_test_x11(
     let (link, asked_rx) = crate::xwayland::wm::Link::test_pair();
     let shared = std::rc::Rc::new(crate::xwayland::Shared::new());
     shared.connect(link);
-    state.x11 = Some(super::Xwayland {
+    state.runtime.x11 = Some(super::Xwayland {
         server: crate::xwayland::server::Server::empty(),
         client,
         shared,
@@ -209,7 +209,7 @@ fn add_mapped_x11_window(
 ) -> (crate::shell::tests::TestClient, crate::window::WindowId) {
     let (raw_client, surface) =
         crate::shell::tests::TestClient::spawn_raw_surface(event_loop, state, size);
-    let shared = std::rc::Rc::clone(&state.x11.as_ref().expect("x11").shared);
+    let shared = std::rc::Rc::clone(&state.runtime.x11.as_ref().expect("x11").shared);
     let x11 = crate::xwayland::X11Window::new(
         xwin,
         &shared,
@@ -223,6 +223,7 @@ fn add_mapped_x11_window(
         Box::new(properties),
     );
     state
+        .runtime
         .x11
         .as_mut()
         .expect("x11")

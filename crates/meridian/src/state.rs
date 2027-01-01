@@ -70,18 +70,7 @@ pub use self::shell::{Closing, DragIcon, Leaving, PcPointer, Shell};
 /// The frame clock's tick while no output has a refresh rate.
 pub(crate) const FRAME: Duration = Duration::from_micros(16_667);
 
-/// Everything Meridian knows, handed to every callback of its event loop.
-pub struct State {
-    pub display: DisplayHandle,
-    pub(crate) killed_clients: channel::Sender<ClientId>,
-    stopped: Cell<bool>,
-    startup_status: Cell<u8>,
-    pub loop_handle: LoopHandle<'static, State>,
-    pub started: Instant,
-    /// The Wayland clients connected, Xwayland's own aside.
-    pub clients: Arc<AtomicUsize>,
-    /// Active full-session locks; non-zero withholds data-control selection offers.
-    pub(crate) lock_depth: Arc<AtomicUsize>,
+pub(crate) struct FramePacing {
     last_frame: Instant,
     next_frame: Option<Instant>,
     frame_asked: Option<Instant>,
@@ -96,13 +85,18 @@ pub struct State {
     pointer_told: Point<f64, Logical>,
     pc_pointer_told: Option<Point<f64, Logical>>,
     early_frame: bool,
-    pub backend: Backend,
-    gpu_recovery: Recovery,
+    /// The windows the last frame had out of sight, drawing at a crawl.
+    pub(crate) out_of_sight: Vec<WindowId>,
     idle_warming: frame::IdleWarming,
+    gpu_recovery: Recovery,
     pub(crate) dmabuf_imports: crate::dmabuf::Preimported,
     icon_wake: meridian_renderer::icon::Wake,
-    pub shell: Shell,
-    pub seat: Seat,
+    #[cfg(test)]
+    pub(crate) refresh_policy_checks: usize,
+}
+
+#[derive(Default)]
+pub struct PointerInteraction {
     /// The titlebar button the pointer went down on.
     pub pressed_button: Option<(WindowId, WindowButton)>,
     /// The titlebar last clicked, and when, for telling a double click.
@@ -119,9 +113,74 @@ pub struct State {
     /// Toplevel drags clients made, and the one whose drag is on.
     pub toplevel_drags: Vec<XdgToplevelDragV1>,
     pub carried: Option<XdgToplevelDragV1>,
-    pub socket_name: Option<OsString>,
-    /// Set for everything Meridian runs.
-    pub environment: Vec<(OsString, OsString)>,
+    /// The button whose press only closed the menus, and whose release goes
+    /// nowhere either.
+    pub closing_press: Option<u32>,
+    pub(crate) pointer_away: bool,
+    pub(crate) pointer_home: Option<Point<f64, Logical>>,
+    pub pointer_held_told: bool,
+    /// Pointer devices there are, which the seat advertises pointer for.
+    pub pointers: usize,
+}
+
+pub struct TouchAndDevices {
+    /// Fingers down, by the seat's touch ID.
+    pub touches: HashMap<u32, Finger>,
+    /// Touchscreens there are, which the seat has touch for.
+    pub touchscreens: usize,
+    pub(crate) finger_places: HashMap<u32, Point<f64, Logical>>,
+    pub(crate) pending_touch_frame: Vec<crate::touch::PendingTouchEvent>,
+    pub(crate) touch_pending_gen: u64,
+    pub(crate) dark_taps: crate::dark_taps::DarkTaps,
+    pub(crate) touch_gesture: Option<crate::touch_gestures::TouchGesture>,
+    pub(crate) display_pens: HashSet<String>,
+    pub pen: Pen,
+    pub tablets: Tablets,
+    pub(crate) devices: Vec<(String, crate::control::DeviceInfo)>,
+    pub(crate) sensors: crate::sensors::Sensors,
+    pub haptics: crate::haptics::Haptics,
+}
+
+pub struct KeyboardAndPower {
+    /// Keys whose press a shortcut took, so their release is kept too.
+    pub taken_keys: HashSet<Keycode>,
+    pub super_tap: SuperTap,
+    /// The layer surface last pressed on, which has the keyboard while it
+    /// takes it and no window is focused since.
+    pub layer_focus: Option<LayerSurface>,
+    pub waking: crate::waking::Waking,
+    /// The power button, while Meridian holds it from logind.
+    pub power_key: Option<crate::power_key::PowerKey>,
+    pub(crate) power_held: Option<crate::power_key::PowerHeld>,
+    pub(crate) lid: crate::lid::Lid,
+    pub shortcut_inhibitors: crate::seat::shortcuts_inhibit::ShortcutInhibitors,
+    pub global_shortcuts: GlobalShortcuts,
+}
+
+pub struct ProtocolGlobals {
+    /// Every display the backend drives, in the layout or not.
+    pub heads: Vec<Head>,
+    pub output_management: OutputManagement,
+    pub power: PowerManagement,
+    pub gamma: GammaControls,
+    pub idle: Idle,
+    pub eis: Eis,
+    pub input_capture: InputCapture,
+    pub hdr: Hdr,
+    pub color_followers: crate::color::management::Followers,
+    pub captures: Captures,
+    pub toplevels: Toplevels,
+    pub dock: Dock,
+    pub app_menus: crate::app_menu::AppMenus,
+    pub workspace_list: WorkspaceList,
+    pub exports: crate::foreign::Exports,
+    pub selections: crate::selection::Selections,
+    pub activation: crate::activation::Tokens,
+    pub frame_takers:
+        Vec<crate::protocols::frames::meridian_output_frames_v1::MeridianOutputFramesV1>,
+}
+
+pub struct SessionRuntime {
     pub fonts: crate::fonts::Fonts,
     /// Kept over the wallpaper the settings ask for.
     pub own_wallpaper: Option<Wallpaper>,
@@ -132,55 +191,17 @@ pub struct State {
     /// Displays are held at the color depth the settings say, unless the
     /// config says to keep the one found.
     pub sets_depth: bool,
-    /// Keys whose press a shortcut took, so their release is kept too.
-    pub taken_keys: HashSet<Keycode>,
-    pub waking: crate::waking::Waking,
-    pub super_tap: SuperTap,
     pub shell_actions: ShellActions,
-    /// The power button, while Meridian holds it from logind.
-    pub power_key: Option<crate::power_key::PowerKey>,
-    pub(crate) power_held: Option<crate::power_key::PowerHeld>,
-    pub(crate) lid: crate::lid::Lid,
-    pub control: Option<ControlSocket>,
     /// Being the desktop session, when it is.
     pub session: Option<DesktopSession>,
     /// Whether the session's start and end are heard.
     pub sounds: bool,
+    /// Following the session's settings, unless they are fixed.
+    pub settings: Option<Watcher>,
     /// Xwayland, while it runs.
     pub x11: Option<Xwayland>,
     /// The X11 display held for the session, Xwayland running on it or not.
     pub x11_display: Option<X11Display>,
-    /// Following the session's settings, unless they are fixed.
-    pub settings: Option<Watcher>,
-    style_replies: VecDeque<Reply>,
-    /// The windows the last frame had out of sight, drawing at a crawl.
-    pub out_of_sight: Vec<WindowId>,
-    pub waits: Waits,
-    pub subscribers: Vec<Subscriber>,
-    pub(crate) told: crate::events::Told,
-    /// The keyboard's layouts and the one in use, as subscribers were last
-    /// told.
-    pub told_layout: Option<(Vec<String>, usize)>,
-    /// The layer surface last pressed on, which has the keyboard while it
-    /// takes it and no window is focused since.
-    pub layer_focus: Option<LayerSurface>,
-    /// Fingers down, by the seat's touch ID.
-    pub touches: HashMap<u32, Finger>,
-    /// Pointer devices there are, which the seat advertises pointer for.
-    pub pointers: usize,
-    /// Touchscreens there are, which the seat has touch for.
-    pub touchscreens: usize,
-    pub(crate) sensors: crate::sensors::Sensors,
-    pub(crate) display_pens: HashSet<String>,
-    pub(crate) finger_places: HashMap<u32, Point<f64, Logical>>,
-    pub(crate) pending_touch_frame: Vec<crate::touch::PendingTouchEvent>,
-    pub(crate) touch_pending_gen: u64,
-    pub(crate) dark_taps: crate::dark_taps::DarkTaps,
-    pub(crate) pointer_away: bool,
-    pub(crate) pointer_home: Option<Point<f64, Logical>>,
-    pub(crate) touch_gesture: Option<crate::touch_gestures::TouchGesture>,
-    pub(crate) devices: Vec<(String, crate::control::DeviceInfo)>,
-    pub pen: Pen,
     /// CPU time and graphics memory prioritized for the focused app, where
     /// the system lets them be.
     pub priority: Option<Priority>,
@@ -195,40 +216,48 @@ pub struct State {
     /// Where large buffers in memory are read as they are committed; none
     /// where they are read as frames are drawn.
     pub shm_reader: Option<crate::shm::Reader>,
-
-    pub shortcut_inhibitors: crate::seat::shortcuts_inhibit::ShortcutInhibitors,
-    pub frame_takers:
-        Vec<crate::protocols::frames::meridian_output_frames_v1::MeridianOutputFramesV1>,
     pub stream_session: Option<crate::stream_session::StreamSession>,
-    pub pointer_held_told: bool,
-    pub tablets: Tablets,
-    pub selections: crate::selection::Selections,
-    pub activation: crate::activation::Tokens,
     pub(crate) startup_cursor: crate::cursor::StartupLaunches,
     pub(crate) autostart: crate::autostart::Autostart,
-    pub exports: crate::foreign::Exports,
-    /// Every display the backend drives, in the layout or not.
-    pub heads: Vec<Head>,
-    pub output_management: OutputManagement,
-    pub power: PowerManagement,
-    pub gamma: GammaControls,
-    pub idle: Idle,
-    pub eis: Eis,
-    pub global_shortcuts: GlobalShortcuts,
-    pub haptics: crate::haptics::Haptics,
-    pub input_capture: InputCapture,
-    pub hdr: Hdr,
-    pub color_followers: crate::color::management::Followers,
-    pub captures: Captures,
-    pub toplevels: Toplevels,
-    pub dock: Dock,
-    pub app_menus: crate::app_menu::AppMenus,
-    pub workspace_list: WorkspaceList,
-    /// The button whose press only closed the menus, and whose release goes
-    /// nowhere either.
-    pub closing_press: Option<u32>,
-    #[cfg(test)]
-    pub(crate) refresh_policy_checks: usize,
+}
+
+#[derive(Default)]
+pub struct ControlState {
+    pub control: Option<ControlSocket>,
+    style_replies: VecDeque<Reply>,
+    pub waits: Waits,
+    pub subscribers: Vec<Subscriber>,
+    pub(crate) told: crate::events::Told,
+    /// The keyboard's layouts and the one in use, as subscribers were last
+    /// told.
+    pub told_layout: Option<(Vec<String>, usize)>,
+}
+
+/// Everything Meridian knows, handed to every callback of its event loop.
+pub struct State {
+    pub display: DisplayHandle,
+    pub(crate) killed_clients: channel::Sender<ClientId>,
+    stopped: Cell<bool>,
+    startup_status: Cell<u8>,
+    pub loop_handle: LoopHandle<'static, State>,
+    pub started: Instant,
+    /// The Wayland clients connected, Xwayland's own aside.
+    pub clients: Arc<AtomicUsize>,
+    /// Active full-session locks; non-zero withholds data-control selection offers.
+    pub(crate) lock_depth: Arc<AtomicUsize>,
+    pub backend: Backend,
+    pub shell: Shell,
+    pub seat: Seat,
+    pub socket_name: Option<OsString>,
+    /// Set for everything Meridian runs.
+    pub environment: Vec<(OsString, OsString)>,
+    pub(crate) pacing: FramePacing,
+    pub pointer: PointerInteraction,
+    pub touch: TouchAndDevices,
+    pub keys: KeyboardAndPower,
+    pub protocols: ProtocolGlobals,
+    pub runtime: SessionRuntime,
+    pub control_state: ControlState,
 }
 
 /// Requests waiting for something to happen.
@@ -325,8 +354,8 @@ impl State {
     fn drop_gpu_caches(&mut self) {
         self.shell.drop_gpu_caches();
         self.prune_dead_style_silent();
-        self.captures.drop_gpu_caches();
-        self.dmabuf_imports.drop_all();
+        self.protocols.captures.drop_gpu_caches();
+        self.pacing.dmabuf_imports.drop_all();
         self.backend.drop_gpu_caches();
     }
 
@@ -336,9 +365,9 @@ impl State {
         }
         let now = Instant::now();
         let already_software = self.backend.gpu().node().is_none();
-        match self.gpu_recovery.on_loss(now, already_software) {
+        match self.pacing.gpu_recovery.on_loss(now, already_software) {
             LossAction::WaitUntil(at) => {
-                if self.gpu_recovery.take_log_once() {
+                if self.pacing.gpu_recovery.take_log_once() {
                     tracing::warn!(
                         wait_ms = at.saturating_duration_since(now).as_millis(),
                         "Vulkan device lost; waiting before recreating GPU renderer"
@@ -380,17 +409,19 @@ impl State {
                 let gpu = self.backend.gpu_mut();
                 gpu.assets
                     .theme_icons
-                    .wake_with(Arc::clone(&self.icon_wake));
+                    .wake_with(Arc::clone(&self.pacing.icon_wake));
                 gpu.assets.theme_icons.set_accent(accent);
                 self.backend.forget_contents();
                 self.tell_buffer_preferences();
                 self.backend.take_hdr_changed();
                 self.hdr_refresh();
                 self.tell_colors();
-                self.captures.refresh_constraints(self.backend.gpu());
-                self.gpu_recovery.on_recovered();
+                self.protocols
+                    .captures
+                    .refresh_constraints(self.backend.gpu());
+                self.pacing.gpu_recovery.on_recovered();
                 self.load_wallpaper();
-                self.idle_warming.arm(now);
+                self.pacing.idle_warming.arm(now);
                 self.queue_frame();
                 tracing::info!(renderer = %self.backend.gpu().describe(), "GPU renderer recovered");
                 true
@@ -401,11 +432,49 @@ impl State {
                     tracing::error!("software Vulkan fallback failed; stopping compositor");
                     self.stop();
                 } else {
-                    self.gpu_recovery.on_failure(now);
+                    self.pacing.gpu_recovery.on_failure(now);
                 }
                 false
             }
         }
+    }
+
+    fn turn_deadlines(
+        &self,
+        now: Instant,
+        most: Option<Duration>,
+    ) -> (Option<Instant>, Option<Instant>) {
+        // While every display is about to show a frame, the next waits for
+        // one to say it has; the deadline after that is only there in case
+        // none ever does.
+        let due = self.pacing.next_frame.map(|due| {
+            if self.backend.takes_frame(self.shell.performance.draws(now)) {
+                due
+            } else {
+                self.frame_due(now).unwrap_or(now + self.refresh())
+            }
+        });
+        let kept = [
+            self.backend.kept_until(),
+            self.shell.canvas_pictures_until(),
+            self.pacing.timed_wake,
+            self.backend.gauge_due(),
+            self.pacing.gpu_recovery.retry_at(),
+            self.warm_due(),
+        ];
+        let deadline = [due, most.map(|most| now + most)]
+            .into_iter()
+            .chain(kept)
+            .flatten()
+            .min();
+        // A frame or commit-timing deadline is slept to in two steps, the last
+        // short enough not to oversleep.
+        let paced = [due, self.pacing.timed_wake].into_iter().flatten().min();
+        let early = paced
+            .filter(|&at| deadline == Some(at))
+            .and_then(|at| at.checked_sub(clock::WAKE_EARLY))
+            .filter(|&early| early > now);
+        (deadline, early)
     }
 
     /// One turn of the event loop: waits for something to happen, or for
@@ -423,36 +492,7 @@ impl State {
     ) -> anyhow::Result<()> {
         let now = Instant::now();
         meridian_realtime::keep();
-        // While every display is about to show a frame, the next waits for
-        // one to say it has; the deadline after that is only there in case
-        // none ever does.
-        let due = self.next_frame.map(|due| {
-            if self.backend.takes_frame(self.shell.performance.draws(now)) {
-                due
-            } else {
-                self.frame_due(now).unwrap_or(now + self.refresh())
-            }
-        });
-        let kept = [
-            self.backend.kept_until(),
-            self.shell.canvas_pictures_until(),
-            self.timed_wake,
-            self.backend.gauge_due(),
-            self.gpu_recovery.retry_at(),
-            self.warm_due(),
-        ];
-        let deadline = [due, most.map(|most| now + most)]
-            .into_iter()
-            .chain(kept)
-            .flatten()
-            .min();
-        // A frame or commit-timing deadline is slept to in two steps, the last
-        // short enough not to oversleep.
-        let paced = [due, self.timed_wake].into_iter().flatten().min();
-        let early = paced
-            .filter(|&at| deadline == Some(at))
-            .and_then(|at| at.checked_sub(clock::WAKE_EARLY))
-            .filter(|&early| early > now);
+        let (deadline, early) = self.turn_deadlines(now, most);
         event_loop
             .dispatch(
                 early
@@ -461,7 +501,7 @@ impl State {
                 self,
             )
             .context("running the event loop")?;
-        self.waking.look();
+        self.keys.waking.look();
         self.watch_gauge_fences();
         if self
             .backend
@@ -471,18 +511,20 @@ impl State {
             self.queue_frame();
         }
         let pc_pointer = self.shell.pc_pointer.as_ref().map(|pc| pc.location);
-        if self.shell.pointer != self.pointer_told || pc_pointer != self.pc_pointer_told {
-            self.pointer_told = self.shell.pointer;
-            self.pc_pointer_told = pc_pointer;
+        if self.shell.pointer != self.pacing.pointer_told
+            || pc_pointer != self.pacing.pc_pointer_told
+        {
+            self.pacing.pointer_told = self.shell.pointer;
+            self.pacing.pc_pointer_told = pc_pointer;
             let leads = self.cursor_leads();
             self.backend.pointer_moved(&self.shell, leads);
         }
         let now = Instant::now();
-        if self.timed_wake.is_some_and(|at| at <= now) {
-            self.timed_wake = None;
+        if self.pacing.timed_wake.is_some_and(|at| at <= now) {
+            self.pacing.timed_wake = None;
             let release = self.release_timed_updates(now);
             self.set_timed_wake(release.wake);
-            if release.queues_frame(!self.unfinished.is_empty()) {
+            if release.queues_frame(!self.pacing.unfinished.is_empty()) {
                 if !release.applied {
                     self.backend.update_let_through();
                 }
@@ -498,7 +540,11 @@ impl State {
         }
         self.shell.let_go_of_canvas_pictures(now);
         if self.backend.gpu().renderer.device_lost()
-            && self.gpu_recovery.retry_at().is_none_or(|at| at <= now)
+            && self
+                .pacing
+                .gpu_recovery
+                .retry_at()
+                .is_none_or(|at| at <= now)
         {
             self.recover_gpu();
         }
@@ -512,7 +558,7 @@ impl State {
         }
         let closing_curtain = self.shell.curtain.as_ref().is_some_and(Curtain::closing);
         if (!self.stopped.get() || (closing_curtain && !self.backend.gpu().renderer.device_lost()))
-            && self.next_frame.is_some_and(|due| due <= now)
+            && self.pacing.next_frame.is_some_and(|due| due <= now)
             && self.backend.takes_frame(self.shell.performance.draws(now))
         {
             self.frame();

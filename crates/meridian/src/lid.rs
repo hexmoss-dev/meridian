@@ -39,11 +39,11 @@ impl State {
     pub(crate) fn lid_switch(&mut self, closed: bool) {
         self.cancel_lid_debounce();
         if closed {
-            if self.lid.resuming_closed.is_some() {
-                self.lid.resuming_closed = Some(true);
+            if self.keys.lid.resuming_closed.is_some() {
+                self.keys.lid.resuming_closed = Some(true);
                 return;
             }
-            if !self.in_front() || self.lid.closed {
+            if !self.in_front() || self.keys.lid.closed {
                 return;
             }
             let behaviour = self.shell.desktop.behaviour;
@@ -61,7 +61,7 @@ impl State {
                 },
             );
             match token {
-                Ok(token) => self.lid.debounce = Some(token),
+                Ok(token) => self.keys.lid.debounce = Some(token),
                 Err(error) => {
                     warn!("lid close debounce timer unavailable, applying immediately: {error}");
                     self.lid_close_settled();
@@ -69,9 +69,9 @@ impl State {
             }
             return;
         }
-        self.lid.resuming_closed = None;
-        if self.lid.closed {
-            self.lid.closed = false;
+        self.keys.lid.resuming_closed = None;
+        if self.keys.lid.closed {
+            self.keys.lid.closed = false;
             self.leave_clamshell();
         }
         self.wake_on_lid_open();
@@ -79,26 +79,26 @@ impl State {
 
     pub(crate) fn lid_session_paused(&mut self) {
         self.cancel_lid_debounce();
-        self.lid.resuming_closed = None;
+        self.keys.lid.resuming_closed = None;
     }
 
     pub(crate) fn lid_resume_begin(&mut self) {
         self.cancel_lid_debounce();
-        self.lid.resuming_closed = self.lid.closed.then_some(false);
+        self.keys.lid.resuming_closed = self.keys.lid.closed.then_some(false);
     }
 
     pub(crate) fn lid_resume_finish(&mut self) {
         // `libinput.resume()` emits `SwitchEvent::Toggle(Lid, On)` only when
         // the lid is still closed, never `Off` when opened while paused.
-        if self.lid.resuming_closed.take() == Some(false) && self.lid.closed {
-            self.lid.closed = false;
+        if self.keys.lid.resuming_closed.take() == Some(false) && self.keys.lid.closed {
+            self.keys.lid.closed = false;
             self.leave_clamshell();
             self.wake_on_lid_open();
         }
     }
 
     pub(crate) fn apply_clamshell_to_layout(&mut self, settings: &mut [(Output, Setting)]) {
-        if !self.lid.closed {
+        if !self.keys.lid.closed {
             return;
         }
         let has_enabled_external = settings.iter().any(|(output, setting)| {
@@ -113,19 +113,19 @@ impl State {
                 && matches!(setting, Setting::Enabled(_))
             {
                 *setting = Setting::Disabled;
-                if self.lid.clamshell_disabled.is_none() {
-                    self.lid.clamshell_disabled = Some(output.name());
+                if self.keys.lid.clamshell_disabled.is_none() {
+                    self.keys.lid.clamshell_disabled = Some(output.name());
                 }
             }
         }
     }
 
     fn wake_on_lid_open(&mut self) {
-        self.waking.clear_wake();
-        if self.power_key.is_none() {
-            self.shell_actions.activate("lid-open");
+        self.keys.waking.clear_wake();
+        if self.keys.power_key.is_none() {
+            self.runtime.shell_actions.activate("lid-open");
         }
-        if self.stream_session.is_some() {
+        if self.runtime.stream_session.is_some() {
             self.input_at_pc();
         } else {
             self.wake_unless_near();
@@ -133,18 +133,18 @@ impl State {
     }
 
     pub(crate) fn lid_close_settled(&mut self) {
-        self.lid.debounce = None;
-        if !self.in_front() || self.lid.closed {
+        self.keys.lid.debounce = None;
+        if !self.in_front() || self.keys.lid.closed {
             return;
         }
         let behaviour = self.shell.desktop.behaviour;
         if behaviour.handheld && !behaviour.sleep_on_cover_close && !self.has_external_output() {
             return;
         }
-        self.lid.closed = true;
+        self.keys.lid.closed = true;
         self.cancel_touches();
-        self.dark_taps = crate::dark_taps::DarkTaps::default();
-        self.touch_gesture = None;
+        self.touch.dark_taps = crate::dark_taps::DarkTaps::default();
+        self.touch.touch_gesture = None;
         if self.has_external_output() {
             self.enter_clamshell();
         } else {
@@ -153,23 +153,23 @@ impl State {
     }
 
     pub(crate) fn lid_outputs_changed(&mut self) {
-        if !self.lid.closed {
+        if !self.keys.lid.closed {
             return;
         }
         if self.has_external_output() {
             self.enter_clamshell();
-        } else if self.lid.clamshell_disabled.is_some() {
+        } else if self.keys.lid.clamshell_disabled.is_some() {
             self.leave_clamshell();
             self.apply_undocked_lid_close();
         }
     }
 
     pub(crate) fn built_in_pen_suppressed(&self, sysname: &str) -> bool {
-        self.lid.closed && self.display_pens.contains(sysname)
+        self.keys.lid.closed && self.touch.display_pens.contains(sysname)
     }
 
     fn cancel_lid_debounce(&mut self) {
-        if let Some(token) = self.lid.debounce.take() {
+        if let Some(token) = self.keys.lid.debounce.take() {
             self.loop_handle.remove(token);
         }
     }
@@ -180,7 +180,7 @@ impl State {
             if behaviour.sleep_on_cover_close {
                 self.darken();
             } else {
-                self.lid.closed = false;
+                self.keys.lid.closed = false;
             }
         } else {
             self.lid_close_action();
@@ -193,18 +193,19 @@ impl State {
         };
         let name = built_in.name();
         debug!(output = name, "entering clamshell mode");
-        self.lid.clamshell_disabled = Some(name.clone());
+        self.keys.lid.clamshell_disabled = Some(name.clone());
         if let Err(error) = self.configure_outputs(vec![(built_in, Setting::Disabled)], false) {
             warn!("failed to disable built-in display {name} for clamshell mode: {error}");
-            self.lid.clamshell_disabled = None;
+            self.keys.lid.clamshell_disabled = None;
         }
     }
 
     fn leave_clamshell(&mut self) {
-        let Some(name) = self.lid.clamshell_disabled.take() else {
+        let Some(name) = self.keys.lid.clamshell_disabled.take() else {
             return;
         };
         let Some(built_in) = self
+            .protocols
             .heads
             .iter()
             .find(|head| head.output.name() == name)
@@ -223,7 +224,8 @@ impl State {
     }
 
     fn has_external_output(&self) -> bool {
-        self.heads
+        self.protocols
+            .heads
             .iter()
             .any(|head| meridian_displays::is_built_in(&head.output.name()))
             && self

@@ -177,7 +177,7 @@ fn oversized_accelerators_are_refused() {
     assert_eq!(ok_reply, Reply::Bound);
     assert_eq!(over_reply, Reply::Refused);
     assert_eq!(big_reply, Reply::Refused);
-    assert_eq!(state.global_shortcuts.bound.len(), 1);
+    assert_eq!(state.keys.global_shortcuts.bound.len(), 1);
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }
@@ -215,12 +215,18 @@ fn bound_shortcuts_are_capped_and_freed_on_destroy() {
 
     let (reply_one, reply_two) = recv_turn(&mut state, &mut event_loop, &step_rx);
     assert_eq!((reply_one, reply_two), (Reply::Refused, Reply::Refused));
-    assert_eq!(state.global_shortcuts.bound.len(), BOUND_SHORTCUT_LIMIT);
+    assert_eq!(
+        state.keys.global_shortcuts.bound.len(),
+        BOUND_SHORTCUT_LIMIT
+    );
     go_tx.send(()).expect("continue");
 
     let (reply_recovered, _) = recv_turn(&mut state, &mut event_loop, &step_rx);
     assert_eq!(reply_recovered, Reply::Bound);
-    assert_eq!(state.global_shortcuts.bound.len(), BOUND_SHORTCUT_LIMIT);
+    assert_eq!(
+        state.keys.global_shortcuts.bound.len(),
+        BOUND_SHORTCUT_LIMIT
+    );
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }

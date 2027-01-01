@@ -188,7 +188,7 @@ impl Requests<MeridianEisV1> for Manager {
         data_init: &mut DataInit<'_, State>,
     ) {
         if let meridian_eis_v1::Request::CreateSession { id, capabilities } = request {
-            if state.eis.sessions.len() >= MAX_SESSIONS {
+            if state.protocols.eis.sessions.len() >= MAX_SESSIONS {
                 tracing::warn!(limit = MAX_SESSIONS, "EIS session limit reached");
                 data_init.init(id, SessionSlot(None));
                 return;
@@ -197,10 +197,10 @@ impl Requests<MeridianEisV1> for Manager {
                 WEnum::Value(capabilities) => capabilities,
                 WEnum::Unknown(bits) => Capability::from_bits_truncate(bits),
             };
-            state.eis.next += 1;
-            let session = SessionId(state.eis.next);
+            state.protocols.eis.next += 1;
+            let session = SessionId(state.protocols.eis.next);
             data_init.init(id, SessionSlot(Some(session)));
-            state.eis.sessions.insert(
+            state.protocols.eis.sessions.insert(
                 session,
                 Session {
                     capabilities,
@@ -257,7 +257,10 @@ impl Requests<MeridianEisSessionV1> for SessionSlot {
             state.eis_connect(self.0, resource);
             return;
         }
-        let Some(session) = self.0.and_then(|id| state.eis.sessions.get_mut(&id)) else {
+        let Some(session) = self
+            .0
+            .and_then(|id| state.protocols.eis.sessions.get_mut(&id))
+        else {
             return;
         };
         match request {
@@ -281,7 +284,7 @@ impl Requests<MeridianEisSessionV1> for SessionSlot {
         _resource: &MeridianEisSessionV1,
     ) {
         if let Some(id) = self.0
-            && let Some(session) = state.eis.sessions.remove(&id)
+            && let Some(session) = state.protocols.eis.sessions.remove(&id)
         {
             for connected in session.connections {
                 state.eis_drop(connected);
@@ -348,7 +351,7 @@ pub(crate) fn open_connection(
 impl State {
     fn prune_dead_eis_connections(&mut self) {
         let mut dead = Vec::new();
-        for held in self.eis.sessions.values_mut() {
+        for held in self.protocols.eis.sessions.values_mut() {
             let mut index = 0;
             while index < held.connections.len() {
                 if held.connections[index].alive.load(Ordering::Relaxed) {
@@ -370,12 +373,13 @@ impl State {
             return;
         };
         let total_connections: usize = self
+            .protocols
             .eis
             .sessions
             .values()
             .map(|held| held.connections.len())
             .sum();
-        let Some(held) = self.eis.sessions.get(&session) else {
+        let Some(held) = self.protocols.eis.sessions.get(&session) else {
             resource.failed();
             return;
         };
@@ -390,15 +394,15 @@ impl State {
             resource.failed();
             return;
         }
-        self.eis.next += 1;
-        let id = ConnectionId(self.eis.next);
+        self.protocols.eis.next += 1;
+        let id = ConnectionId(self.protocols.eis.next);
         let Some(opened) = open_connection(&self.loop_handle, move |event, connection, state| {
             state.eis_event(session, id, connection, event)
         }) else {
             resource.failed();
             return;
         };
-        if let Some(held) = self.eis.sessions.get_mut(&session) {
+        if let Some(held) = self.protocols.eis.sessions.get_mut(&session) {
             held.connections.push(Connected {
                 id,
                 token: opened.token,
@@ -435,7 +439,7 @@ impl State {
             let _ = connection.flush();
             return PostAction::Continue;
         }
-        if let Some(held) = self.eis.sessions.get_mut(&session)
+        if let Some(held) = self.protocols.eis.sessions.get_mut(&session)
             && let Some(index) = held.connections.iter().position(|held| held.id == id)
         {
             let mut connected = held.connections.remove(index);
@@ -457,7 +461,7 @@ impl State {
             );
             return false;
         }
-        let Some(held) = self.eis.sessions.get_mut(&session) else {
+        let Some(held) = self.protocols.eis.sessions.get_mut(&session) else {
             return false;
         };
         let mut offered = BitFlags::empty();
@@ -532,7 +536,8 @@ impl State {
         session: SessionId,
         id: ConnectionId,
     ) -> Option<&mut Connected> {
-        self.eis
+        self.protocols
+            .eis
             .sessions
             .get_mut(&session)?
             .connections

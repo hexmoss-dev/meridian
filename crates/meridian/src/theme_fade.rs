@@ -263,7 +263,7 @@ impl State {
             .shell
             .windows
             .iter()
-            .filter(|window| !self.out_of_sight.contains(&window.id))
+            .filter(|window| !self.pacing.out_of_sight.contains(&window.id))
             .map(|window| window.wl_surface().clone());
         let layers = self.shell.outputs.iter().flat_map(|output| {
             map_of(output)

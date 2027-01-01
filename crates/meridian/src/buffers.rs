@@ -185,8 +185,13 @@ impl State {
             return false;
         }
         add_blocker(surface, blocker);
-        if !self.unfinished.iter().any(|seen| seen.id() == held.id()) {
-            self.unfinished.push(held);
+        if !self
+            .pacing
+            .unfinished
+            .iter()
+            .any(|seen| seen.id() == held.id())
+        {
+            self.pacing.unfinished.push(held);
         }
         true
     }
@@ -194,11 +199,17 @@ impl State {
     pub(crate) fn take_unfinished(&mut self) -> bool {
         let within = self.refresh();
         let mut any = false;
-        for client in std::mem::take(&mut self.unfinished) {
+        for client in std::mem::take(&mut self.pacing.unfinished) {
             let (taken, waiting) = crate::compositor::take_unfinished(self, &client, within);
             any |= taken;
-            if waiting && !self.unfinished.iter().any(|seen| seen.id() == client.id()) {
-                self.unfinished.push(client);
+            if waiting
+                && !self
+                    .pacing
+                    .unfinished
+                    .iter()
+                    .any(|seen| seen.id() == client.id())
+            {
+                self.pacing.unfinished.push(client);
             }
         }
         any

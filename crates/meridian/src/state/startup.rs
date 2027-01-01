@@ -2,7 +2,7 @@
 
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     ffi::OsString,
     sync::Arc,
     time::Instant,
@@ -12,7 +12,10 @@ use anyhow::Context;
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic, ping};
 use wayland_server::{Display, DisplayHandle, ListeningSocket, backend::ClientId};
 
-use super::{Shell, State, Waits, frame};
+use super::{
+    ControlState, FramePacing, KeyboardAndPower, PointerInteraction, ProtocolGlobals,
+    SessionRuntime, Shell, State, TouchAndDevices, frame,
+};
 use crate::{
     backend::{
         Backend, flip_log::FlipLog, gpu::Recovery, headless::Headless, nested::Nested, tty::Tty,
@@ -27,7 +30,6 @@ use crate::{
     input_capture::InputCapture,
     keyboard::SuperTap,
     outputs::{gamma::GammaControls, management::OutputManagement, power::PowerManagement},
-    pointer::HotCorner,
     priority::Priority,
     screen_time::ScreenTime,
     seat::{Seat, keyboard::XkbConfig, tablet::Tablets},
@@ -55,7 +57,7 @@ fn attach_wallpaper_channel(
             {
                 state.shell.show_wallpaper(Some(uri), picture);
                 state.theme_fade_wallpaper_shown();
-                state.idle_warming.arm(Instant::now());
+                state.pacing.idle_warming.arm(Instant::now());
             }
         })
         .map_err(|error| anyhow::anyhow!("listening for wallpapers: {error}"))?;
@@ -140,8 +142,100 @@ fn start_spawner(config: &Config) -> Option<Spawner> {
         })
 }
 
+impl FramePacing {
+    fn new(
+        idle_warming: frame::IdleWarming,
+        icon_wake: meridian_renderer::icon::Wake,
+        now: Instant,
+    ) -> Self {
+        Self {
+            last_frame: now,
+            next_frame: Some(now),
+            frame_asked: None,
+            hidden_told: now,
+            timed: Vec::new(),
+            timed_wake: None,
+            timed_not_before: Vec::new(),
+            fifo_surfaces: 0,
+            unfinished: Vec::new(),
+            pointer_drawn: Point::default(),
+            trail: crate::trail::Trail::default(),
+            pointer_told: Point::default(),
+            pc_pointer_told: None,
+            early_frame: false,
+            out_of_sight: Vec::new(),
+            idle_warming,
+            gpu_recovery: Recovery::default(),
+            dmabuf_imports: crate::dmabuf::Preimported::default(),
+            icon_wake,
+            #[cfg(test)]
+            refresh_policy_checks: 0,
+        }
+    }
+}
+
+impl TouchAndDevices {
+    fn new(dh: &DisplayHandle) -> Self {
+        Self {
+            touches: HashMap::new(),
+            touchscreens: 0,
+            finger_places: HashMap::new(),
+            pending_touch_frame: Vec::new(),
+            touch_pending_gen: 0,
+            dark_taps: crate::dark_taps::DarkTaps::default(),
+            touch_gesture: None,
+            display_pens: HashSet::new(),
+            pen: Pen::default(),
+            tablets: Tablets::default(),
+            devices: Vec::new(),
+            sensors: crate::sensors::Sensors::default(),
+            haptics: crate::haptics::Haptics::new(dh),
+        }
+    }
+}
+
+impl KeyboardAndPower {
+    fn new(handle: &LoopHandle<'static, State>, dh: &DisplayHandle) -> Self {
+        Self {
+            taken_keys: HashSet::new(),
+            super_tap: SuperTap::Up,
+            layer_focus: None,
+            waking: crate::waking::Waking::default(),
+            power_key: None,
+            power_held: None,
+            lid: crate::lid::Lid::default(),
+            shortcut_inhibitors: crate::seat::shortcuts_inhibit::ShortcutInhibitors::new(handle),
+            global_shortcuts: GlobalShortcuts::new(dh),
+        }
+    }
+}
+
+impl ProtocolGlobals {
+    fn new(dh: &DisplayHandle) -> Self {
+        Self {
+            heads: Vec::new(),
+            output_management: OutputManagement::new(dh),
+            power: PowerManagement::new(dh),
+            gamma: GammaControls::new(dh),
+            idle: Idle::new(dh),
+            eis: Eis::new(dh),
+            input_capture: InputCapture::new(dh),
+            hdr: Hdr::default(),
+            color_followers: crate::color::management::Followers::default(),
+            captures: Captures::new(dh),
+            toplevels: Toplevels::new(dh),
+            dock: Dock::new(dh),
+            app_menus: crate::app_menu::AppMenus::new(dh),
+            workspace_list: WorkspaceList::new(dh),
+            exports: crate::foreign::Exports::default(),
+            selections: crate::selection::Selections::default(),
+            activation: crate::activation::Tokens::default(),
+            frame_takers: Vec::new(),
+        }
+    }
+}
+
 impl State {
-    #[expect(clippy::too_many_lines, reason = "initializes every field of State")]
     pub fn new(
         config: &Config,
         event_loop: &mut EventLoop<'static, State>,
@@ -173,124 +267,56 @@ impl State {
         )
         .map_err(|error| anyhow::anyhow!("listening for fonts read: {error}"))?;
         let priority = start_priority(config);
-        let shortcut_inhibitors = crate::seat::shortcuts_inhibit::ShortcutInhibitors::new(&handle);
         let shm_reader = crate::shm::Reader::start(&handle);
-        let idle_warming = frame::IdleWarming::new(backend.warms_on_idle(), Instant::now());
-        let mut state = Self {
-            backend,
-            gpu_recovery: Recovery::default(),
-            idle_warming,
-            icon_wake,
-            selections: crate::selection::Selections::default(),
-            toplevels: Toplevels::new(&dh),
-            dock: Dock::new(&dh),
-            app_menus: crate::app_menu::AppMenus::new(&dh),
-            workspace_list: WorkspaceList::new(&dh),
-            activation: crate::activation::Tokens::default(),
-            startup_cursor,
-            autostart: crate::autostart::Autostart::new(config.tray_grace),
-            exports: crate::foreign::Exports::default(),
-            heads: Vec::new(),
-            output_management: OutputManagement::new(&dh),
-            power: PowerManagement::new(&dh),
-            gamma: GammaControls::new(&dh),
-            idle: Idle::new(&dh),
-            eis: Eis::new(&dh),
-            global_shortcuts: GlobalShortcuts::new(&dh),
-            haptics: crate::haptics::Haptics::new(&dh),
-            input_capture: InputCapture::new(&dh),
-            hdr: Hdr::default(),
-            color_followers: crate::color::management::Followers::default(),
-            captures: Captures::new(&dh),
-            shortcut_inhibitors,
-            frame_takers: Vec::new(),
-            stream_session: None,
-            pointer_held_told: false,
-            tablets: Tablets::default(),
-            closing_press: None,
-            #[cfg(test)]
-            refresh_policy_checks: 0,
-            seat,
-            display: dh,
-            killed_clients,
-            stopped: Cell::new(false),
-            startup_status: Cell::new(0),
-            loop_handle: handle,
-            started: Instant::now(),
-            clients: Arc::default(),
-            lock_depth: Arc::default(),
-            last_frame: Instant::now(),
-            next_frame: Some(Instant::now()),
-            frame_asked: None,
-            hidden_told: Instant::now(),
-            timed: Vec::new(),
-            timed_wake: None,
-            timed_not_before: Vec::new(),
-            unfinished: Vec::new(),
-            pointer_drawn: Point::default(),
-            trail: crate::trail::Trail::default(),
-            pointer_told: Point::default(),
-            pc_pointer_told: None,
-            fifo_surfaces: 0,
-            early_frame: false,
-            shell,
-            pressed_button: None,
-            last_titlebar_click: None,
-            hot_corner: HotCorner::default(),
-            workspace_scroll: 0.0,
-            client_scrolling: false,
-            swipe: None,
-            pinch: None,
-            toplevel_drags: Vec::new(),
-            carried: None,
-            socket_name,
-            environment: config.environment.clone(),
+        let now = Instant::now();
+        let idle_warming = frame::IdleWarming::new(backend.warms_on_idle(), now);
+        let pacing = FramePacing::new(idle_warming, icon_wake, now);
+        let touch = TouchAndDevices::new(&dh);
+        let keys = KeyboardAndPower::new(&handle, &dh);
+        let protocols = ProtocolGlobals::new(&dh);
+        let runtime = SessionRuntime {
             fonts,
             own_wallpaper: config.wallpaper.clone(),
             own_keyboard_layout: config.keyboard_layout.clone(),
             shortcuts: config.shortcuts,
             sets_depth: config.sets_depth,
-            taken_keys: HashSet::new(),
-            waking: crate::waking::Waking::default(),
-            super_tap: SuperTap::Up,
             shell_actions: ShellActions::new(&config.environment),
-            power_key: None,
-            power_held: None,
-            lid: crate::lid::Lid::default(),
-            control: None,
             session: None,
             sounds: config.sounds,
+            settings: None,
             x11: None,
             x11_display: None,
-            settings: None,
-            style_replies: VecDeque::new(),
-            out_of_sight: Vec::new(),
-            waits: Waits::default(),
-            subscribers: Vec::new(),
-            told: crate::events::Told::default(),
-            told_layout: None,
-            layer_focus: None,
-            touches: HashMap::new(),
-            pointers: 0,
-            touchscreens: 0,
-            sensors: crate::sensors::Sensors::default(),
-            display_pens: HashSet::new(),
-            finger_places: HashMap::new(),
-            pending_touch_frame: Vec::new(),
-            touch_pending_gen: 0,
-            dark_taps: crate::dark_taps::DarkTaps::default(),
-            pointer_away: false,
-            pointer_home: None,
-            touch_gesture: None,
-            devices: Vec::new(),
-            pen: Pen::default(),
-            spawner: None,
             priority,
+            spawner: None,
             pictures,
             wallpaper_asked: wallpaper::Asked::default(),
             wallpaper_copies: config.wallpaper_copies.clone(),
             shm_reader,
-            dmabuf_imports: crate::dmabuf::Preimported::default(),
+            stream_session: None,
+            startup_cursor,
+            autostart: crate::autostart::Autostart::new(config.tray_grace),
+        };
+        let mut state = Self {
+            display: dh,
+            killed_clients,
+            stopped: Cell::new(false),
+            startup_status: Cell::new(0),
+            loop_handle: handle,
+            started: now,
+            clients: Arc::default(),
+            lock_depth: Arc::default(),
+            backend,
+            shell,
+            seat,
+            socket_name,
+            environment: config.environment.clone(),
+            pacing,
+            pointer: PointerInteraction::default(),
+            touch,
+            keys,
+            protocols,
+            runtime,
+            control_state: ControlState::default(),
         };
         state.finish_startup(config, icons)?;
         Ok(state)
@@ -299,11 +325,11 @@ impl State {
     fn finish_startup(&mut self, config: &Config, icons: ping::PingSource) -> anyhow::Result<()> {
         // Before the time limit realtime priority comes with, which what the
         // spawner starts is to be without.
-        self.spawner = start_spawner(config);
+        self.runtime.spawner = start_spawner(config);
         spawner::raise_open_files();
         let system_bus = session::bus_address(&config.environment, session::BusType::System);
         if config.power_key {
-            self.power_key =
+            self.keys.power_key =
                 crate::power_key::PowerKey::start(&self.loop_handle, system_bus.clone());
         }
         if config.realtime {
@@ -332,7 +358,7 @@ impl State {
             self.draw_curtain();
         }
         // Under a curtain it is heard as that lifts.
-        if self.sounds && self.shell.curtain.is_none() {
+        if self.runtime.sounds && self.shell.curtain.is_none() {
             drop(crate::sounds::play(&self.environment, "desktop-login"));
         }
         Ok(())
@@ -362,7 +388,7 @@ impl State {
                 }
             })
             .map_err(|error| anyhow::anyhow!("watching icons decoded: {}", error.error))?;
-        let icon_wake = Arc::clone(&self.icon_wake);
+        let icon_wake = Arc::clone(&self.pacing.icon_wake);
         self.backend
             .gpu_mut()
             .assets

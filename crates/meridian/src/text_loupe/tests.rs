@@ -401,12 +401,18 @@ fn cancelling_sibling_surface_touch_clears_loupe_on_other_window() {
             .to_f64();
         let at = origin + Point::from((40.0, 40.0));
         let hit = (surface.clone(), origin);
-        state.finger_places.insert(slot, at);
-        state.touches.insert(slot, Finger::Surface(hit.clone(), at));
+        state.touch.finger_places.insert(slot, at);
+        state
+            .touch
+            .touches
+            .insert(slot, Finger::Surface(hit.clone(), at));
         state.touch_down_on(slot, hit, at, now);
     }
-    state.finger_places.insert(2, Point::from((10.0, 10.0)));
-    state.touches.insert(2, Finger::Nothing);
+    state
+        .touch
+        .finger_places
+        .insert(2, Point::from((10.0, 10.0)));
+    state.touch.touches.insert(2, Finger::Nothing);
 
     state.set_text_loupe(&first, 40.0, 40.0, 20.0);
     assert_eq!(state.shell.text_loupe.owner.as_ref(), Some(&first));
@@ -414,7 +420,7 @@ fn cancelling_sibling_surface_touch_clears_loupe_on_other_window() {
     state.touch_cancelled(1);
     assert!(state.shell.text_loupe.owner.is_none());
     assert_eq!(state.shell.text_loupe.shown.target(), 0.0);
-    assert!(state.touches.contains_key(&2));
+    assert!(state.touch.touches.contains_key(&2));
 
     let _ = done_tx.send(());
     handle.join().expect("client thread");
@@ -682,7 +688,7 @@ fn text_loupe_rejects_unfocused_subsurface_and_lock_resets_transient_state() {
             TimeoutAction::Drop
         })
         .expect("repeat timer");
-    state.shell_actions.repeat = Some(token);
+    state.runtime.shell_actions.repeat = Some(token);
 
     let _ = lock_tx.send(());
     for _ in 0..100 {
@@ -706,7 +712,7 @@ fn text_loupe_rejects_unfocused_subsurface_and_lock_resets_transient_state() {
         "State::lock must clear leaving snap_layouts"
     );
     assert!(
-        state.shell_actions.repeat.is_none(),
+        state.runtime.shell_actions.repeat.is_none(),
         "State::lock must cancel repeating shell action timer"
     );
     assert!(

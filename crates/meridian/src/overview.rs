@@ -403,7 +403,8 @@ impl State {
         self.shortcuts_follow_focus(self.keyboard_focus().as_ref());
         self.tell_streams_shown();
         if !held {
-            self.shell_actions
+            self.runtime
+                .shell_actions
                 .activate_with("overview", Some(meridian_loop::bus::owned(true)));
         }
         self.tty_refresh_policy();
@@ -474,7 +475,8 @@ impl State {
         self.shortcuts_follow_focus(self.keyboard_focus().as_ref());
         self.tell_streams_shown();
         if notified {
-            self.shell_actions
+            self.runtime
+                .shell_actions
                 .activate_with("overview", Some(meridian_loop::bus::owned(false)));
         }
         self.tty_refresh_policy();
@@ -620,7 +622,8 @@ impl State {
             overview.launch_release_open_channels(scrubbed, velocity, speed, now);
             let notify = !std::mem::replace(&mut overview.shell_notified, true);
             if notify {
-                self.shell_actions
+                self.runtime
+                    .shell_actions
                     .activate_with("overview", Some(meridian_loop::bus::owned(true)));
             }
         } else {

@@ -705,7 +705,7 @@ impl State {
             KeyboardInteractivity::None => false,
         };
         if takes {
-            self.layer_focus = Some(layer.clone());
+            self.keys.layer_focus = Some(layer.clone());
             self.update_keyboard_focus();
         }
     }

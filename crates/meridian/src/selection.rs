@@ -264,7 +264,7 @@ impl State {
     }
 
     fn set_selection(&mut self, selection: Selection, held: Option<Held>) {
-        let selections = &mut self.selections;
+        let selections = &mut self.protocols.selections;
         selections.generations += 1;
         let generation = selections.generations;
         let slot = selections.slot_mut(selection);
@@ -278,7 +278,9 @@ impl State {
         {
             old.holder.cancel();
         }
-        self.selections.broadcast(&self.display, selection);
+        self.protocols
+            .selections
+            .broadcast(&self.display, selection);
     }
 
     pub(crate) fn x11_set_selection(&mut self, selection: Selection, mime_types: Vec<String>) {
@@ -297,7 +299,7 @@ impl State {
     }
 
     pub(crate) fn x11_clear_selection(&mut self, selection: Selection) {
-        let slot = self.selections.slot(selection);
+        let slot = self.protocols.selections.slot(selection);
         if slot
             .held
             .as_ref()
@@ -313,7 +315,7 @@ impl State {
         mime_type: String,
         fd: BorrowedFd<'_>,
     ) {
-        let slot = self.selections.slot(selection);
+        let slot = self.protocols.selections.slot(selection);
         if let Some(held) = &slot.held
             && held.holder != Holder::X11
             && held.mime_types.contains(&mime_type)
@@ -323,11 +325,11 @@ impl State {
     }
 
     pub(crate) fn selection_focus(&mut self, client: Option<ClientId>) {
-        if self.selections.focus == client {
+        if self.protocols.selections.focus == client {
             return;
         }
-        self.selections.focus = client;
-        let selections = &self.selections;
+        self.protocols.selections.focus = client;
+        let selections = &self.protocols.selections;
         for device in selections
             .data_devices
             .iter()
@@ -346,7 +348,7 @@ impl State {
 
     fn source_gone(&mut self, holder: &Holder) {
         for selection in [Selection::Clipboard, Selection::Primary] {
-            let slot = self.selections.slot(selection);
+            let slot = self.protocols.selections.slot(selection);
             if slot
                 .held
                 .as_ref()
@@ -358,7 +360,7 @@ impl State {
     }
 
     fn receive_selection(&mut self, offer: &SelectionOffer, mime_type: String, fd: OwnedFd) {
-        let slot = self.selections.slot(offer.selection);
+        let slot = self.protocols.selections.slot(offer.selection);
         if slot.generation != offer.generation || !offer.mime_types.contains(&mime_type) {
             return;
         }

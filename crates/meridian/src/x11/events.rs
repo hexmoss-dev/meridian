@@ -174,7 +174,7 @@ impl State {
     }
 
     fn known_x11(&self, window: XWindow) -> Option<X11Window> {
-        self.x11.as_ref()?.windows.get(&window).cloned()
+        self.runtime.x11.as_ref()?.windows.get(&window).cloned()
     }
 
     pub(super) fn heard_from_x11(&mut self, heard: WmEvent) {
@@ -185,7 +185,7 @@ impl State {
                 geometry,
                 properties,
             } => {
-                if let Some(x11) = &mut self.x11 {
+                if let Some(x11) = &mut self.runtime.x11 {
                     let created = X11Window::new(
                         window,
                         &x11.shared,
@@ -241,7 +241,7 @@ impl State {
             WmEvent::Activate { window, active } => self.x11_activate(window, active),
             WmEvent::SurfaceSerial { window, serial } => self.x11_serial_heard(window, serial),
             WmEvent::Icon(window, image) => {
-                if let Some(x11) = &mut self.x11 {
+                if let Some(x11) = &mut self.runtime.x11 {
                     match image {
                         Some(image) => x11.icons.insert(window, Arc::new(image)),
                         None => x11.icons.remove(&window),
@@ -279,7 +279,7 @@ impl State {
     fn x11_destroyed(&mut self, window: XWindow) {
         self.x11_drag_target_window_gone(window);
         self.x11_unmapped(window);
-        if let Some(x11) = &mut self.x11 {
+        if let Some(x11) = &mut self.runtime.x11 {
             x11.windows.remove(&window);
             x11.icons.remove(&window);
         }
@@ -318,7 +318,7 @@ impl State {
         if let Some((surface, hook)) = x11.set_surface(None, None) {
             compositor::remove_pre_commit_hook(&surface, hook);
         }
-        if let Some(xwayland) = &mut self.x11 {
+        if let Some(xwayland) = &mut self.runtime.x11 {
             xwayland
                 .windows_by_serial
                 .retain(|_, paired| *paired != window);
@@ -336,7 +336,11 @@ impl State {
         let Some(x11) = self.known_x11(window) else {
             return;
         };
-        let scale = self.x11.as_ref().map_or(1.0, |x11| x11.shared.scale());
+        let scale = self
+            .runtime
+            .x11
+            .as_ref()
+            .map_or(1.0, |x11| x11.shared.scale());
         let logical = |value: i32| (f64::from(value) / scale).round() as i32;
         let (x, y) = (x.map(logical), y.map(logical));
         let (width, height) = (
@@ -533,7 +537,7 @@ impl State {
     }
 
     fn x11_serial_heard(&mut self, window: XWindow, serial: u64) {
-        let Some(xwayland) = &mut self.x11 else {
+        let Some(xwayland) = &mut self.runtime.x11 else {
             return;
         };
         xwayland
@@ -551,7 +555,7 @@ impl State {
     /// window manager heard it first. False when it is not above the last
     /// one given, as every serial must be.
     pub(crate) fn x11_serial_committed(&mut self, surface: &WlSurface, serial: u64) -> bool {
-        let Some(xwayland) = &mut self.x11 else {
+        let Some(xwayland) = &mut self.runtime.x11 else {
             return true;
         };
         if serial <= xwayland.last_serial {

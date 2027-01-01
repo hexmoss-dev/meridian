@@ -48,11 +48,12 @@ impl State {
     /// was last told; a display gone is let go of.
     pub(crate) fn hdr_refresh(&mut self) {
         let heads: Vec<(String, Told)> = self
+            .protocols
             .heads
             .iter()
             .map(|head| (head.output.name(), self.told_of(&head.output)))
             .collect();
-        self.hdr.displays.retain_mut(|display| {
+        self.protocols.hdr.displays.retain_mut(|display| {
             let Some((_, now)) = heads.iter().find(|(name, _)| *name == display.name) else {
                 display.resource.gone();
                 return false;
@@ -79,7 +80,8 @@ impl State {
     }
 
     fn head_named(&self, name: &str) -> Option<Output> {
-        self.heads
+        self.protocols
+            .heads
             .iter()
             .find(|head| head.output.name() == name)
             .map(|head| head.output.clone())
@@ -99,6 +101,7 @@ impl State {
             Ok(output) => {
                 let now = self.told_of(&output);
                 if let Some(display) = self
+                    .protocols
                     .hdr
                     .displays
                     .iter_mut()
@@ -183,7 +186,7 @@ impl Requests<MeridianHdrManagerV1> for Manager {
             };
             if let Some(output) = state.head_named(&display.name) {
                 tell(&mut display, state.told_of(&output), true);
-                state.hdr.displays.push(display);
+                state.protocols.hdr.displays.push(display);
             } else {
                 display.resource.gone();
             }
@@ -205,6 +208,7 @@ impl Requests<MeridianHdrDisplayV1> for Followed {
         _data_init: &mut DataInit<'_, State>,
     ) {
         let Some(name) = state
+            .protocols
             .hdr
             .displays
             .iter()
@@ -239,6 +243,7 @@ impl Requests<MeridianHdrDisplayV1> for Followed {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianHdrDisplayV1) {
         state
+            .protocols
             .hdr
             .displays
             .retain(|display| display.resource != *resource);

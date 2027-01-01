@@ -84,7 +84,7 @@ impl State {
             resource.refused();
             return;
         }
-        if self.global_shortcuts.bound.len() >= MAX_BOUND_SHORTCUTS {
+        if self.keys.global_shortcuts.bound.len() >= MAX_BOUND_SHORTCUTS {
             tracing::warn!(limit = MAX_BOUND_SHORTCUTS, "global shortcut limit reached");
             resource.refused();
             return;
@@ -100,14 +100,18 @@ impl State {
                 !typing
                     && !meridian
                     && !kept_by_the_session(modifiers, keysym)
-                    && self.global_shortcuts.bound_to(modifiers, keysym).is_none()
+                    && self
+                        .keys
+                        .global_shortcuts
+                        .bound_to(modifiers, keysym)
+                        .is_none()
             });
         let Some((modifiers, keysym)) = free else {
             resource.refused();
             return;
         };
         resource.bound();
-        self.global_shortcuts.bound.push(Bound {
+        self.keys.global_shortcuts.bound.push(Bound {
             resource,
             modifiers,
             keysym,
@@ -182,7 +186,7 @@ impl Requests<MeridianShortcutV1> for Shortcut {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianShortcutV1) {
-        let shortcuts = &mut state.global_shortcuts;
+        let shortcuts = &mut state.keys.global_shortcuts;
         shortcuts
             .bound
             .retain(|bound| bound.resource.id() != resource.id());

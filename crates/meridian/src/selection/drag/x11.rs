@@ -19,7 +19,7 @@ impl State {
         let Some(shared) = self.x11_shared() else {
             return;
         };
-        if self.selections.drags.holding.is_some() {
+        if self.protocols.selections.drags.holding.is_some() {
             return;
         }
         let of_x11 = |surface: &WlSurface| {
@@ -51,7 +51,7 @@ impl State {
         };
         let (from, drag_finger) = match start {
             Start::Touch(slot) => {
-                let at = self.finger_places.get(&slot).copied().unwrap_or(from);
+                let at = self.touch.finger_places.get(&slot).copied().unwrap_or(from);
                 (at, Some((slot, at)))
             }
             Start::Pointer => (from, None),
@@ -68,14 +68,14 @@ impl State {
     }
 
     pub(crate) fn x11_drag_offered(&mut self, mime_types: Vec<String>, actions: &[DragAction]) {
-        let Some(session) = self.selections.drags.held_from_x11() else {
+        let Some(session) = self.protocols.selections.drags.held_from_x11() else {
             return;
         };
         session.mime_types = mime_types.into();
         session.source_actions = actions.iter().fold(DndAction::empty(), |all, action| {
             all | dnd_action(Some(*action))
         });
-        let Some(holding) = self.selections.drags.holding.as_ref() else {
+        let Some(holding) = self.protocols.selections.drags.holding.as_ref() else {
             return;
         };
         let (id, location) = (holding.session, holding.location);
@@ -86,7 +86,7 @@ impl State {
     }
 
     pub(crate) fn x11_drag_actions(&mut self, actions: &[DragAction]) {
-        let Some(session) = self.selections.drags.held_from_x11() else {
+        let Some(session) = self.protocols.selections.drags.held_from_x11() else {
             return;
         };
         session.source_actions = actions.iter().fold(DndAction::empty(), |all, action| {
@@ -99,7 +99,7 @@ impl State {
     }
 
     pub(crate) fn x11_drag_status(&mut self, accepted: bool, action: Option<DragAction>) {
-        let Some(session) = self.selections.drags.of_x11_target() else {
+        let Some(session) = self.protocols.selections.drags.of_x11_target() else {
             return;
         };
         let Some(target) = &mut session.x11_target else {
@@ -121,7 +121,7 @@ impl State {
     }
 
     pub(crate) fn x11_drag_finished(&mut self, accepted: bool, action: Option<DragAction>) {
-        let drags = &mut self.selections.drags;
+        let drags = &mut self.protocols.selections.drags;
         let Some(session) = drags.of_x11_target() else {
             return;
         };
@@ -145,13 +145,14 @@ impl State {
     }
 
     pub(crate) fn x11_drag_wanted(&mut self, mime_type: String, fd: OwnedFd) {
-        if let Some(session) = self.selections.drags.of_x11_target() {
+        if let Some(session) = self.protocols.selections.drags.of_x11_target() {
             session.send(mime_type, fd);
         }
     }
 
     pub(crate) fn x11_drag_target_window_gone(&mut self, window: XWindow) {
         if self
+            .protocols
             .selections
             .drags
             .of_x11_target()
@@ -167,7 +168,7 @@ impl State {
     }
 
     pub(crate) fn x11_drag_target_gone(&mut self) {
-        let drags = &mut self.selections.drags;
+        let drags = &mut self.protocols.selections.drags;
         let Some(session) = drags.of_x11_target() else {
             return;
         };
@@ -188,7 +189,7 @@ impl State {
     }
 
     pub(crate) fn x11_drag_gone(&mut self) {
-        if self.selections.drags.held_from_x11().is_some() {
+        if self.protocols.selections.drags.held_from_x11().is_some() {
             self.cancel_drag();
         }
     }

@@ -123,6 +123,7 @@ fn step<T>(step_tx: &mpsc::Sender<T>, go_rx: &mpsc::Receiver<()>, value: T) -> b
 
 fn connection_count(state: &State) -> usize {
     state
+        .protocols
         .eis
         .sessions
         .values()
@@ -182,16 +183,16 @@ fn sessions_are_capped_and_inert_sessions_fail_connect() {
     let worker = thread::spawn(move || drive_session_caps(client_end, &step_tx, &go_rx));
 
     let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.eis.sessions.len(), SESSION_LIMIT);
+    assert_eq!(state.protocols.eis.sessions.len(), SESSION_LIMIT);
     go_tx.send(()).expect("continue");
 
     let (conns, failed) = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.eis.sessions.len(), SESSION_LIMIT);
+    assert_eq!(state.protocols.eis.sessions.len(), SESSION_LIMIT);
     assert_eq!((conns, failed), (0, 1));
     go_tx.send(()).expect("continue");
 
     let (conns, failed) = recv_turn(&mut state, &mut event_loop, &step_rx);
-    assert_eq!(state.eis.sessions.len(), SESSION_LIMIT);
+    assert_eq!(state.protocols.eis.sessions.len(), SESSION_LIMIT);
     assert_eq!((conns, failed), (1, 1));
     let _ = go_tx.send(());
     worker.join().expect("worker");
@@ -229,7 +230,13 @@ fn session_targets_and_target_strings_are_capped() {
     });
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    let session = state.eis.sessions.values().next().expect("session");
+    let session = state
+        .protocols
+        .eis
+        .sessions
+        .values()
+        .next()
+        .expect("session");
     assert!(
         session.targets.is_empty(),
         "oversized target strings must be ignored"
@@ -237,7 +244,13 @@ fn session_targets_and_target_strings_are_capped() {
     go_tx.send(()).expect("continue");
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
-    let session = state.eis.sessions.values().next().expect("session");
+    let session = state
+        .protocols
+        .eis
+        .sessions
+        .values()
+        .next()
+        .expect("session");
     assert_eq!(session.targets.len(), TARGET_LIMIT);
     let _ = go_tx.send(());
     worker.join().expect("worker");

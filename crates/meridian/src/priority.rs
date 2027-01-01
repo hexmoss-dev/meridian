@@ -80,7 +80,7 @@ fn target_for_pid(places: &Places, uid: u32, pid: u32) -> Option<Target> {
 impl State {
     pub(crate) fn priority_request(&self) -> Response {
         let behaviour = &self.shell.desktop.behaviour;
-        let Some(priority) = &self.priority else {
+        let Some(priority) = &self.runtime.priority else {
             return Response::Priority {
                 cpu: Prioritized::default(),
                 vram: Prioritized::default(),
@@ -106,7 +106,7 @@ impl State {
         if !self.put_first(focused) {
             return;
         }
-        let Some((id, priority)) = focused.zip(self.priority.as_mut()) else {
+        let Some((id, priority)) = focused.zip(self.runtime.priority.as_mut()) else {
             return;
         };
         if priority.looking_for.replace(id) == Some(id) {
@@ -120,21 +120,21 @@ impl State {
                 if let Some(wait) = looks.next().filter(|_| again) {
                     return TimeoutAction::ToDuration(wait);
                 }
-                if let Some(priority) = &mut state.priority {
+                if let Some(priority) = &mut state.runtime.priority {
                     priority.looking_for.take_if(|looked_for| *looked_for == id);
                 }
                 TimeoutAction::Drop
             },
         );
         if looking.is_err()
-            && let Some(priority) = &mut self.priority
+            && let Some(priority) = &mut self.runtime.priority
         {
             priority.looking_for = None;
         }
     }
 
     fn has_open_window_in_unit(&self, unit: &str) -> bool {
-        let Some(priority) = &self.priority else {
+        let Some(priority) = &self.runtime.priority else {
             return false;
         };
         let places = &priority.places;
@@ -165,6 +165,7 @@ impl State {
             .and_then(|window| self.app_pid(window))
             .and_then(|pid| u32::try_from(pid).ok());
         let prev_unit = self
+            .runtime
             .priority
             .as_ref()
             .and_then(|priority| priority.app.as_ref())
@@ -182,7 +183,7 @@ impl State {
             behaviour.vram_for_focused_app,
         );
         let (locked, pid, app, keep_previous) = self.focus_snapshot(focused);
-        let Some(priority) = &mut self.priority else {
+        let Some(priority) = &mut self.runtime.priority else {
             return false;
         };
         if priority.vram.is_none() && priority.places.available(priority.uid) {

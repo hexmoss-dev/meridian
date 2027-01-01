@@ -21,11 +21,12 @@ fn take_session_rolls_back_when_configure_outputs_fails() {
         scale: 0.0,
     });
     assert!(result.is_err());
-    assert!(state.stream_session.is_none());
+    assert!(state.runtime.stream_session.is_none());
     assert!(state.shell.stream_display.is_none());
     assert!(state.enabled(&monitor));
     assert!(
         state
+            .protocols
             .heads
             .iter()
             .all(|head| head.output.name() != DISPLAY_NAME)
@@ -108,7 +109,7 @@ fn unplugging_monitor_during_stream_preserves_surviving_monitors_on_light_and_ha
     assert!(!state.enabled(&monitor1));
 
     state.hand_session_back();
-    assert!(state.stream_session.is_none());
+    assert!(state.runtime.stream_session.is_none());
     assert!(
         state.enabled(&monitor1),
         "surviving monitor must re-enable when stream session ends after unplug"

@@ -729,7 +729,7 @@ fn relays_chunked_snapshots_valid_requests_and_rejects_invalid_ids_and_oversized
         .send(HostCmd::RegisterOutput(output_name.clone()))
         .unwrap();
     turn_until(&mut state, &mut event_loop, |state| {
-        !state.app_menus.window_hosts.is_empty()
+        !state.protocols.app_menus.window_hosts.is_empty()
             && app_events.lock().unwrap().last() == Some(&AppEvent::Active(true))
     });
 

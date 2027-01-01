@@ -46,7 +46,7 @@ fn fast_toplevel_map_inside_grace_window_never_shows_progress_cursor() {
         "progress cursor stays inactive during grace window"
     );
     assert_eq!(
-        state.startup_cursor.timer_deadline(),
+        state.runtime.startup_cursor.timer_deadline(),
         Some(started + STARTUP_GRACE)
     );
 
@@ -61,8 +61,8 @@ fn fast_toplevel_map_inside_grace_window_never_shows_progress_cursor() {
         },
     );
 
-    assert_eq!(state.startup_cursor.len(), 0);
-    assert_eq!(state.startup_cursor.timer_deadline(), None);
+    assert_eq!(state.runtime.startup_cursor.len(), 0);
+    assert_eq!(state.runtime.startup_cursor.timer_deadline(), None);
     assert_eq!(
         state.shell.cursor.shown(),
         CursorImage::Named(CursorIcon::Default)
@@ -93,7 +93,7 @@ fn grace_timer_activates_progress_and_toplevel_map_or_activation_clears_it() {
         "calloop grace timer must switch cursor to Progress without polling"
     );
     assert_eq!(
-        state.startup_cursor.timer_deadline(),
+        state.runtime.startup_cursor.timer_deadline(),
         Some(t0 + STARTUP_TIMEOUT),
         "timer must reschedule directly to the bounded expiry deadline"
     );
@@ -113,7 +113,7 @@ fn grace_timer_activates_progress_and_toplevel_map_or_activation_clears_it() {
         state.shell.cursor.shown(),
         CursorImage::Named(CursorIcon::Default)
     );
-    assert_eq!(state.startup_cursor.timer_deadline(), None);
+    assert_eq!(state.runtime.startup_cursor.timer_deadline(), None);
 
     // Consuming an xdg-activation token via State::activate also clears Progress immediately.
     let surface = state
@@ -125,7 +125,7 @@ fn grace_timer_activates_progress_and_toplevel_map_or_activation_clears_it() {
         .wl_surface()
         .clone();
     let t1 = Instant::now();
-    state.activation.given.push_back(Token {
+    state.protocols.activation.given.push_back(Token {
         name: "tok-activate".to_owned(),
         made: t1,
         for_input: true,
@@ -151,7 +151,7 @@ fn grace_timer_activates_progress_and_toplevel_map_or_activation_clears_it() {
         state.shell.cursor.shown(),
         CursorImage::Named(CursorIcon::Default)
     );
-    assert_eq!(state.startup_cursor.len(), 0);
+    assert_eq!(state.runtime.startup_cursor.len(), 0);
 
     client.finish(&mut event_loop, &mut state);
 }
@@ -160,11 +160,11 @@ fn grace_timer_activates_progress_and_toplevel_map_or_activation_clears_it() {
 fn spawned_process_early_exit_and_failure_clear_progress_before_timeout() {
     let (mut event_loop, mut state) = headless_state((1280, 720), None);
     state.spawn_app("true", "quick-exit");
-    assert_eq!(state.startup_cursor.len(), 1);
+    assert_eq!(state.runtime.startup_cursor.len(), 1);
 
     assert!(
         dispatch_until(&mut event_loop, &mut state, Duration::from_secs(2), |s| {
-            s.startup_cursor.len() == 0
+            s.runtime.startup_cursor.len() == 0
         }),
         "pidfd exit watch must clear pending startup launch promptly when child exits"
     );
@@ -172,7 +172,7 @@ fn spawned_process_early_exit_and_failure_clear_progress_before_timeout() {
         state.shell.cursor.shown(),
         CursorImage::Named(CursorIcon::Default)
     );
-    assert_eq!(state.startup_cursor.timer_deadline(), None);
+    assert_eq!(state.runtime.startup_cursor.timer_deadline(), None);
 
     // Explicit LaunchEvent::Failed clears immediately even after Progress is showing.
     let t0 = Instant::now();
@@ -183,6 +183,7 @@ fn spawned_process_early_exit_and_failure_clear_progress_before_timeout() {
         CursorImage::Named(CursorIcon::Progress)
     );
     let tx = state
+        .runtime
         .startup_cursor
         .events_sender()
         .expect("startup launch channel");
@@ -190,7 +191,7 @@ fn spawned_process_early_exit_and_failure_clear_progress_before_timeout() {
         .expect("send failure");
     assert!(
         dispatch_until(&mut event_loop, &mut state, Duration::from_secs(1), |s| {
-            s.startup_cursor.len() == 0
+            s.runtime.startup_cursor.len() == 0
         }),
         "LaunchEvent::Failed must clear Progress immediately"
     );
@@ -297,8 +298,8 @@ fn bounded_timeout_clears_progress_and_interactive_grabs_are_not_clobbered() {
         state.shell.cursor.shown(),
         CursorImage::Named(CursorIcon::Default)
     );
-    assert_eq!(state.startup_cursor.len(), 0);
-    assert_eq!(state.startup_cursor.timer_deadline(), None);
+    assert_eq!(state.runtime.startup_cursor.len(), 0);
+    assert_eq!(state.runtime.startup_cursor.timer_deadline(), None);
 
     client.finish(&mut event_loop, &mut state);
 }
@@ -412,11 +413,11 @@ fn implicit_layer_press_is_one_shot_expires_and_clears_on_window_press() {
     );
     let (serial, _) = state.newest_press().expect("recorded press");
 
-    assert!(state.activation.last_layer_press.is_none());
+    assert!(state.protocols.activation.last_layer_press.is_none());
     assert!(!state.take_layer_grant(window_id));
 
     let focused = state.focused();
-    state.activation.last_layer_press = Some(LayerPress {
+    state.protocols.activation.last_layer_press = Some(LayerPress {
         serial,
         client: cid.clone(),
         made: Instant::now()
@@ -427,7 +428,7 @@ fn implicit_layer_press_is_one_shot_expires_and_clears_on_window_press() {
     });
     assert!(!state.take_layer_grant(window_id));
 
-    state.activation.last_layer_press = Some(LayerPress {
+    state.protocols.activation.last_layer_press = Some(LayerPress {
         serial,
         client: cid.clone(),
         made: Instant::now(),
@@ -437,7 +438,7 @@ fn implicit_layer_press_is_one_shot_expires_and_clears_on_window_press() {
     assert!(state.take_layer_grant(window_id));
     assert!(!state.take_layer_grant(window_id));
 
-    state.activation.last_layer_press = Some(LayerPress {
+    state.protocols.activation.last_layer_press = Some(LayerPress {
         serial,
         client: cid,
         made: Instant::now(),
@@ -445,7 +446,7 @@ fn implicit_layer_press_is_one_shot_expires_and_clears_on_window_press() {
         implicit: true,
     });
     state.note_layer_press(&surface, Serial::next());
-    assert!(state.activation.last_layer_press.is_none());
+    assert!(state.protocols.activation.last_layer_press.is_none());
 
     client.finish(&mut event_loop, &mut state);
 }
@@ -780,7 +781,7 @@ mod desktop_popup_grant {
         name: &str,
         requester: Option<wayland_server::backend::ClientId>,
     ) {
-        state.activation.given.push_back(Token {
+        state.protocols.activation.given.push_back(Token {
             name: name.to_owned(),
             made: Instant::now(),
             for_input: false,

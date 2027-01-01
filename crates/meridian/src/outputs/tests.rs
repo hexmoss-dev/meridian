@@ -51,7 +51,7 @@ fn configure_outputs_test_only_checks_backend_modes() {
             serial_number: String::new(),
         },
     );
-    state.heads.push(Head {
+    state.protocols.heads.push(Head {
         output: missing.clone(),
         variable_refresh_rate: false,
         refresh_following: false,
@@ -669,14 +669,14 @@ fn follow_refresh_rates_in_prepare_frame_does_not_queue_redundant_frame() {
         .checked_sub(Duration::from_secs(2))
         .expect("2 seconds before now");
     state.shell.window_mut(id).expect("window").committed = still_since;
-    state.heads[0].variable_refresh_rate = true;
-    state.heads[0].refresh_following = true;
+    state.protocols.heads[0].variable_refresh_rate = true;
+    state.protocols.heads[0].refresh_following = true;
     state.clear_scheduled_frame();
 
     state.prepare_frame();
 
     assert!(
-        !state.heads[0].refresh_following,
+        !state.protocols.heads[0].refresh_following,
         "VRR must disengage once covering window stays still"
     );
     assert!(
