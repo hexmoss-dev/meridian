@@ -12,7 +12,7 @@ use meridian_text::Typesetter;
 use super::*;
 use crate::{
     WidgetLayout,
-    draw::{Drawing, Ids, Leaving, drawn_in_style},
+    draw::{Drawing, Ids, Leaving, drawn_in_style, redraw_in_style},
     entry::{Composed, Preedit, Secret},
     focus::{Clip, Focus},
     input::Fingers,
@@ -1014,11 +1014,35 @@ fn driver_word_wrap_go_to_line_and_view_map_callbacks() {
 
 #[test]
 fn first_paint_converges_for_afresh_redraw_in_unwrapped_and_wrapped_modes() {
+    fn assert_converges(view: impl Into<View<()>>, style: &Style, width: f32, height: f32) {
+        let mut view = view.into();
+        view.in_style(style);
+        let mut root = Node::new(view);
+        let mut typesetter = Typesetter::default();
+        root.allocate(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            },
+            &mut typesetter,
+        );
+        let mut ids = Ids::default();
+        let first = redraw_in_style(&mut root, style, &mut typesetter, &mut ids);
+        assert!(!first.is_empty(), "first paint must emit edits");
+        let second = redraw_in_style(&mut root, style, &mut typesetter, &mut ids);
+        assert!(
+            second.is_empty(),
+            "second redraw must emit no edits: {second:?}"
+        );
+    }
+
     let style = Style::new(Choices::default());
 
     let wide = format!("let long_identifier = \"{}\";", "x".repeat(140));
     let unwrapped = CodeEditorHandle::from_str(&wide);
-    let _ = drawn_in_style(
+    assert_converges(
         code_editor::<()>(&unwrapped)
             .word_wrap(false)
             .show_line_numbers(true)
@@ -1037,7 +1061,7 @@ fn first_paint_converges_for_afresh_redraw_in_unwrapped_and_wrapped_modes() {
         .collect::<Vec<_>>()
         .join("\n");
     let wrapped = CodeEditorHandle::from_str(&wrapped_doc);
-    let _ = drawn_in_style(
+    assert_converges(
         code_editor::<()>(&wrapped)
             .word_wrap(true)
             .show_line_numbers(true)

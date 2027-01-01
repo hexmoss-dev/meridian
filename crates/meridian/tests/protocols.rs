@@ -67,6 +67,7 @@ const PRIVILEGED: &[&str] = &[
     "meridian_hdr_manager_v1",
     "meridian_haptics_v1",
     "meridian_idle_inhibit_v1",
+    "meridian_app_menu_host_v1",
     "zxdg_importer_v2",
 ];
 
@@ -75,6 +76,7 @@ const PRIVILEGED: &[&str] = &[
 /// fails the test, so each new one is put in one of them.
 const SANDBOXED: &[&str] = &[
     "ext_background_effect_manager_v1",
+    "meridian_app_menu_manager_v1",
     "wl_compositor",
     "wl_data_device_manager",
     "wl_output",

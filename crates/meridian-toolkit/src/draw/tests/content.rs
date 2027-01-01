@@ -273,7 +273,7 @@ fn an_icon_draws_only_names_an_icon_theme_can_have() {
     };
     assert_eq!(names(icon("", 16.0).into()), [] as [Vec<String>; 0]);
     assert_eq!(
-        names(icon("Firefox Web Browser", 16.0).into()),
+        names(icon("Example Web Browser", 16.0).into()),
         [] as [Vec<String>; 0]
     );
     let names = names(

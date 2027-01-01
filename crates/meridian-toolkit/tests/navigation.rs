@@ -871,14 +871,99 @@ fn a_sections_heading_hides_the_rows_going_by_under_it() {
 
 #[test]
 fn capsule_accepts_toolbar_items_and_button_exposes_on_toolbar() {
-    use meridian_toolkit::{capsule, dropdown, icon, icon_button, label, row};
+    use meridian_toolkit::{
+        Placed, capsule, dropdown, icon, icon_button, label, row, testing::Driver,
+    };
 
-    let _explicit = icon_button::<()>("document-edit-symbolic", "Edit").on_toolbar();
-    let _plain = capsule([icon_button::<()>("document-edit-symbolic", "Edit")]);
-    let _suggested = capsule([icon_button::<()>("document-edit-symbolic", "Edit").suggested()]);
-    let _view = capsule([empty::<()>()]);
-    let _label = capsule([label::<()>("1/3")]);
-    let _icon = capsule([icon::<()>("emblem-ok-symbolic", 16.0)]);
-    let _row = capsule([row![label::<()>("A")]]);
-    let _dropdown = capsule([dropdown(["A", "B"], 0, |_| ())]);
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Explicit,
+        Plain,
+        Suggested,
+        Choice(usize),
+        RegularPlaced(f32),
+        ExplicitPlaced(f32),
+        PlainPlaced(f32),
+    }
+
+    #[derive(Default)]
+    struct ToolbarDemo {
+        pressed: Vec<&'static str>,
+        choice: usize,
+        regular_height: Option<f32>,
+        explicit_height: Option<f32>,
+        plain_height: Option<f32>,
+    }
+
+    impl Component for ToolbarDemo {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            match msg {
+                Msg::Explicit => self.pressed.push("explicit"),
+                Msg::Plain => self.pressed.push("plain"),
+                Msg::Suggested => self.pressed.push("suggested"),
+                Msg::Choice(index) => self.choice = index,
+                Msg::RegularPlaced(height) => self.regular_height = Some(height),
+                Msg::ExplicitPlaced(height) => self.explicit_height = Some(height),
+                Msg::PlainPlaced(height) => self.plain_height = Some(height),
+            }
+        }
+
+        fn view(&self, _: &Context) -> Vec<Surface<Msg>> {
+            let height_of = |make: fn(f32) -> Msg| move |placed: Placed| make(placed.height);
+            vec![layer(
+                "toolbar-items",
+                options(),
+                column![
+                    icon_button("document-edit-symbolic", "Regular")
+                        .on_placed(height_of(Msg::RegularPlaced)),
+                    icon_button("document-edit-symbolic", "Explicit")
+                        .on_toolbar()
+                        .on_press(Msg::Explicit)
+                        .on_placed(height_of(Msg::ExplicitPlaced)),
+                    capsule([icon_button("document-edit-symbolic", "Plain")
+                        .on_press(Msg::Plain)
+                        .on_placed(height_of(Msg::PlainPlaced))]),
+                    capsule([icon_button("document-edit-symbolic", "Suggested")
+                        .suggested()
+                        .on_press(Msg::Suggested)]),
+                    capsule([empty::<Msg>()]),
+                    capsule([label::<Msg>("1/3")]),
+                    capsule([icon::<Msg>("emblem-ok-symbolic", 16.0)]),
+                    capsule([row![label::<Msg>("A")]]),
+                    capsule([dropdown(["First", "Second"], self.choice, Msg::Choice)]),
+                ],
+            )]
+        }
+    }
+
+    let mut driver = Driver::new(|_| ToolbarDemo::default());
+    assert!(driver.shows("1/3"));
+    assert!(driver.shows("A"));
+    assert!(driver.shows("First"));
+
+    driver.press("Explicit");
+    driver.press("Plain");
+    driver.press("Suggested");
+    assert_eq!(
+        driver.with(|demo| demo.pressed.clone()),
+        ["explicit", "plain", "suggested"]
+    );
+
+    let (regular, explicit, plain) = driver.with(|demo| {
+        (
+            demo.regular_height.expect("regular button laid out"),
+            demo.explicit_height.expect("on_toolbar button laid out"),
+            demo.plain_height.expect("capsule button laid out"),
+        )
+    });
+    assert!(
+        (explicit - plain).abs() < 0.01,
+        "explicit on_toolbar height {explicit} must match capsule button height {plain}"
+    );
+    assert!(
+        explicit < regular,
+        "toolbar button height {explicit} must be smaller than regular button height {regular}"
+    );
 }

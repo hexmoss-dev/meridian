@@ -16,6 +16,7 @@ const CHOOSER_XML: &str = r#"<node><interface name="org.freedesktop.portal.FileC
 </interface></node>"#;
 
 #[test]
+#[ignore = "subprocess helper invoked by parent test"]
 fn saver() {
     if std::env::var_os(AS_SAVER).is_none() {
         return;
@@ -91,6 +92,7 @@ fn saved_after(
         .command(std::env::current_exe().expect("the test binary"))
         .env(AS_SAVER, "1")
         .args([
+            "--ignored",
             "--exact",
             "files::saver",
             "--nocapture",
@@ -183,6 +185,7 @@ fn a_portal_returning_a_different_request_path_still_delivers_response() {
         .command(std::env::current_exe().expect("the test binary"))
         .env(AS_SAVER, "1")
         .args([
+            "--ignored",
             "--exact",
             "files::saver",
             "--nocapture",

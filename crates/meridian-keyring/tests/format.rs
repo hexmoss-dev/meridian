@@ -1,6 +1,7 @@
 //! A keyring file written by the first version of the format, checked in,
 //! so that a change to the format that would lock people out of their
-//! keyrings fails here.
+//! keyrings fails here. Run with `MERIDIAN_WRITE_VECTOR=1` to regenerate the
+//! vector.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -24,6 +25,9 @@ fn attributes() -> BTreeMap<String, String> {
 
 #[test]
 fn the_first_version_still_reads() {
+    if std::env::var_os("MERIDIAN_WRITE_VECTOR").is_some() {
+        write_the_vector();
+    }
     let file = std::fs::read(vector()).unwrap();
     let (header, _) = format::read_header(&file).unwrap();
     assert_eq!(header.label, "Vector");
@@ -46,8 +50,6 @@ fn the_first_version_still_reads() {
     assert_eq!(&*item.secret.reveal(), b"hunter2");
 }
 
-#[test]
-#[ignore = "writes the checked-in vector"]
 fn write_the_vector() {
     let kdf = Kdf {
         memory_kib: 8,
@@ -55,7 +57,7 @@ fn write_the_vector() {
         lanes: 1,
     };
     let master = crypto::Key::random();
-    let (salt, wrapped) = format::wrap(&master, PASSWORD, kdf).unwrap();
+    let (salt, wrapped) = format::wrap(&master, PASSWORD, kdf).expect("wrap vector master key");
     let header = Header {
         kdf,
         salt,
@@ -78,5 +80,6 @@ fn write_the_vector() {
             secret: Sealed::new(b"hunter2"),
         }],
     };
-    std::fs::write(vector(), format::write(&header, &master, &contents)).unwrap();
+    std::fs::write(vector(), format::write(&header, &master, &contents))
+        .expect("write version-1 keyring vector");
 }

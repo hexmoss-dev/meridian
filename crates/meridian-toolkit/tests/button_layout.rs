@@ -19,6 +19,7 @@ const SETTINGS_XML: &str = r#"<node><interface name="org.freedesktop.portal.Sett
 const WM: &str = "org.gnome.desktop.wm.preferences";
 
 #[test]
+#[ignore = "subprocess helper invoked by parent test"]
 fn follower() {
     if std::env::var_os(AS_FOLLOWER).is_none() {
         return;
@@ -47,6 +48,7 @@ fn the_layout_is_read_and_followed_through_the_portal() {
         .command(std::env::current_exe().expect("the test binary"))
         .env(AS_FOLLOWER, "1")
         .args([
+            "--ignored",
             "--exact",
             "button_layout::follower",
             "--nocapture",

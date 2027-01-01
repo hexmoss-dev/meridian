@@ -16,6 +16,7 @@ const WALLPAPER_XML: &str = r#"<node><interface name="org.freedesktop.portal.Wal
 </interface></node>"#;
 
 #[test]
+#[ignore = "subprocess helper invoked by parent test"]
 fn setter() {
     let Some(picture) = std::env::var_os(AS_SETTER) else {
         return;
@@ -65,6 +66,7 @@ fn set(response: u32) -> (String, HashMap<String, OwnedVariant>) {
         .command(std::env::current_exe().expect("the test binary"))
         .env(AS_SETTER, &picture)
         .args([
+            "--ignored",
             "--exact",
             "wallpaper::setter",
             "--nocapture",

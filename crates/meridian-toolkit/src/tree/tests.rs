@@ -70,9 +70,9 @@ fn deep_tree_with_large_message_builds_and_updates_on_small_stack() {
     #[derive(Clone)]
     struct Big(#[expect(dead_code, reason = "inflates message size")] [u8; 1024]);
 
-    fn nested(depth: usize) -> View<Big> {
+    fn nested(depth: usize, text: &str) -> View<Big> {
         use crate::WidgetInput;
-        let mut view: View<Big> = label("leaf").on_press(Big([0; 1024])).into();
+        let mut view: View<Big> = label(text).on_press(Big([0; 1024])).into();
         for _ in 0..depth {
             view = crate::column![view].into();
         }
@@ -82,8 +82,25 @@ fn deep_tree_with_large_message_builds_and_updates_on_small_stack() {
     let handle = std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(|| {
-            let mut root = super::Node::new(nested(64));
-            root.update(nested(64), &mut Vec::new());
+            let mut gone = Vec::new();
+            let mut root = super::Node::new(nested(64, "before"));
+            root.update(nested(64, "after"), &mut gone);
+            assert!(
+                gone.is_empty(),
+                "updating identical shape should drop no nodes"
+            );
+            let mut depth = 0;
+            let mut cursor = &root;
+            while let Some(child) = cursor.children.first() {
+                assert_eq!(cursor.children.len(), 1);
+                cursor = child;
+                depth += 1;
+            }
+            assert_eq!(depth, 64);
+            match &cursor.shown {
+                Shown::Label(text) => assert_eq!(text.label.text, "after"),
+                _ => panic!("expected updated leaf label at depth 64"),
+            }
         })
         .expect("spawn thread");
     handle.join().expect("deep tree did not overflow stack");

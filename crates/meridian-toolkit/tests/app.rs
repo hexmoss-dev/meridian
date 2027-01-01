@@ -5756,6 +5756,7 @@ fn pages_show_the_one_asked_for_and_turn_under_a_finger() {
 const AS_OPENER: &str = "MERIDIAN_TOOLKIT_OPENER";
 
 #[test]
+#[ignore = "subprocess helper invoked by parent test"]
 fn opener() {
     let Some(uri) = std::env::var_os(AS_OPENER) else {
         return;
@@ -5786,6 +5787,7 @@ fn a_link_opens_in_its_app_handed_a_token_from_the_compositor() {
     .unwrap();
     let mut opener = session.command(std::env::current_exe().expect("the test binary"));
     opener.env(AS_OPENER, "x-meridian-test:link").args([
+        "--ignored",
         "--exact",
         "app::opener",
         "--nocapture",
@@ -5802,6 +5804,7 @@ fn a_link_opens_in_its_app_handed_a_token_from_the_compositor() {
 const AS_ASYNC_OPENER: &str = "MERIDIAN_TOOLKIT_ASYNC_OPENER";
 
 #[test]
+#[ignore = "subprocess helper invoked by parent test"]
 fn async_opener() {
     struct Ping {
         clicked: bool,
@@ -5874,6 +5877,7 @@ fn open_uri_finds_the_opener_off_the_ui_thread() {
 
     let mut command = session.command(std::env::current_exe().expect("the test binary"));
     command.env(AS_ASYNC_OPENER, "x-meridian-test:link").args([
+        "--ignored",
         "--exact",
         "app::async_opener",
         "--nocapture",

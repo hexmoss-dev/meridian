@@ -545,7 +545,7 @@ fn search_combo_row_single_choice_reserves_chevron_slot() {
 #[test]
 fn search_combo_row_value_width_aligns_icons_names_and_chevrons() {
     let column_width = 180.0;
-    let web = [app_choice("Firefox"), app_choice("Chromium")];
+    let web = [app_choice("Browser"), app_choice("Webview")];
     let video = [app_choice("Reel")];
     let editor = [app_choice(
         "Extremely Long Application Name That Needs Ellipsis",
@@ -624,7 +624,7 @@ fn search_combo_row_value_width_aligns_icons_names_and_chevrons() {
 
 #[test]
 fn stacked_combo_row_and_search_combo_row_align_right() {
-    let browsers = [app_choice("Firefox"), app_choice("Chromium")];
+    let browsers = [app_choice("Browser"), app_choice("Webview")];
     let players = [app_choice("Reel"), app_choice("Player")];
     let page = crate::preferences::sections([crate::preferences::section("Display").rows([
         crate::View::from(
