@@ -7,21 +7,23 @@ opens from one of those, or from a shortcut.
 ## The panel
 
 Out of the box the panel uses the Transparent style and holds, from left to
-right: the Search magnifier, Workspace Bars, and Global Menu at the left;
+right: the Search magnifier, Workspace Squares, and Global Menu at the left;
 Privacy Indicators, the tray, the keyboard layout, Network, Bluetooth, Volume,
 Battery, the Control Center, and Notification Center (the clock) at the right.
 Network, Bluetooth, Volume, and Battery appear only on machines with matching
 hardware. Each applet can be moved, removed, or joined by others; see
 [the panel and the dock](panel-and-dock.md).
 
-- **Workspace Bars** shows a bar for each workspace of the display, with the
-  active bar gliding smoothly between slots, occupied workspaces dimmer than the
-  active one, empty workspaces fainter, and each streamed computer ringed in the
-  accent after a gap. Clicking a bar switches to its workspace, scrolling steps
-  through workspaces, middle-clicking opens the overview, and dragging over a
-  bar switches to it. A workspace with a window asking for attention pulses in
-  the accent. **Workspace Dots** and **Workspaces** (app icons for the active
-  workspace) remain available in Settings > Panel > Applets.
+- **Workspace Squares** shows a rounded square for each workspace of the
+  display, expanding the active workspace smoothly into a bar, drawing
+  occupied workspaces dimmer than the active one, empty workspaces smaller
+  and fainter, and each streamed computer ringed in the accent after a gap.
+  Clicking a square switches to its workspace, scrolling steps through
+  workspaces, middle-clicking opens the overview, and dragging over a
+  square switches to it. A workspace with a window asking for attention
+  pulses in the accent. **Workspace Bars**, **Workspace Dots**, and
+  **Workspaces** (app icons for the active workspace) remain available in
+  Settings > Panel > Applets.
 - **Privacy** shows a microphone while an app records sound, a camera while
   one films, a display while the screen is shared and a remote control icon
   while an app controls input. Its menu stops screen sharing and remote

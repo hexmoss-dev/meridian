@@ -91,6 +91,12 @@ impl Panel {
         Self::start_in(Self::builder())
     }
 
+    fn with_bars() -> Self {
+        Self::start_in(
+            Self::builder().config::<groups::Panel>(|panel| panel.layouts = bars_layout()),
+        )
+    }
+
     fn with_dots() -> Self {
         Self::start_in(
             Self::builder().config::<groups::Panel>(|panel| panel.layouts = dots_layout()),
@@ -552,6 +558,23 @@ impl Panel {
     fn change_panel(&self, change: impl FnOnce(&mut groups::Panel)) {
         (self.session.config().update(change)).expect("the panel's settings written");
     }
+}
+
+fn bars_layout() -> BTreeMap<String, Vec<(String, String)>> {
+    groups::Panel::laid_out(&[
+        ("start", "search"),
+        ("start", "workspace-bars"),
+        ("start", "global-menu"),
+        ("end", "privacy"),
+        ("end", "tray"),
+        ("end", "keyboard-layout"),
+        ("end", "network"),
+        ("end", "bluetooth"),
+        ("end", "volume"),
+        ("end", "battery"),
+        ("end", "control-center"),
+        ("end", "clock"),
+    ])
 }
 
 fn dots_layout() -> BTreeMap<String, Vec<(String, String)>> {
@@ -1138,78 +1161,129 @@ fn the_wheel_over_the_dots_goes_between_workspaces_in_the_overview_too() {
     assert!(compositor.overview_shown(), "still open");
 }
 
+fn pixel_luma(image: &Image, x: i32, y: i32) -> u32 {
+    image
+        .pixel(x, y)
+        .iter()
+        .map(|&channel| u32::from(channel))
+        .sum()
+}
+
+fn bar_luma(image: &Image, y: i32) -> u32 {
+    (40..120)
+        .map(|x| pixel_luma(image, x, y))
+        .min()
+        .unwrap_or(0)
+}
+
+fn bright_workspace_span(panel: &Panel, y: i32) -> Option<(i32, i32)> {
+    let image = panel.screenshot();
+    let bar = bar_luma(&image, y);
+    let mut start = None;
+    let mut end = 0;
+    for x in 40..120 {
+        if pixel_luma(&image, x, y) > bar + 3 * 150 {
+            if start.is_none() {
+                start = Some(x);
+            }
+            end = x + 1;
+        } else if start.is_some() {
+            break;
+        }
+    }
+    start.map(|s| (s, end))
+}
+
+fn verify_scroll_back_and_overview(panel: &Panel, scroll_x: i32, first_cx: i32, y: i32) {
+    let compositor = panel.session.compositor();
+    compositor.move_pointer(scroll_x, y);
+    compositor.scroll(0.0, -1.0);
+    wait_until("wheel scroll returns to first workspace", || {
+        let image = panel.screenshot();
+        let bar = bar_luma(&image, y);
+        pixel_luma(&image, first_cx, y) > bar + 3 * 150
+    });
+    compositor.middle_click(first_cx, y);
+    wait_until("middle-click on workspace indicator opens overview", || {
+        compositor.overview_shown()
+    });
+}
+
 #[test]
-fn default_panel_workspace_bars_click_scroll_and_middle_click() {
+fn default_panel_workspace_squares_click_scroll_and_middle_click() {
     let panel = Panel::start();
     let (_first, _) = panel.open("first", 1);
     let compositor = panel.session.compositor();
     let y = panel.usable_top() / 2;
-    let luma = |image: &Image, x: i32| -> u32 {
-        image
-            .pixel(x, y)
-            .iter()
-            .map(|&channel| u32::from(channel))
-            .sum()
-    };
-    let active_span = || -> Option<(i32, i32)> {
-        let image = panel.screenshot();
-        let bar = (40..120).map(|x| luma(&image, x)).min().unwrap_or(0);
-        let mut start = None;
-        let mut end = 0;
-        for x in 40..120 {
-            if luma(&image, x) > bar + 3 * 150 {
-                if start.is_none() {
-                    start = Some(x);
-                }
-                end = x + 1;
-            } else if start.is_some() {
-                break;
-            }
-        }
-        start.map(|s| (s, end))
-    };
 
-    wait_until("active workspace bar slab rendered", || {
-        active_span().is_some_and(|span| (12..=16).contains(&length(span)))
+    wait_until("active workspace square bar rendered", || {
+        bright_workspace_span(&panel, y).is_some_and(|span| (16..=20).contains(&length(span)))
     });
-    let first = active_span().expect("first active slab");
+    let first = bright_workspace_span(&panel, y).expect("first active bar");
     let first_cx = first.0.midpoint(first.1);
-    let second_cx = first_cx + 17;
+    // Gap 5.5 px + half of 5.04 px empty square puts workspace 2 center ~8 px past active right.
+    let second_cx = first.1 + 8;
 
-    // Empty second slab renders subtly brighter than the bar background and dimmer than active.
     let before = panel.screenshot();
-    let bar = (40..120).map(|x| luma(&before, x)).min().unwrap_or(0);
+    let bar = bar_luma(&before, y);
     assert!(
-        luma(&before, second_cx) > bar + 3 * 12 && luma(&before, second_cx) < bar + 3 * 120,
-        "empty second slab brightness {} vs bar {}",
-        luma(&before, second_cx),
+        pixel_luma(&before, second_cx, y) > bar + 3 * 16
+            && pixel_luma(&before, second_cx, y) < bar + 3 * 120,
+        "empty second square brightness {} vs bar {}",
+        pixel_luma(&before, second_cx, y),
         bar
     );
 
-    // Clicking the second slab activates workspace 2; first slab settles to occupied opacity.
+    // Clicking workspace 2 shrinks workspace 1 to a 6 px occupied square and expands workspace 2.
+    let first_occ_cx = first.0 + 3;
+    compositor.click(second_cx, y);
+    wait_until("second workspace square expands to active bar", || {
+        let image = panel.screenshot();
+        let bar = bar_luma(&image, y);
+        bright_workspace_span(&panel, y)
+            .is_some_and(|span| span.0 > first_occ_cx + 4 && (16..=20).contains(&length(span)))
+            && pixel_luma(&image, first_occ_cx, y) > bar + 3 * 55
+            && pixel_luma(&image, first_occ_cx, y) < bar + 3 * 160
+    });
+
+    let second = bright_workspace_span(&panel, y).expect("second active bar");
+    verify_scroll_back_and_overview(&panel, second.0.midpoint(second.1), first_cx, y);
+}
+
+#[test]
+fn workspace_bars_optional_click_scroll_and_middle_click() {
+    let panel = Panel::with_bars();
+    let (_first, _) = panel.open("first", 1);
+    let compositor = panel.session.compositor();
+    let y = panel.usable_top() / 2;
+
+    wait_until("active workspace bar slab rendered", || {
+        bright_workspace_span(&panel, y).is_some_and(|span| (12..=16).contains(&length(span)))
+    });
+    let first = bright_workspace_span(&panel, y).expect("first active slab");
+    let first_cx = first.0.midpoint(first.1);
+    let second_cx = first_cx + 17;
+
+    let before = panel.screenshot();
+    let bar = bar_luma(&before, y);
+    assert!(
+        pixel_luma(&before, second_cx, y) > bar + 3 * 12
+            && pixel_luma(&before, second_cx, y) < bar + 3 * 120,
+        "empty second slab brightness {} vs bar {}",
+        pixel_luma(&before, second_cx, y),
+        bar
+    );
+
     compositor.click(second_cx, y);
     wait_until("second workspace bar slab becomes active", || {
         let image = panel.screenshot();
-        let bar = (40..120).map(|x| luma(&image, x)).min().unwrap_or(0);
-        luma(&image, second_cx) > bar + 3 * 150
-            && luma(&image, first_cx) > bar + 3 * 45
-            && luma(&image, first_cx) < bar + 3 * 140
+        let bar = bar_luma(&image, y);
+        pixel_luma(&image, second_cx, y) > bar + 3 * 150
+            && pixel_luma(&image, first_cx, y) > bar + 3 * 45
+            && pixel_luma(&image, first_cx, y) < bar + 3 * 140
     });
 
-    // Wheel scroll steps back to workspace 1.
-    compositor.move_pointer(second_cx, y);
-    compositor.scroll(0.0, -1.0);
-    wait_until("wheel scroll returns to first workspace bar slab", || {
-        let image = panel.screenshot();
-        let bar = (40..120).map(|x| luma(&image, x)).min().unwrap_or(0);
-        luma(&image, first_cx) > bar + 3 * 150
-    });
-
-    // Middle-click opens the overview.
-    compositor.middle_click(first_cx, y);
-    wait_until("middle-click on workspace bars opens overview", || {
-        compositor.overview_shown()
-    });
+    verify_scroll_back_and_overview(&panel, second_cx, first_cx, y);
 }
 
 fn on_two_workspaces(panel: &Panel) -> (Vec<Window>, [WindowId; 4]) {

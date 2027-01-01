@@ -91,11 +91,17 @@ fn global_menu_is_default_in_start_lane_and_window_remains_available() {
         .filter(|placement| placement.lane == Lane::Start)
         .map(Placement::kind)
         .collect();
-    assert_eq!(start_lane, ["search", "workspace-bars", "global-menu"]);
+    assert_eq!(start_lane, ["search", "workspace-squares", "global-menu"]);
 }
 
 #[test]
-fn workspace_bars_is_default_and_workspace_dots_remains_optional() {
+fn workspace_squares_is_default_and_other_workspace_indicators_remain_optional() {
+    let squares = BuiltIn::find("workspace-squares").expect("workspace-squares built-in");
+    assert_eq!(squares.places, &[Place::Panel]);
+    assert!(!squares.once);
+    assert_eq!(squares.name(), "Workspace Squares");
+    assert_ne!(squares.description(), "");
+
     let bars = BuiltIn::find("workspace-bars").expect("workspace-bars built-in");
     assert_eq!(bars.places, &[Place::Panel]);
     assert!(!bars.once);
@@ -108,14 +114,20 @@ fn workspace_bars_is_default_and_workspace_dots_remains_optional() {
     assert_eq!(dots.name(), "Workspace Dots");
     assert_ne!(dots.description(), "");
 
-    let custom = Panel {
-        layouts: Panel::laid_out(&[("start", "workspace-dots")]),
-        ..Panel::default()
-    };
-    assert_eq!(
-        layout(&custom, EVERY_DISPLAY),
-        [Placement::new(Lane::Start, "workspace-dots")]
-    );
+    let switcher = BuiltIn::find("workspaces").expect("workspaces built-in");
+    assert_eq!(switcher.places, &[Place::Panel]);
+    assert!(!switcher.once);
+
+    for optional in ["workspace-bars", "workspace-dots", "workspaces"] {
+        let custom = Panel {
+            layouts: Panel::laid_out(&[("start", optional)]),
+            ..Panel::default()
+        };
+        assert_eq!(
+            layout(&custom, EVERY_DISPLAY),
+            [Placement::new(Lane::Start, optional)]
+        );
+    }
 }
 
 #[test]

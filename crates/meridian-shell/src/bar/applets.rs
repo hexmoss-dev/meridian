@@ -49,6 +49,7 @@ pub(super) const KEPT: &[&str] = &[
     "clock",
     "privacy",
     "workspaces",
+    "workspace-squares",
     "workspace-bars",
     "workspace-dots",
 ];
@@ -380,6 +381,7 @@ impl Bars {
                 .opens_on_click()
                 .tooltip(tr!("clipboard")),
             "workspaces" => self.switcher_view(style, surface.on_glass(), dot_accent, spot)?,
+            "workspace-squares" => self.workspace_squares_view(dot_accent, spot)?,
             "workspace-bars" => self.workspace_bars_view(dot_accent, spot)?,
             "workspace-dots" => {
                 if !self.shell.wayland.has_workspaces() {
