@@ -788,3 +788,173 @@ fn jump_to_with_remounted_inner_lazy_grid_preserves_restored_offset() {
         scroll_offset_of(&root)
     );
 }
+
+#[test]
+fn scroll_insets_bottom_growth_keeps_bottom_pinned_scroller_at_end() {
+    let mut typesetter = Typesetter::default();
+    let viewport = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 240.0,
+        height: 200.0,
+    };
+    let build = |rows: usize, bottom: f32, anchor: bool| -> crate::view::View<()> {
+        let items: Vec<crate::view::View<()>> = (0..rows)
+            .map(|i| empty::<()>().min_size(240.0, 40.0).key(i))
+            .collect();
+        let scroller =
+            crate::view::scroll(Axis::Down, crate::view::column(items)).scroll_insets(0.0, bottom);
+        if anchor {
+            scroller.preserve_anchor().into()
+        } else {
+            scroller.into()
+        }
+    };
+
+    for anchor in [false, true] {
+        let mut gone = Vec::new();
+        let mut root = Node::new(build(10, 40.0, anchor));
+        root.allocate_root(viewport, &mut typesetter);
+        if let Shown::Scroll(scrolled) = &mut root.shown {
+            scrolled.offset = scrolled.most;
+        }
+        root.allocate_root(viewport, &mut typesetter);
+        assert!(
+            (scroll_offset_of(&root) - 240.0).abs() < 0.5,
+            "anchor={anchor}: initial bottom offset should be 240.0, got {}",
+            scroll_offset_of(&root)
+        );
+
+        // Growing bottom inset from 40 -> 100 increases most from 240 -> 300; stay pinned at end.
+        root.update(build(10, 100.0, anchor), &mut gone);
+        root.allocate_root(viewport, &mut typesetter);
+        assert!(
+            (scroll_offset_of(&root) - 300.0).abs() < 0.5,
+            "anchor={anchor}: bottom inset growth must keep scroller pinned to new most 300.0, got {}",
+            scroll_offset_of(&root)
+        );
+
+        // Shrinking bottom inset 100 -> 40 while adding two 40 px rows (length 520, most 320).
+        root.update(build(12, 40.0, anchor), &mut gone);
+        root.allocate_root(viewport, &mut typesetter);
+        assert!(
+            (scroll_offset_of(&root) - 320.0).abs() < 0.5,
+            "anchor={anchor}: bottom inset change with content growth must stay pinned at 320.0, got {}",
+            scroll_offset_of(&root)
+        );
+
+        // Adding another row with unchanged bottom inset must not auto-jump to bottom.
+        root.update(build(13, 40.0, anchor), &mut gone);
+        root.allocate_root(viewport, &mut typesetter);
+        assert!(
+            (scroll_offset_of(&root) - 320.0).abs() < 0.5,
+            "anchor={anchor}: unchanged inset must not auto-scroll on appended content, got {}",
+            scroll_offset_of(&root)
+        );
+    }
+}
+
+#[test]
+fn scroll_insets_bottom_growth_preserves_scrolled_up_and_short_offsets() {
+    let mut typesetter = Typesetter::default();
+    let viewport = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 240.0,
+        height: 200.0,
+    };
+    let build = |rows: usize, bottom: f32| -> crate::view::View<()> {
+        let items: Vec<crate::view::View<()>> = (0..rows)
+            .map(|i| empty::<()>().min_size(240.0, 40.0).key(i))
+            .collect();
+        crate::view::scroll(Axis::Down, crate::view::column(items))
+            .scroll_insets(0.0, bottom)
+            .into()
+    };
+
+    // Scrolled partway up: growing bottom inset must not snap to bottom.
+    let mut gone = Vec::new();
+    let mut root = Node::new(build(10, 40.0));
+    root.allocate_root(viewport, &mut typesetter);
+    if let Shown::Scroll(scrolled) = &mut root.shown {
+        scrolled.offset = 80.0;
+    }
+    root.allocate_root(viewport, &mut typesetter);
+    root.update(build(10, 120.0), &mut gone);
+    root.allocate_root(viewport, &mut typesetter);
+    assert!(
+        (scroll_offset_of(&root) - 80.0).abs() < 0.5,
+        "scrolled-up view must stay at 80.0 when bottom inset grows, got {}",
+        scroll_offset_of(&root)
+    );
+
+    // Initially non-overflowing view (120 + 40 = 160 <= 200): growing bottom inset to 120
+    // (total 240, most = 40) must keep offset at 0.0 rather than jumping away from top.
+    let mut short = Node::new(build(3, 40.0));
+    short.allocate_root(viewport, &mut typesetter);
+    assert_eq!(scroll_offset_of(&short), 0.0);
+    short.update(build(3, 120.0), &mut gone);
+    short.allocate_root(viewport, &mut typesetter);
+    assert_eq!(
+        scroll_offset_of(&short),
+        0.0,
+        "previously non-overflowing view must remain at top when bottom inset grows"
+    );
+}
+
+#[test]
+fn scroll_insets_bottom_growth_keeps_bottom_pinned_lazy_list_at_end() {
+    let mut typesetter = Typesetter::default();
+    let viewport = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 240.0,
+        height: 200.0,
+    };
+    let build = |bottom: f32| -> crate::view::View<()> {
+        let list = lazy_list(15, 24.0, |at| empty::<()>().min_size(240.0, 40.0).key(at));
+        crate::view::scroll(Axis::Down, list)
+            .scroll_insets(0.0, bottom)
+            .into()
+    };
+
+    let mut gone = Vec::new();
+    let mut root = Node::new(build(40.0));
+    root.allocate_root(viewport, &mut typesetter);
+    let initial_most = match &mut root.shown {
+        Shown::Scroll(scrolled) => {
+            scrolled.offset = scrolled.most;
+            scrolled.most
+        }
+        _ => unreachable!("scroll root"),
+    };
+    root.allocate_root(viewport, &mut typesetter);
+    // Re-pin after bottom rows materialize and converge to their real 40 px height.
+    if let Shown::Scroll(scrolled) = &mut root.shown {
+        assert!(scrolled.most >= initial_most);
+        scrolled.offset = scrolled.most;
+    }
+    root.allocate_root(viewport, &mut typesetter);
+    let pinned_before = match &root.shown {
+        Shown::Scroll(scrolled) => {
+            assert!((scrolled.offset - scrolled.most).abs() < 0.5);
+            scrolled.most
+        }
+        _ => unreachable!("scroll root"),
+    };
+
+    root.update(build(100.0), &mut gone);
+    root.allocate_root(viewport, &mut typesetter);
+    let (offset_after, most_after) = match &root.shown {
+        Shown::Scroll(scrolled) => (scrolled.offset, scrolled.most),
+        _ => unreachable!("scroll root"),
+    };
+    assert!(
+        most_after >= pinned_before + 59.5,
+        "most must grow by 60 px: before={pinned_before} after={most_after}"
+    );
+    assert!(
+        (offset_after - most_after).abs() < 0.5,
+        "bottom-pinned lazy list must stay pinned to converged most={most_after}, got {offset_after}"
+    );
+}
