@@ -456,6 +456,29 @@ fn draw(
     Ok(texture)
 }
 
+fn picture_elements(
+    renderer: &mut Renderer,
+    assets: &Assets,
+    look: (&Look, &Typesetter),
+    window: &mut Window,
+    blocked: bool,
+    size: Size<i32, Logical>,
+) -> Vec<OutputElement> {
+    let frame = window.frame();
+    let pose = Pose {
+        frame: Rectangle::new(frame.loc.to_f64(), size.to_f64()),
+        ..window.rest_pose()
+    };
+    let place = Place {
+        origin: frame.loc,
+        scale: Scale::from(1.0),
+        area: None,
+    };
+    let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
+    painter.window(window, pose, f32::from(u8::from(blocked)));
+    painter.finished()
+}
+
 /// The window drawn whole, titlebar and all, scaled to fill `size`, with
 /// nothing around it, into `target`.
 ///
@@ -470,21 +493,29 @@ pub fn picture(
     size: Size<i32, Logical>,
     target: &Texture,
 ) -> Result<(), VulkanError> {
-    let frame = window.frame();
-    let pose = Pose {
-        frame: Rectangle::new(frame.loc.to_f64(), size.to_f64()),
-        ..window.rest_pose()
-    };
-    let place = Place {
-        origin: frame.loc,
-        scale: Scale::from(1.0),
-        area: None,
-    };
-    let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
-    painter.window(window, pose, f32::from(u8::from(blocked)));
-    let elements = painter.finished();
+    let elements = picture_elements(renderer, assets, look, window, blocked, size);
     let size: Size<i32, Physical> = (size.w, size.h).into();
     scene::draw_into(renderer, target, elements, size, Transform::Normal, CLEAR)?;
+    Ok(())
+}
+
+/// Records the window picture into the renderer's open run so internal
+/// thumbnails batch with the frame.
+///
+/// # Errors
+/// When the renderer cannot record into the target.
+pub fn record_picture(
+    renderer: &mut Renderer,
+    assets: &Assets,
+    look: (&Look, &Typesetter),
+    window: &mut Window,
+    blocked: bool,
+    size: Size<i32, Logical>,
+    target: &Texture,
+) -> Result<(), VulkanError> {
+    let elements = picture_elements(renderer, assets, look, window, blocked, size);
+    let size: Size<i32, Physical> = (size.w, size.h).into();
+    scene::record_into(renderer, target, elements, size, Transform::Normal, CLEAR)?;
     Ok(())
 }
 

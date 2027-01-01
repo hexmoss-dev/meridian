@@ -234,3 +234,244 @@ fn punch_out_backdrops_carves_floor_under_sidebar_while_keeping_foreground_and_c
         Some(Rectangle::new((18, 18).into(), (20, 20).into()))
     );
 }
+
+mod dmabuf_window {
+    use std::{
+        os::{
+            fd::{AsFd as _, OwnedFd},
+            unix::net::UnixStream,
+        },
+        sync::mpsc,
+        thread,
+    };
+
+    use meridian_kms::Format;
+    use wayland_client::{
+        Connection, Dispatch, Proxy, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{
+            wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_registry::WlRegistry,
+            wl_surface::WlSurface,
+        },
+    };
+    use wayland_protocols::{
+        wp::linux_dmabuf::zv1::client::{
+            zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
+            zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        },
+        xdg::shell::client::{
+            xdg_surface::{self, XdgSurface},
+            xdg_toplevel::XdgToplevel,
+            xdg_wm_base::{self, XdgWmBase},
+        },
+    };
+
+    #[derive(Default)]
+    struct Client;
+
+    impl Dispatch<WlRegistry, GlobalListContents> for Client {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: wayland_client::protocol::wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    macro_rules! noop_dispatch {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                impl Dispatch<$ty, ()> for Client {
+                    fn event(
+                        _: &mut Self,
+                        _: &$ty,
+                        _: <$ty as Proxy>::Event,
+                        (): &(),
+                        _: &Connection,
+                        _: &QueueHandle<Self>,
+                    ) {
+                    }
+                }
+            )+
+        };
+    }
+
+    noop_dispatch!(
+        WlCompositor,
+        WlSurface,
+        WlBuffer,
+        XdgToplevel,
+        ZwpLinuxDmabufV1,
+        ZwpLinuxBufferParamsV1,
+    );
+
+    impl Dispatch<XdgWmBase, ()> for Client {
+        fn event(
+            _: &mut Self,
+            wm: &XdgWmBase,
+            event: xdg_wm_base::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                wm.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<XdgSurface, ()> for Client {
+        fn event(
+            _: &mut Self,
+            surface: &XdgSurface,
+            event: xdg_surface::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                surface.ack_configure(serial);
+            }
+        }
+    }
+
+    pub(super) fn spawn(
+        client_end: UnixStream,
+        fd: OwnedFd,
+        (stride, offset): (u32, u32),
+        format: Format,
+    ) -> (mpsc::Sender<()>, thread::JoinHandle<()>) {
+        let (go_tx, go_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let conn = Connection::from_socket(client_end).expect("connect");
+            let (globals, mut queue) = registry_queue_init::<Client>(&conn).expect("init");
+            let qh = queue.handle();
+            let comp: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("comp");
+            let wm: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("wm");
+            let dmabuf_mgr: ZwpLinuxDmabufV1 = globals.bind(&qh, 2..=4, ()).expect("dmabuf");
+
+            let surface = comp.create_surface(&qh, ());
+            let xdg_surface = wm.get_xdg_surface(&surface, &qh, ());
+            let toplevel = xdg_surface.get_toplevel(&qh, ());
+            surface.commit();
+            queue.roundtrip(&mut Client).expect("configure");
+
+            let params = dmabuf_mgr.create_params(&qh, ());
+            params.add(
+                fd.as_fd(),
+                0,
+                offset,
+                stride,
+                (format.modifier >> 32) as u32,
+                format.modifier as u32,
+            );
+            let buffer = params.create_immed(
+                64,
+                64,
+                format.fourcc,
+                zwp_linux_buffer_params_v1::Flags::empty(),
+                &qh,
+                (),
+            );
+            params.destroy();
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, 64, 64);
+            surface.commit();
+            queue.roundtrip(&mut Client).expect("map");
+
+            let _ = go_rx.recv();
+            drop((buffer, toplevel, xdg_surface, surface));
+        });
+        (go_tx, worker)
+    }
+}
+
+#[test]
+fn draw_picture_texture_batches_dmabuf_window_into_open_run() {
+    use std::os::unix::net::UnixStream;
+
+    use crate::handlers::tests::{headless_state, turn_until};
+
+    let (mut event_loop, mut state) = headless_state(1, (320, 240), false);
+    let Some(dmabuf) = state.backend.gpu_mut().picture_buffer((64, 64).into()) else {
+        return;
+    };
+    let target = state
+        .backend
+        .gpu_mut()
+        .target(&dmabuf)
+        .expect("import dmabuf target");
+    let paint = vec![Element::new(
+        Id::new(),
+        Rectangle::from_size((64, 64).into()),
+        Draw::Solid([1.0, 0.0, 0.0, 1.0]),
+    )];
+    let ended = scene::draw_into(
+        &mut state.backend.gpu_mut().renderer,
+        &target,
+        paint,
+        (64, 64).into(),
+        Transform::Normal,
+        [0.0; 4],
+    )
+    .expect("paint dmabuf");
+    ended.wait(None).expect("wait paint");
+    drop(target);
+
+    let plane = dmabuf.planes().first().expect("plane");
+    let fd = plane.fd.try_clone().expect("clone plane fd");
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (go_tx, worker) = dmabuf_window::spawn(
+        client_end,
+        fd,
+        (plane.stride, plane.offset),
+        dmabuf.format(),
+    );
+
+    turn_until(&mut state, &mut event_loop, |state| {
+        state
+            .shell
+            .windows
+            .first()
+            .is_some_and(|window| window.mapped)
+    });
+    let id = state.shell.windows[0].id;
+    state.backend.gpu_mut().renderer.flush().expect("flush");
+    state.backend.gpu_mut().renderer.cleanup();
+    let _ = state.backend.gpu_mut().renderer.take_gpu_runs();
+    assert!(!state.backend.gpu().renderer.running());
+
+    let mut thumb = None;
+    assert!(state.backend.gpu_mut().draw_picture_texture(
+        &mut state.shell,
+        id,
+        (64, 64).into(),
+        &mut thumb,
+    ));
+    assert!(
+        !state.backend.gpu().renderer.running(),
+        "draw_picture_texture must record into the open run without flushing per thumbnail"
+    );
+
+    state.backend.gpu_mut().renderer.flush().expect("flush");
+    let thumb_tex = thumb.expect("thumbnail texture");
+    let image = renderer::read(
+        &mut state.backend.gpu_mut().renderer,
+        &thumb_tex,
+        Rectangle::from_size((64, 64).into()),
+    )
+    .expect("read thumbnail");
+    let mid = ((32 * 64) + 32) * 4;
+    assert!(
+        image.pixels[mid] > 200 && image.pixels[mid + 1] < 30 && image.pixels[mid + 2] < 30,
+        "flushed thumbnail must contain the red dmabuf window, got {:?}",
+        &image.pixels[mid..mid + 4]
+    );
+
+    let _ = go_tx.send(());
+    worker.join().expect("worker");
+}

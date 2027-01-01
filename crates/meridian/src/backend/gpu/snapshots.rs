@@ -274,7 +274,7 @@ impl Gpu {
         let region = read_region(size)?;
         let texture =
             renderer::texture(&mut self.renderer, "window picture", (size.w, size.h)).ok()?;
-        self.draw_picture(shell, id, size, &texture)?;
+        self.draw_picture(shell, id, size, &texture, PictureSubmit::Batched)?;
         self.renderer.read(&texture, region).ok()
     }
 
@@ -396,29 +396,39 @@ impl Gpu {
         Ok((dmabuf, texture))
     }
 
-    /// Draws a window as it is, titlebar and all, `size` large into
-    /// `target`. The GPU may still be drawing when this returns; a client
-    /// reading the buffer waits for it.
-    pub fn draw_picture(
+    fn draw_picture(
         &mut self,
         shell: &mut Shell,
         id: WindowId,
         size: Size<i32, Logical>,
         target: &Texture,
+        submit: PictureSubmit,
     ) -> Option<()> {
         let blocked = shell.modal_child(id).is_some();
         let window = shell.windows.iter_mut().find(|window| window.id == id)?;
-        snapshot::picture(
-            &mut self.renderer,
-            &self.assets,
-            (&shell.desktop.look, &shell.typesetter),
-            window,
-            blocked,
-            size,
-            target,
-        )
-        .inspect_err(|error| warn_gpu("could not draw a picture of a window", error))
-        .ok()
+        let drawn = match submit {
+            PictureSubmit::Now => snapshot::picture(
+                &mut self.renderer,
+                &self.assets,
+                (&shell.desktop.look, &shell.typesetter),
+                window,
+                blocked,
+                size,
+                target,
+            ),
+            PictureSubmit::Batched => snapshot::record_picture(
+                &mut self.renderer,
+                &self.assets,
+                (&shell.desktop.look, &shell.typesetter),
+                window,
+                blocked,
+                size,
+                target,
+            ),
+        };
+        drawn
+            .inspect_err(|error| warn_gpu("could not draw a picture of a window", error))
+            .ok()
     }
 
     /// Draws a window as it is, titlebar and all, into a client's buffer.
@@ -433,7 +443,7 @@ impl Gpu {
             .target(dmabuf)
             .inspect_err(|error| warn_gpu("a picture's buffer cannot be drawn into", error))
             .ok()?;
-        self.draw_picture(shell, id, size, &target)
+        self.draw_picture(shell, id, size, &target, PictureSubmit::Now)
     }
 
     fn sized(
@@ -464,7 +474,10 @@ impl Gpu {
         texture: &mut Option<Texture>,
     ) -> bool {
         self.sized(texture, (size.w, size.h), "window picture")
-            .is_some_and(|texture| self.draw_picture(shell, id, size, &texture).is_some())
+            .is_some_and(|texture| {
+                self.draw_picture(shell, id, size, &texture, PictureSubmit::Batched)
+                    .is_some()
+            })
     }
 
     /// Draws a workspace as an output shows it, its windows at rest, into
@@ -680,6 +693,12 @@ fn read_region(size: Size<i32, Logical>) -> Option<Region> {
         width,
         height,
     })
+}
+
+#[derive(Clone, Copy)]
+enum PictureSubmit {
+    Now,
+    Batched,
 }
 
 // Bounds client-controlled wl_shm pixel copies before CPU allocation (covers
