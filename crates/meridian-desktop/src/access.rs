@@ -424,7 +424,10 @@ fn app_id_for_process(process: &Path, host: Option<&HostInstanceContext<'_>>) ->
     verify_host_flatpak_instance(&info, host).then_some(info.app_id)
 }
 
-fn unescape_systemd_unit(escaped: &str) -> String {
+/// Decodes `\xHH` byte escapes used in systemd unit and scope names,
+/// returning `escaped` unchanged if the decoded bytes are not valid UTF-8.
+#[must_use]
+pub fn unescape_systemd_unit(escaped: &str) -> String {
     let bytes = escaped.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -553,6 +556,23 @@ fn uid_owns_active_seat(uid: u32, seats_dir: &Path, sessions_dir: &Path) -> bool
         }
     }
     false
+}
+
+/// The parent process ID of `pid` from `/proc/<pid>/stat`, when readable.
+#[must_use]
+pub fn parent_pid(pid: i32) -> Option<i32> {
+    if pid <= 0 {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parent_pid_in(&stat)
+}
+
+fn parent_pid_in(stat: &str) -> Option<i32> {
+    // The process name in parentheses may hold spaces or parentheses, so the
+    // fields following it begin after the last closing parenthesis.
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// The callers asked about, each with whether it left the bus meanwhile:

@@ -320,7 +320,8 @@ impl Ssh {
         let Ok(peer) = rustix::net::sockopt::socket_peercred(&stream) else {
             return;
         };
-        let parent = parent_of(rustix::process::Pid::as_raw(Some(peer.pid)));
+        let parent =
+            meridian_desktop::access::parent_pid(rustix::process::Pid::as_raw(Some(peer.pid)));
         let for_load = self
             .load
             .borrow()
@@ -513,13 +514,6 @@ fn askpass_program() -> PathBuf {
         Some(path) => PathBuf::from(path),
         None => program,
     }
-}
-
-fn parent_of(pid: i32) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name, in parentheses, may hold anything.
-    let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(1)?.parse().ok()
 }
 
 #[cfg(test)]

@@ -361,7 +361,7 @@ fn rename(sender: &Sender<Shown>, name: String) {
         };
         if let Err(error) = call("SetPrettyHostname", name.clone()).await {
             tracing::warn!("hostnamed did not rename the device to {name:?}: {error}");
-            if !bus::is_dismissed(&error) {
+            if !meridian_loop::bus::is_polkit_dismissed(&error) {
                 sender.send(Shown::Toast(tr!("could-not-rename-device")));
             }
             return;
@@ -371,7 +371,7 @@ fn rename(sender: &Sender<Shown>, name: String) {
             && let Err(error) = call("SetStaticHostname", network.clone()).await
         {
             tracing::warn!("hostnamed did not set the hostname {network:?}: {error}");
-            if !bus::is_dismissed(&error) {
+            if !meridian_loop::bus::is_polkit_dismissed(&error) {
                 sender.send(Shown::Toast(tr!("could-not-rename-device")));
             }
         }

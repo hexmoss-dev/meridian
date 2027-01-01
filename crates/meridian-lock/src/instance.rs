@@ -4,10 +4,8 @@
 
 use zbus::{
     Connection,
-    fdo::{self, DBusProxy, RequestNameFlags},
+    fdo::{self, RequestNameFlags},
     message::Header,
-    names::{BusName, UniqueName},
-    proxy::CacheProperties,
 };
 
 const NAME: &str = "org.hexmoss.meridian.Lock";
@@ -108,38 +106,6 @@ struct Lock {
     is_sandboxed: fn(u32) -> bool,
 }
 
-async fn require_unsandboxed(
-    connection: &Connection,
-    header: &Header<'_>,
-    is_sandboxed: fn(u32) -> bool,
-) -> fdo::Result<()> {
-    let sender = header
-        .sender()
-        .map(UniqueName::as_str)
-        .filter(|sender| !sender.is_empty())
-        .ok_or_else(|| fdo::Error::AccessDenied("missing bus sender".to_owned()))?;
-    let name = BusName::try_from(sender)
-        .map_err(|error| fdo::Error::AccessDenied(format!("invalid bus sender: {error}")))?;
-    let dbus = DBusProxy::builder(connection)
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await
-        .map_err(|error| fdo::Error::AccessDenied(format!("cannot verify caller: {error}")))?;
-    let pid = dbus
-        .get_connection_unix_process_id(name)
-        .await
-        .map_err(|error| fdo::Error::AccessDenied(format!("cannot identify caller: {error}")))?;
-    let sandboxed = meridian_loop::off_thread(move || is_sandboxed(pid))
-        .await
-        .unwrap_or(true);
-    if sandboxed {
-        return Err(fdo::Error::AccessDenied(
-            "sandboxed callers are not permitted".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 #[zbus::interface(name = "org.hexmoss.meridian.Lock")]
 impl Lock {
     /// Locks the session, answering once it is unlocked.
@@ -148,7 +114,7 @@ impl Lock {
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
-        require_unsandboxed(connection, &header, self.is_sandboxed).await?;
+        meridian_loop::bus::require_unsandboxed(connection, &header, self.is_sandboxed).await?;
         self.ask(Asked::Lock).await
     }
 
@@ -159,7 +125,7 @@ impl Lock {
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
-        require_unsandboxed(connection, &header, self.is_sandboxed).await?;
+        meridian_loop::bus::require_unsandboxed(connection, &header, self.is_sandboxed).await?;
         self.ask(Asked::Daemon).await
     }
 }

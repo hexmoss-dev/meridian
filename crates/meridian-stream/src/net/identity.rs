@@ -4,7 +4,7 @@
 
 use std::{io, path::PathBuf};
 
-use meridian_paired::{List, Machine, make_private_directory, write_private};
+use meridian_paired::{List, Machine, make_private_directory};
 use zeroize::Zeroizing;
 
 use super::secure;
@@ -56,7 +56,12 @@ impl Identity {
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let made = secure::new_key()?;
-                write_private(&path, &made).map_err(|error| IdentityError::Files(path, error))?;
+                meridian_files::write_whole(
+                    &path,
+                    &made,
+                    meridian_files::WriteOptions::PRIVATE_SYNCED,
+                )
+                .map_err(|error| IdentityError::Files(path, error))?;
                 made
             }
             Err(error) => return Err(IdentityError::Files(path, error)),

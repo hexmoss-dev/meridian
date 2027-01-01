@@ -128,7 +128,7 @@ impl State {
         if !self.shell.desktop.behaviour.swallow_terminals || window.parent().is_some() {
             return None;
         }
-        let mut pid = parent_pid(self.app_pid(window)?)?;
+        let mut pid = meridian_desktop::access::parent_pid(self.app_pid(window)?)?;
         for _ in 0..ANCESTORS {
             if pid <= 1 {
                 return None;
@@ -156,7 +156,7 @@ impl State {
                     _ => self.focused().filter(|focused| terminals.contains(focused)),
                 };
             }
-            pid = parent_pid(pid)?;
+            pid = meridian_desktop::access::parent_pid(pid)?;
         }
         None
     }
@@ -382,14 +382,6 @@ fn has_terminal_category(entry: &meridian_desktop::KeyFile) -> bool {
                 .iter()
                 .any(|category| category == "TerminalEmulator")
         })
-}
-
-fn parent_pid(pid: i32) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The program's name, in brackets, can hold anything but ends at the
-    // last one.
-    let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(1)?.parse().ok()
 }
 
 #[cfg(test)]

@@ -1859,14 +1859,15 @@ fn control_center_connectivity_tile_places_while_off_and_dims_disabled_icon() {
 
 #[test]
 fn control_center_connectivity_device_icons_match_device_kind() {
-    use crate::bar::control_center::connectivity::device_kind_icon;
+    use meridian_paired::DeviceKind;
 
-    assert_eq!(device_kind_icon("desktop"), "video-display-symbolic");
-    assert_eq!(device_kind_icon("laptop"), "computer-symbolic");
-    assert_eq!(device_kind_icon("tablet"), "tablet-symbolic");
-    assert_eq!(device_kind_icon("phone"), "phone-symbolic");
-    assert_eq!(device_kind_icon(""), "video-display-symbolic");
-    assert_eq!(device_kind_icon("unknown"), "video-display-symbolic");
+    let icon = |kind: &str| DeviceKind::parse(kind).unwrap_or_default().icon_name();
+    assert_eq!(icon("desktop"), "video-display-symbolic");
+    assert_eq!(icon("laptop"), "computer-symbolic");
+    assert_eq!(icon("tablet"), "tablet-symbolic");
+    assert_eq!(icon("phone"), "phone-symbolic");
+    assert_eq!(icon(""), "video-display-symbolic");
+    assert_eq!(icon("unknown"), "video-display-symbolic");
 }
 
 struct TopStripHarness {

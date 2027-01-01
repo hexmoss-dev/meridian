@@ -631,7 +631,7 @@ fn call(
             }
             Err(error) => {
                 tracing::warn!("timedated did not {method}: {error}");
-                if !bus::is_dismissed(&error) {
+                if !meridian_loop::bus::is_polkit_dismissed(&error) {
                     sender.send(Shown::Toast(failed));
                 }
             }
