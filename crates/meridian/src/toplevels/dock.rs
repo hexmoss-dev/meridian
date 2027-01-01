@@ -11,6 +11,7 @@ use std::{
     sync::Arc,
 };
 
+use calloop::{Interest, Mode, PostAction, RegistrationToken, generic::Generic};
 use wayland_server::{Client, DataInit, DisplayHandle, New, Resource, backend::ClientId};
 
 use super::{
@@ -52,13 +53,16 @@ pub struct Dock {
     icons: Vec<WindowIcon>,
     pending_previews: Vec<PendingPreview>,
     next_buffer: u32,
+    next_preview_watch: u64,
 }
 
 #[derive(Debug)]
 struct PendingPreview {
+    id: u64,
     window: WindowId,
     minimizations: u64,
     readback: meridian_vulkan::Readback,
+    watch: Option<RegistrationToken>,
 }
 
 #[derive(Debug)]
@@ -120,6 +124,12 @@ impl Dock {
     pub(crate) fn has_pending_previews(&self) -> bool {
         !self.pending_previews.is_empty()
     }
+
+    pub(crate) fn has_unwatched_pending_previews(&self) -> bool {
+        self.pending_previews
+            .iter()
+            .any(|item| item.watch.is_none())
+    }
 }
 
 impl State {
@@ -166,17 +176,85 @@ impl State {
         }
     }
 
+    fn unwatch_preview(&self, item: &mut PendingPreview) {
+        if let Some(token) = item.watch.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    fn clear_pending_previews(&mut self) {
+        let pending = std::mem::take(&mut self.dock.pending_previews);
+        for mut item in pending {
+            self.unwatch_preview(&mut item);
+        }
+    }
+
+    fn queue_pending_preview(
+        &mut self,
+        window: WindowId,
+        minimizations: u64,
+        readback: meridian_vulkan::Readback,
+    ) {
+        self.dock.next_preview_watch = self.dock.next_preview_watch.wrapping_add(1);
+        let id = self.dock.next_preview_watch;
+        let watch = readback
+            .sync_file()
+            .and_then(|fence| fence.try_clone_to_owned().ok())
+            .and_then(|fence| {
+                self.loop_handle
+                    .insert_source(
+                        Generic::new(fence, Interest::READ, Mode::OneShot),
+                        move |_, _, state| {
+                            state.preview_fence_signaled(id);
+                            Ok(PostAction::Remove)
+                        },
+                    )
+                    .inspect_err(|error| {
+                        tracing::warn!("cannot watch dock preview readback fence: {error}");
+                    })
+                    .ok()
+            });
+        self.dock.pending_previews.push(PendingPreview {
+            id,
+            window,
+            minimizations,
+            readback,
+            watch,
+        });
+    }
+
+    fn preview_fence_signaled(&mut self, id: u64) {
+        if let Some(item) = self
+            .dock
+            .pending_previews
+            .iter_mut()
+            .find(|item| item.id == id)
+        {
+            // Calloop removes this OneShot source via PostAction::Remove.
+            item.watch = None;
+        }
+        self.publish_dock();
+        if !self.dock.has_pending_previews() {
+            self.publish_toplevels();
+        }
+        self.backend.gpu_mut().renderer.cleanup();
+        if self.keeps_moving() {
+            self.queue_frame();
+        }
+        self.flush();
+    }
+
     fn poll_pending_previews(&mut self) {
         if self.dock.pending_previews.is_empty() {
             return;
         }
         if self.dock.icons.is_empty() || self.backend.gpu().renderer.device_lost() {
-            self.dock.pending_previews.clear();
+            self.clear_pending_previews();
             return;
         }
         let kept_out = self.shell.kept_out();
         let pending = std::mem::take(&mut self.dock.pending_previews);
-        for item in pending {
+        for mut item in pending {
             let subscribed = self
                 .dock
                 .icons
@@ -188,10 +266,12 @@ impl State {
                     window.minimized && window.minimizations == item.minimizations
                 });
             if !active {
+                self.unwatch_preview(&mut item);
                 continue;
             }
             match item.readback.ready() {
                 Ok(true) => {
+                    self.unwatch_preview(&mut item);
                     if let Some(preview) =
                         crate::backend::Gpu::finish_readback(&item.readback).map(Arc::new)
                     {
@@ -203,7 +283,10 @@ impl State {
                     }
                 }
                 Ok(false) => self.dock.pending_previews.push(item),
-                Err(_) => self.mark_previewed(item.window, item.minimizations),
+                Err(_) => {
+                    self.unwatch_preview(&mut item);
+                    self.mark_previewed(item.window, item.minimizations);
+                }
             }
         }
     }
@@ -308,11 +391,7 @@ impl State {
                 }
             }
             Ok(false) => {
-                self.dock.pending_previews.push(PendingPreview {
-                    window: window_icon.window,
-                    minimizations,
-                    readback,
-                });
+                self.queue_pending_preview(window_icon.window, minimizations, readback);
             }
             Err(_) => window_icon.previewed = minimizations,
         }
@@ -614,7 +693,14 @@ impl State {
     }
 
     pub(crate) fn take_preview(&mut self, id: WindowId) {
-        self.dock.pending_previews.retain(|item| item.window != id);
+        let pending = std::mem::take(&mut self.dock.pending_previews);
+        for mut item in pending {
+            if item.window == id {
+                self.unwatch_preview(&mut item);
+            } else {
+                self.dock.pending_previews.push(item);
+            }
+        }
         if let Some(window) = self.shell.window_mut(id) {
             window.minimizations += 1;
             window.preview = None;

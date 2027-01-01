@@ -539,17 +539,132 @@ fn publish_dock_delivers_glass_lamp_preview_before_minimized_handle_and_prunes_p
     let readback = state
         .start_preview_readback(green_id, (64, 64).into())
         .expect("started readback");
-    state.dock.pending_previews.push(super::PendingPreview {
-        window: green_id,
-        minimizations: 99,
-        readback,
-    });
+    state.queue_pending_preview(green_id, 99, readback);
     assert!(state.dock.has_pending_previews());
     state.take_preview(green_id);
     assert!(
         !state.dock.has_pending_previews(),
         "take_preview must prune stale pending readbacks for that window"
     );
+
+    drop((state, event_loop));
+    dock_thread.join().expect("dock client");
+}
+
+#[test]
+fn pending_preview_does_not_schedule_frame_polling_and_wakes_on_sync_file() {
+    use std::time::{Duration, Instant};
+
+    let (mut event_loop, mut state) = headless_state(1, (800, 600), false);
+    state.shell.desktop.live_previews = false;
+    let _green = spawn_shm_window(&mut state, (300, 200), None, 0xFF60_C030);
+    turn_until(&mut state, &mut event_loop, |state| {
+        state
+            .shell
+            .windows
+            .first()
+            .is_some_and(|window| window.mapped)
+    });
+    let green_id = state.shell.windows[0].id;
+    let (events, dock_thread) = spawn_icon_client(&mut state);
+
+    state.queue_frame();
+    turn_until(&mut state, &mut event_loop, |state| {
+        !state.dock.icons.is_empty()
+    });
+    // Drain any initial animations/frames so only a pending preview could keep
+    // frames running.
+    state.clear_scheduled_frame();
+
+    state.set_minimized(green_id, true);
+    let minimizations = state.shell.window(green_id).expect("window").minimizations;
+    let readback = state
+        .start_preview_readback(green_id, (64, 64).into())
+        .expect("start preview readback");
+    if readback.sync_file().is_none() {
+        drop((state, event_loop));
+        dock_thread.join().expect("dock client");
+        return;
+    }
+    state.queue_pending_preview(green_id, minimizations, readback);
+    assert!(state.dock.has_pending_previews());
+    assert!(
+        !state.dock.has_unwatched_pending_previews(),
+        "pending preview with sync_file must register a calloop watch"
+    );
+    // Once the GPU work completes and cleanup clears `running`, a watched
+    // pending preview alone must not force keeps_moving() to schedule frames.
+    while !state.dock.pending_previews[0]
+        .readback
+        .ready()
+        .expect("ready")
+    {
+        std::thread::yield_now();
+    }
+    state.backend.gpu_mut().renderer.cleanup();
+    assert!(
+        !state.keeps_moving(),
+        "watched pending preview must not keep frame polling active in keeps_moving()"
+    );
+
+    // Without calling queue_frame() or frame(), dispatching the event loop alone
+    // must wake on the readback sync_file, harvest window.preview, and deliver
+    // Preview before Minimized.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        event_loop
+            .dispatch(Some(Duration::from_millis(10)), &mut state)
+            .expect("dispatch");
+        let log = events.lock().unwrap();
+        if log
+            .iter()
+            .any(|event| matches!(event, DockEvent::Preview { .. }))
+            && log.contains(&DockEvent::Minimized)
+        {
+            break;
+        }
+    }
+    let log = events.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .any(|event| matches!(event, DockEvent::Preview { .. }))
+            && log.contains(&DockEvent::Minimized),
+        "calloop sync_file watch must harvest and deliver Preview + Minimized without frame polling, saw {log:?}"
+    );
+    let preview_pos = log
+        .iter()
+        .position(|event| matches!(event, DockEvent::Preview { .. }))
+        .expect("preview");
+    let minimized_pos = log
+        .iter()
+        .position(|event| *event == DockEvent::Minimized)
+        .expect("minimized");
+    assert!(
+        preview_pos < minimized_pos,
+        "Preview must arrive before Minimized, saw {log:?}"
+    );
+    assert!(!state.dock.has_pending_previews());
+
+    // An unwatched pending preview (fallback when sync_file is unavailable) must
+    // still keep keeps_moving() true so polling drains it.
+    let fallback = state
+        .start_preview_readback(green_id, (64, 64).into())
+        .expect("fallback readback");
+    while !fallback.ready().expect("ready") {
+        std::thread::yield_now();
+    }
+    state.backend.gpu_mut().renderer.cleanup();
+    state.dock.pending_previews.push(super::PendingPreview {
+        id: 999,
+        window: green_id,
+        minimizations: minimizations + 1,
+        readback: fallback,
+        watch: None,
+    });
+    assert!(state.dock.has_unwatched_pending_previews());
+    assert!(state.keeps_moving());
+    state.take_preview(green_id);
+    assert!(!state.dock.has_pending_previews());
 
     drop((state, event_loop));
     dock_thread.join().expect("dock client");

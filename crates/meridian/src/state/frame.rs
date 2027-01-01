@@ -98,7 +98,7 @@ impl State {
             .unwrap_or(FRAME)
     }
 
-    fn keeps_moving(&self) -> bool {
+    pub(crate) fn keeps_moving(&self) -> bool {
         if self.backend.gpu().renderer.device_lost() {
             return false;
         }
@@ -111,7 +111,7 @@ impl State {
             || self.shell.performance.panel.is_some()
             || self.shell.cursor.animated()
             || self.backend.gpu().renderer.running()
-            || self.dock.has_pending_previews()
+            || self.dock.has_unwatched_pending_previews()
             || !self.waits.windows.is_empty()
             || !self.waits.idle.is_empty()
     }
