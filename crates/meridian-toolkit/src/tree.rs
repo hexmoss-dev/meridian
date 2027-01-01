@@ -434,6 +434,7 @@ pub(crate) struct Node<M> {
     pub(crate) restless: bool,
     pub(crate) touched_within: bool,
     pub(crate) hover_told: bool,
+    pub(crate) pointer_told: bool,
     pub(crate) holds: Holds,
     pub(crate) shapes: Option<Box<Shapes>>,
     pub(crate) told_size: Option<(f32, f32)>,

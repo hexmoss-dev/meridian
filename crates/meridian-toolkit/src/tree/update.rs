@@ -145,6 +145,7 @@ impl<M> Node<M> {
             restless: false,
             touched_within: false,
             hover_told: false,
+            pointer_told: false,
             holds: Holds::default(),
             told_size: None,
             left_out,

@@ -1707,3 +1707,356 @@ fn shown_fading_surface_emits_fade_in_once_and_resets_on_hide_and_come_back() {
     drop(display);
     server.join().expect("server thread");
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoverMsg {
+    Bar(bool),
+    Anchor(bool),
+    Sibling(bool),
+    SubTrigger(bool),
+    Picked,
+    Dismissed,
+}
+
+fn take_turn<M: Clone + 'static>(
+    drawn_state: &mut crate::app::Drawn,
+    root: &mut crate::tree::Node<M>,
+    inputs: Vec<(crate::seat::Input, std::time::Instant)>,
+    now: std::time::Instant,
+) -> Vec<M> {
+    let showing = super::FakeShowing::new(inputs);
+    let mut gone = Vec::new();
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut told = Vec::new();
+    let mut wakes = Vec::new();
+    let mut clips = Vec::new();
+    let mut lifts = Vec::new();
+    let mut taking = None;
+    let mut more = false;
+    let mut felt = Vec::new();
+    let mut heard = crate::app::Heard {
+        now,
+        typesetter: &mut typesetter,
+        told: &mut told,
+        wakes: &mut wakes,
+        clips: &mut clips,
+        lifts: &mut lifts,
+        taking: &mut taking,
+        more: &mut more,
+        felt: &mut felt,
+    };
+    let _ = drawn_state.take(&showing, (root, &mut gone), None, false, &mut heard);
+    told
+}
+
+fn open_test_hover_popover(
+    display: &crate::display::Display,
+    window: &crate::surface::WindowSurface,
+) -> (
+    crate::tree::Node<HoverMsg>,
+    crate::app::Drawn,
+    meridian_canvas::NodeId,
+) {
+    use crate::{
+        WidgetInput, WidgetLayout,
+        app::{Drawn, Popup},
+        draw::drawn,
+        surface::Parent,
+        view::{Align, Side, empty},
+    };
+
+    let bar = crate::row![
+        empty()
+            .min_size(60.0, 40.0)
+            .on_hover(HoverMsg::Anchor)
+            .popover_on_press_lazy(
+                Side::Bottom,
+                || {
+                    empty()
+                        .min_size(80.0, 60.0)
+                        .on_hover(HoverMsg::SubTrigger)
+                        .on_press(HoverMsg::Picked)
+                        .popover_on_press_lazy(Side::Right, || empty().min_size(60.0, 40.0), None)
+                },
+                Some(HoverMsg::Dismissed),
+            ),
+        empty().min_size(60.0, 40.0).on_hover(HoverMsg::Sibling),
+    ]
+    .align(Align::Start, Align::Start)
+    .on_hover(HoverMsg::Bar);
+    let mut root = drawn(crate::overlay![bar].expand(), 240.0, 200.0);
+    let anchor = crate::input::id_of(&root.children[0].children[0]).expect("anchor id");
+    assert!(root.open_popover(anchor, false));
+    let popover = crate::app::drawn::popover(&mut root, anchor).expect("opened popover");
+    let mut drawn_state = Drawn::default();
+    drawn_state.popups.push(Popup::new(
+        anchor,
+        dummy_placement(),
+        popover,
+        (display, Parent::Window(window)),
+        None,
+        false,
+    ));
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    popover.root.allocate(
+        crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 80.0,
+            height: 60.0,
+        },
+        &mut typesetter,
+    );
+    crate::draw::unseen(&mut popover.root, &mut typesetter, &mut ids);
+    (root, drawn_state, anchor)
+}
+
+fn pointer_moved(
+    x: f32,
+    y: f32,
+    now: std::time::Instant,
+) -> (crate::seat::Input, std::time::Instant) {
+    (
+        crate::seat::Input::Moved {
+            by: crate::view::Finger::Pointer,
+            x,
+            y,
+        },
+        now,
+    )
+}
+
+fn escape_key(now: std::time::Instant) -> (crate::seat::Input, std::time::Instant) {
+    (
+        crate::seat::Input::Key(crate::view::Keystroke {
+            keysym: crate::view::Keysym::Escape,
+            plain: crate::view::Keysym::Escape,
+            text: String::new(),
+            modifiers: crate::view::Modifiers::default(),
+            pressed: true,
+            repeat: false,
+            keycode: 0,
+            latin_keysym: None,
+        }),
+        now,
+    )
+}
+
+#[test]
+fn anchored_popover_preserves_parent_hover_continuity_and_clears_on_leave_or_close() {
+    use std::time::Instant;
+
+    use crate::{
+        display::Display,
+        seat::Input,
+        surface::{Showing, WindowOptions, WindowSurface},
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, _grabs, server) = spawn_popup_stub_server();
+    let display = Display::from_socket(client).expect("display");
+    let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+    let now = Instant::now();
+    let (mut root, mut drawn_state, _) = open_test_hover_popover(&display, &window);
+
+    let entered = take_turn(
+        &mut drawn_state,
+        &mut root,
+        vec![pointer_moved(20.0, 20.0, now)],
+        now,
+    );
+    assert_eq!(entered, vec![HoverMsg::Bar(true), HoverMsg::Anchor(true)]);
+
+    // Move pointer directly from parent surface into the anchored popup.
+    drawn_state.popups[0]
+        .surface
+        .put_back(vec![pointer_moved(15.0, 15.0, now)]);
+    assert_eq!(
+        take_turn(&mut drawn_state, &mut root, vec![(Input::Left, now)], now),
+        vec![HoverMsg::SubTrigger(true)],
+        "moving into an anchored popover must not emit spurious on_hover(false) on bar or anchor"
+    );
+
+    // Move back from popup to sibling inside bar: bar stays hovered without flicker.
+    drawn_state.popups[0]
+        .surface
+        .put_back(vec![(Input::Left, now)]);
+    assert_eq!(
+        take_turn(
+            &mut drawn_state,
+            &mut root,
+            vec![pointer_moved(80.0, 20.0, now)],
+            now,
+        ),
+        vec![
+            HoverMsg::Sibling(true),
+            HoverMsg::SubTrigger(false),
+            HoverMsg::Anchor(false),
+        ]
+    );
+
+    // Re-enter popup from sibling, then leave popup outside bar.
+    drawn_state.popups[0]
+        .surface
+        .put_back(vec![pointer_moved(20.0, 20.0, now)]);
+    assert_eq!(
+        take_turn(&mut drawn_state, &mut root, vec![(Input::Left, now)], now),
+        vec![
+            HoverMsg::SubTrigger(true),
+            HoverMsg::Anchor(true),
+            HoverMsg::Sibling(false),
+        ]
+    );
+    drawn_state.popups[0]
+        .surface
+        .put_back(vec![(Input::Left, now)]);
+    assert_eq!(
+        take_turn(&mut drawn_state, &mut root, Vec::new(), now),
+        vec![
+            HoverMsg::SubTrigger(false),
+            HoverMsg::Bar(false),
+            HoverMsg::Anchor(false),
+        ]
+    );
+
+    // Re-enter popup, then close popup via Escape with pointer outside bar.
+    drawn_state.popups[0]
+        .surface
+        .put_back(vec![pointer_moved(20.0, 20.0, now)]);
+    assert_eq!(
+        take_turn(&mut drawn_state, &mut root, Vec::new(), now),
+        vec![
+            HoverMsg::SubTrigger(true),
+            HoverMsg::Bar(true),
+            HoverMsg::Anchor(true),
+        ]
+    );
+    drawn_state.popups[0]
+        .surface
+        .put_back(vec![escape_key(now)]);
+    assert_eq!(
+        take_turn(&mut drawn_state, &mut root, Vec::new(), now),
+        vec![
+            HoverMsg::Dismissed,
+            HoverMsg::Bar(false),
+            HoverMsg::Anchor(false),
+        ]
+    );
+
+    drop(drawn_state);
+    drop(window);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn nested_popup_and_desktop_leave_and_retire_maintain_accurate_parent_hover() {
+    use std::time::Instant;
+
+    use crate::{
+        app::Popup,
+        display::Display,
+        seat::Input,
+        surface::{Parent, Showing, WindowOptions, WindowSurface},
+        view::Finger,
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, _grabs, server) = spawn_popup_stub_server();
+    let display = Display::from_socket(client).expect("display");
+    let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+    let now = Instant::now();
+    let (mut root, mut drawn_state, anchor) = open_test_hover_popover(&display, &window);
+
+    // Leaving parent to desktop (popup never gets pointer) clears hover immediately.
+    let _ = take_turn(
+        &mut drawn_state,
+        &mut root,
+        vec![(
+            Input::Moved {
+                by: Finger::Pointer,
+                x: 20.0,
+                y: 20.0,
+            },
+            now,
+        )],
+        now,
+    );
+    assert_eq!(
+        take_turn(&mut drawn_state, &mut root, vec![(Input::Left, now)], now),
+        vec![HoverMsg::Bar(false), HoverMsg::Anchor(false)]
+    );
+
+    // Open a nested child popup inside the first popup and move pointer into it.
+    let parent_popover = crate::app::drawn::popover(&mut root, anchor).expect("parent popover");
+    let child_anchor = crate::input::id_of(&parent_popover.root).expect("child anchor");
+    assert!(parent_popover.root.open_popover(child_anchor, false));
+    let child_popover =
+        crate::app::drawn::popover(&mut parent_popover.root, child_anchor).expect("child popover");
+    let child_popup = Popup::new(
+        child_anchor,
+        dummy_placement(),
+        child_popover,
+        (&display, Parent::Popup(&drawn_state.popups[0].surface)),
+        None,
+        false,
+    );
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    child_popover.root.allocate(
+        crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 60.0,
+            height: 40.0,
+        },
+        &mut typesetter,
+    );
+    crate::draw::unseen(&mut child_popover.root, &mut typesetter, &mut ids);
+    drawn_state.popups[0].drawn.popups.push(child_popup);
+
+    drawn_state.popups[0].drawn.popups[0]
+        .surface
+        .put_back(vec![(
+            Input::Moved {
+                by: Finger::Pointer,
+                x: 10.0,
+                y: 10.0,
+            },
+            now,
+        )]);
+    assert_eq!(
+        take_turn(&mut drawn_state, &mut root, Vec::new(), now),
+        vec![
+            HoverMsg::SubTrigger(true),
+            HoverMsg::Bar(true),
+            HoverMsg::Anchor(true),
+        ],
+        "pointer inside nested child popup keeps both parent popup trigger and grandparent bar hovered"
+    );
+
+    // Retiring popups (as when a controlled popover unmounts) clears hover cleanly
+    // and requests another frame so visual hover state repaints immediately.
+    drawn_state.popups.clear();
+    let mut retired_told = Vec::new();
+    assert!(
+        drawn_state.sync_popup_hover_tree(&mut root, &mut retired_told),
+        "clearing retired popup hover must signal a redraw"
+    );
+    assert_eq!(
+        retired_told,
+        vec![HoverMsg::Bar(false), HoverMsg::Anchor(false)]
+    );
+    let mut steady_told = Vec::new();
+    assert!(
+        !drawn_state.sync_popup_hover_tree(&mut root, &mut steady_told),
+        "steady-state sync_popup_hover_tree must return false"
+    );
+    assert_eq!(steady_told, Vec::<HoverMsg>::new());
+
+    drop(drawn_state);
+    drop(window);
+    drop(display);
+    server.join().expect("server thread");
+}
