@@ -1,24 +1,40 @@
 //! Windows handed to other programs by a handle, for them to put their
 //! own dialogs over.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, protocol::wl_surface::WlSurface};
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exported_v2::{self, ZxdgExportedV2};
 
 use crate::display::{Display, dispatch_until};
 
+struct ExportedInner {
+    exported: Option<ZxdgExportedV2>,
+    handle: String,
+}
+
+impl Drop for ExportedInner {
+    fn drop(&mut self) {
+        if let Some(exported) = &self.exported {
+            exported.destroy();
+        }
+    }
+}
+
 /// A window handed out, by its handle while this is kept.
+///
+/// Cloning keeps the underlying `xdg-foreign` export alive until the last
+/// clone is dropped.
+#[derive(Clone)]
 #[must_use]
 pub struct Exported {
-    exported: ZxdgExportedV2,
-    handle: String,
+    inner: Arc<ExportedInner>,
 }
 
 impl fmt::Debug for Exported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Exported")
-            .field("handle", &self.handle)
+            .field("handle", &self.inner.handle)
             .finish_non_exhaustive()
     }
 }
@@ -27,13 +43,30 @@ impl Exported {
     /// Returns the opaque `xdg_foreign` handle string for parenting a portal or
     /// child window to this surface.
     pub fn handle(&self) -> &str {
-        &self.handle
+        &self.inner.handle
     }
-}
 
-impl Drop for Exported {
-    fn drop(&mut self) {
-        self.exported.destroy();
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn synthetic(handle: impl Into<String>) -> Self {
+        Self {
+            inner: Arc::new(ExportedInner {
+                exported: None,
+                handle: handle.into(),
+            }),
+        }
+    }
+
+    fn from_handle(exported: ZxdgExportedV2, handle: String) -> Option<Self> {
+        if handle.is_empty() {
+            exported.destroy();
+            return None;
+        }
+        Some(Self {
+            inner: Arc::new(ExportedInner {
+                exported: Some(exported),
+                handle,
+            }),
+        })
     }
 }
 
@@ -61,7 +94,12 @@ impl Display {
             exported.destroy();
             return None;
         }
-        handed.0.map(|handle| Exported { exported, handle })
+        if let Some(handle) = handed.0 {
+            Exported::from_handle(exported, handle)
+        } else {
+            exported.destroy();
+            None
+        }
     }
 }
 
@@ -81,3 +119,6 @@ impl Dispatch<ZxdgExportedV2, ()> for Handed {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

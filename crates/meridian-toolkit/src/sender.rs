@@ -16,6 +16,7 @@ use rustix::time::TimerfdTimerFlags;
 use crate::{
     clipboard::{ClipboardFiles, ClipboardImage},
     display::Display,
+    export::Exported,
     launch::LaunchError,
     view::Key,
 };
@@ -88,6 +89,7 @@ pub(crate) enum ToastCommand {
 pub(crate) type OnToast = Rc<dyn Fn(ToastCommand)>;
 pub(crate) type OnCloseWindow = Rc<dyn Fn(Key)>;
 pub(crate) type OnFullscreenWindow = Rc<dyn Fn(Key, bool)>;
+pub(crate) type OnExportWindow = Rc<dyn Fn(Option<Key>, Box<dyn FnOnce(Option<Exported>)>)>;
 
 #[derive(Default)]
 pub(crate) struct ClipboardPresence {
@@ -102,6 +104,7 @@ pub(crate) struct Asks {
     pub(crate) close: RefCell<Option<Rc<dyn Fn()>>>,
     pub(crate) close_window: RefCell<Option<OnCloseWindow>>,
     pub(crate) fullscreen_window: RefCell<Option<OnFullscreenWindow>>,
+    pub(crate) export_window: RefCell<Option<OnExportWindow>>,
     pub(crate) quit: RefCell<Option<Rc<dyn Fn()>>>,
     pub(crate) not_opened: RefCell<Option<NotOpened>>,
     pub(crate) toast: RefCell<Option<OnToast>>,
@@ -152,6 +155,7 @@ impl<M: 'static> Sender<M> {
                 close: RefCell::default(),
                 close_window: RefCell::default(),
                 fullscreen_window: RefCell::default(),
+                export_window: RefCell::default(),
                 quit: RefCell::default(),
                 not_opened: RefCell::default(),
                 toast: RefCell::default(),
@@ -304,6 +308,55 @@ impl<M> Sender<M> {
             handler(Key::of(key), fullscreen);
         } else {
             tracing::warn!("a component has no window to make fullscreen");
+        }
+    }
+
+    /// Exports the component's first visible window (an app's main window)
+    /// via `xdg-foreign` and delivers what `on_export` makes of the
+    /// [`Exported`] handle, or `None` when no window is open or the
+    /// compositor does not support `xdg-foreign`.
+    ///
+    /// Keep the returned [`Exported`] alive while an external dialog or
+    /// portal request uses its handle (XDG portals expect
+    /// `format!("wayland:{}", exported.handle())`); dropping the last clone
+    /// destroys the export.
+    pub fn export_window(&self, on_export: impl FnOnce(Option<Exported>) -> M + 'static)
+    where
+        M: 'static,
+    {
+        self.request_export_window(None, on_export);
+    }
+
+    /// Exports the window keyed `key` (or `"main"` for an app's main window)
+    /// via `xdg-foreign` and delivers what `on_export` makes of the
+    /// [`Exported`] handle, or `None` when no matching window is open or the
+    /// compositor does not support `xdg-foreign`.
+    pub fn export_window_on(
+        &self,
+        key: impl Hash,
+        on_export: impl FnOnce(Option<Exported>) -> M + 'static,
+    ) where
+        M: 'static,
+    {
+        self.request_export_window(Some(Key::of(key)), on_export);
+    }
+
+    fn request_export_window(
+        &self,
+        target: Option<Key>,
+        on_export: impl FnOnce(Option<Exported>) -> M + 'static,
+    ) where
+        M: 'static,
+    {
+        let deliver = Rc::clone(&self.deliver);
+        let handler = self.asks.export_window.borrow().clone();
+        if let Some(handler) = handler {
+            handler(
+                target,
+                Box::new(move |exported| deliver(on_export(exported))),
+            );
+        } else {
+            deliver(on_export(None));
         }
     }
 
@@ -818,3 +871,6 @@ impl fmt::Debug for Timer {
         f.debug_struct("Timer").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests;

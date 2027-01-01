@@ -291,6 +291,7 @@ pub use dialog::{
 };
 pub use display::{Display, DmabufFeedback, DmabufTranche, Error};
 pub use error::ArcError;
+pub use export::Exported;
 pub use fonts::{
     FontFamilyInfo, FontPickerRow, font_picker_row, monospace_font_families, system_font_families,
 };

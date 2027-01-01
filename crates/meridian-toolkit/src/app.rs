@@ -55,6 +55,7 @@ use crate::{
     access::{self, Request},
     display::Display,
     draw::Ids,
+    export::Exported,
     focus::{Clip, Focus, TextAction},
     haptics::Haptic,
     input::{Fingers, Lift},
@@ -489,6 +490,78 @@ fn install_fullscreen_handler<C: Component + 'static>(
         })));
 }
 
+fn find_export_surface<C: Component>(state: &State<C>, target: Option<Key>) -> Option<WlSurface> {
+    state.shown.iter().find_map(|shown| match &shown.surface {
+        Shell::Window { surface, .. }
+            if shown.leaving.is_none()
+                && !shown.hidden
+                && target.is_none_or(|key| shown.key == key) =>
+        {
+            Some(surface.wl_surface().clone())
+        }
+        _ => None,
+    })
+}
+
+fn export_on_idle<C: Component + 'static>(
+    weak: Weak<Runtime<C>>,
+    display: Display,
+    target: Option<Key>,
+    done: Box<dyn FnOnce(Option<Exported>)>,
+    retry_if_undescribed: bool,
+) {
+    meridian_loop::idle(move || {
+        let Some(runtime) = weak.upgrade() else {
+            return;
+        };
+        let (described, surface) = {
+            let state = runtime.state.borrow();
+            (state.described, find_export_surface(&state, target))
+        };
+        if !described && retry_if_undescribed {
+            schedule(&runtime);
+            export_on_idle(weak, display, target, done, false);
+            return;
+        }
+        let exported = surface.as_ref().and_then(|surface| display.export(surface));
+        done(exported);
+    });
+}
+
+fn install_export_window_handler<C: Component + 'static>(
+    sender: &Sender<C::Message>,
+    weak: &Weak<Runtime<C>>,
+    display: &Display,
+) {
+    let weak_export = Weak::clone(weak);
+    let display_export = display.clone();
+    sender
+        .asks()
+        .export_window
+        .replace(Some(Rc::new(move |target, done| {
+            if let Some(runtime) = weak_export.upgrade()
+                && let Ok(state) = runtime.state.try_borrow()
+                && state.described
+                && !runtime.scheduled.get()
+            {
+                let surface = find_export_surface(&state, target);
+                drop(state);
+                let exported = surface
+                    .as_ref()
+                    .and_then(|surface| display_export.export(surface));
+                done(exported);
+                return;
+            }
+            export_on_idle(
+                Weak::clone(&weak_export),
+                display_export.clone(),
+                target,
+                done,
+                true,
+            );
+        })));
+}
+
 impl<C: Component + 'static> Running<C> {
     /// Shows the component `build` makes, given what tells it messages,
     /// once the thread-default main context runs.
@@ -506,6 +579,7 @@ impl<C: Component + 'static> Running<C> {
             };
             sender.asks().display.replace(Some(display.clone()));
             install_fullscreen_handler(&sender, weak, display);
+            install_export_window_handler(&sender, weak, display);
             let component = build(sender.clone());
             let (asked, heard) = async_channel::unbounded();
             let weak = weak.clone();

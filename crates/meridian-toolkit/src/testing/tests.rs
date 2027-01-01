@@ -807,3 +807,169 @@ fn sender_clipboard_presence_reflects_seeded_and_copied_state() {
     driver.press("Copy Image");
     assert!(sender.has_clipboard_image());
 }
+
+#[derive(Clone)]
+enum ExportTestMsg {
+    ExportMain,
+    ExportKey(&'static str),
+    OpenAndExportInspector,
+    CloseInspector,
+    CloseMain,
+    Exported(&'static str, Option<crate::Exported>),
+}
+
+struct ExportTestApp {
+    sender: Sender<ExportTestMsg>,
+    inspector_open: bool,
+    received: Vec<(&'static str, Option<String>)>,
+}
+
+impl App for ExportTestApp {
+    type Message = ExportTestMsg;
+
+    fn update(&mut self, message: ExportTestMsg) {
+        match message {
+            ExportTestMsg::ExportMain => {
+                self.sender
+                    .export_window(|exported| ExportTestMsg::Exported("main", exported));
+            }
+            ExportTestMsg::ExportKey(key) => {
+                self.sender
+                    .export_window_on(key, move |exported| ExportTestMsg::Exported(key, exported));
+            }
+            ExportTestMsg::OpenAndExportInspector => {
+                self.inspector_open = true;
+                self.sender.export_window_on("inspector", |exported| {
+                    ExportTestMsg::Exported("inspector", exported)
+                });
+            }
+            ExportTestMsg::CloseInspector => self.inspector_open = false,
+            ExportTestMsg::CloseMain => self.sender.close(),
+            ExportTestMsg::Exported(tag, exported) => {
+                self.received
+                    .push((tag, exported.map(|handle| handle.handle().to_owned())));
+            }
+        }
+    }
+
+    fn body(&self, _: &Context) -> Body<ExportTestMsg> {
+        Body::page(Page::new(label("Main")).title("Main"))
+    }
+
+    fn windows(&self) -> Vec<crate::ExtraWindow<ExportTestMsg>> {
+        if !self.inspector_open {
+            return Vec::new();
+        }
+        vec![crate::ExtraWindow::new("inspector", "Inspector", |_| {
+            Body::page(Page::new(label("Inspector")).title("Inspector"))
+        })]
+    }
+}
+
+#[test]
+fn app_driver_exports_main_and_extra_windows_and_respects_overrides() {
+    let mut driver = AppDriver::new(|sender| ExportTestApp {
+        sender,
+        inspector_open: false,
+        received: Vec::new(),
+    });
+
+    driver.send(ExportTestMsg::ExportMain);
+    driver.send(ExportTestMsg::ExportKey("main"));
+    driver.send(ExportTestMsg::ExportKey("inspector"));
+    driver.send(ExportTestMsg::OpenAndExportInspector);
+
+    driver.set_export_handle("inspector", Some("insp-custom-7"));
+    driver.send(ExportTestMsg::ExportKey("inspector"));
+
+    driver.set_export_enabled(false);
+    driver.send(ExportTestMsg::ExportMain);
+    driver.set_export_enabled(true);
+
+    driver.send(ExportTestMsg::CloseInspector);
+    driver.send(ExportTestMsg::ExportKey("inspector"));
+
+    driver.send(ExportTestMsg::CloseMain);
+    driver.send(ExportTestMsg::ExportMain);
+
+    let received = driver.with(|app| app.received.clone());
+    assert_eq!(received.len(), 8);
+    assert!(
+        received[0].0 == "main"
+            && received[0]
+                .1
+                .as_deref()
+                .is_some_and(|handle| !handle.is_empty()),
+        "main export should return a non-empty synthetic handle: {:?}",
+        received[0]
+    );
+    assert!(
+        received[1].0 == "main"
+            && received[1]
+                .1
+                .as_deref()
+                .is_some_and(|handle| !handle.is_empty())
+            && received[1].1 != received[0].1,
+        "consecutive default exports should return distinct handles: {:?}",
+        &received[..2]
+    );
+    assert_eq!(received[2], ("inspector", None));
+    assert!(
+        received[3].0 == "inspector"
+            && received[3]
+                .1
+                .as_deref()
+                .is_some_and(|handle| !handle.is_empty()),
+        "newly opened extra window should export in the same update cycle: {:?}",
+        received[3]
+    );
+    assert_eq!(received[4], ("inspector", Some("insp-custom-7".to_owned())));
+    assert_eq!(received[5], ("main", None));
+    assert_eq!(received[6], ("inspector", None));
+    assert_eq!(received[7], ("main", None));
+}
+
+#[test]
+fn driver_layer_only_component_returns_none_for_window_export() {
+    use crate::surface::{LayerOptions, layer};
+
+    #[derive(Clone)]
+    enum Msg {
+        Export,
+        Got(Option<crate::Exported>),
+    }
+
+    struct LayerOnly {
+        sender: Sender<Msg>,
+        got: Vec<Option<String>>,
+    }
+
+    impl Component for LayerOnly {
+        type Message = Msg;
+
+        fn update(&mut self, message: Msg) {
+            match message {
+                Msg::Export => self.sender.export_window(Msg::Got),
+                Msg::Got(exported) => {
+                    self.got
+                        .push(exported.map(|handle| handle.handle().to_owned()));
+                }
+            }
+        }
+
+        fn view(&self, _: &Context) -> Vec<Surface<Msg>> {
+            vec![layer(
+                "bar",
+                LayerOptions::new().namespace("bar"),
+                label("Bar"),
+            )]
+        }
+    }
+
+    let mut driver = Driver::new(|sender| LayerOnly {
+        sender,
+        got: Vec::new(),
+    });
+    driver.send(Msg::Export);
+    assert_eq!(driver.with(|comp| comp.got.clone()), vec![None]);
+}

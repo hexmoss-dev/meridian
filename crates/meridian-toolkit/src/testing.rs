@@ -46,6 +46,7 @@ mod input;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -60,6 +61,7 @@ use crate::{
     app::{Component, Context},
     clipboard::{ClipboardFiles, ClipboardImage},
     draw::{Ids, unseen},
+    export::Exported,
     focus::Focus,
     input::Fingers,
     sender::{Command, Sender, Wake},
@@ -78,6 +80,8 @@ const ROUNDS: usize = 1000;
 const PICTURE_HEADER_LIMIT: u64 = 64 * 1024;
 /// Maximum post-allocate aspect-fit file picture sync rounds in tests.
 const MAX_ASPECT_SYNC_PASSES: usize = 4;
+
+type ExportAsk = (Option<Key>, Box<dyn FnOnce(Option<Exported>)>);
 
 /// A component run inside a test.
 pub struct Driver<C: Component> {
@@ -103,6 +107,10 @@ pub struct Driver<C: Component> {
     primary_text: Option<String>,
     clipboard_image: Option<ClipboardImage>,
     clipboard_files: Option<ClipboardFiles>,
+    pending_exports: Rc<RefCell<Vec<ExportAsk>>>,
+    export_enabled: bool,
+    export_handles: HashMap<Key, String>,
+    next_export_id: u64,
     handle_dirty: Rc<Cell<bool>>,
 }
 
@@ -159,6 +167,14 @@ impl<C: Component + 'static> Driver<C> {
         sender.asks().quit.replace(Some(Rc::new(move || {
             quit_flag.set(true);
         })));
+        let pending_exports: Rc<RefCell<Vec<ExportAsk>>> = Rc::default();
+        let exports_queue = Rc::clone(&pending_exports);
+        sender
+            .asks()
+            .export_window
+            .replace(Some(Rc::new(move |target, done| {
+                exports_queue.borrow_mut().push((target, done));
+            })));
         let component = build(sender.clone());
         let style = Style::new(component.choices(Choices::default()));
         let mut driver = Self {
@@ -184,6 +200,10 @@ impl<C: Component + 'static> Driver<C> {
             primary_text: None,
             clipboard_image: None,
             clipboard_files: None,
+            pending_exports,
+            export_enabled: true,
+            export_handles: HashMap::new(),
+            next_export_id: 0,
             handle_dirty: Rc::new(Cell::new(false)),
         };
         driver.settle();
@@ -330,6 +350,31 @@ impl<C: Component + 'static> Driver<C> {
     /// session with no app for it, so that what tells so can be tested.
     pub fn open_nothing(&mut self) {
         self.opens_nothing = true;
+    }
+
+    /// Controls whether [`Sender::export_window`] and [`Sender::export_window_on`]
+    /// yield synthetic [`Exported`] handles (`true`, default) or `None`
+    /// (`false`, simulating a compositor without `xdg-foreign`).
+    pub fn set_export_enabled(&mut self, enabled: bool) {
+        self.export_enabled = enabled;
+    }
+
+    /// Sets or clears a custom synthetic `xdg-foreign` handle returned when
+    /// exporting the window keyed `key`.
+    pub fn set_export_handle(
+        &mut self,
+        key: impl std::hash::Hash,
+        handle: Option<impl Into<String>>,
+    ) {
+        let key = Key::of(key);
+        match handle {
+            Some(handle) => {
+                self.export_handles.insert(key, handle.into());
+            }
+            None => {
+                self.export_handles.remove(&key);
+            }
+        }
     }
 
     /// Returns the last text copied via [`Sender::copy_text`] or seeded via
@@ -607,7 +652,8 @@ impl<C: Component + 'static> Driver<C> {
 
     fn drain_commands(&mut self) -> bool {
         let commands = std::mem::take(&mut *self.sender.asks().commands.borrow_mut());
-        if commands.is_empty() {
+        let exports = std::mem::take(&mut *self.pending_exports.borrow_mut());
+        if commands.is_empty() && exports.is_empty() {
             return false;
         }
         for command in commands {
@@ -669,7 +715,27 @@ impl<C: Component + 'static> Driver<C> {
                 Command::ReadClipboardFiles(done) => done(self.clipboard_files.clone()),
             }
         }
+        for (target, done) in exports {
+            let exported = self.resolve_driver_export(target);
+            done(exported);
+        }
         true
+    }
+
+    fn resolve_driver_export(&mut self, target: Option<Key>) -> Option<Exported> {
+        if !self.export_enabled {
+            return None;
+        }
+        let laid = self.surfaces.iter().find(|laid| {
+            laid.window_options.is_some() && target.is_none_or(|key| laid.key == key)
+        })?;
+        let handle = if let Some(custom) = self.export_handles.get(&laid.key) {
+            custom.clone()
+        } else {
+            self.next_export_id += 1;
+            format!("headless-export-{}", self.next_export_id)
+        };
+        Some(Exported::synthetic(handle))
     }
 
     fn apply_driver_resize(&mut self, target: Option<Key>, width: u32, height: u32) {

@@ -1034,3 +1034,132 @@ fn shm_slot_v20_uploads_in_place_and_releases_buffer() {
     })
     .expect("the thread's own loop");
 }
+
+#[derive(Clone)]
+enum ExportMsg {
+    ExportMain,
+    OpenAndExportTool,
+    ExportMissing,
+    CloseAll,
+    Got(&'static str, Option<meridian_toolkit::Exported>),
+}
+
+struct ExportComp {
+    sender: meridian_toolkit::Sender<ExportMsg>,
+    show_main: bool,
+    show_tool: bool,
+    results: Vec<(&'static str, Option<String>)>,
+}
+
+impl Component for ExportComp {
+    type Message = ExportMsg;
+
+    fn update(&mut self, msg: ExportMsg) {
+        match msg {
+            ExportMsg::ExportMain => {
+                self.sender
+                    .export_window(|exported| ExportMsg::Got("main", exported));
+            }
+            ExportMsg::OpenAndExportTool => {
+                self.show_tool = true;
+                self.sender
+                    .export_window_on("tool", |exported| ExportMsg::Got("tool", exported));
+            }
+            ExportMsg::ExportMissing => {
+                self.sender
+                    .export_window_on("absent", |exported| ExportMsg::Got("absent", exported));
+            }
+            ExportMsg::CloseAll => {
+                self.show_main = false;
+                self.show_tool = false;
+                self.sender
+                    .export_window(|exported| ExportMsg::Got("closed", exported));
+            }
+            ExportMsg::Got(tag, exported) => {
+                self.results
+                    .push((tag, exported.map(|handle| handle.handle().to_owned())));
+            }
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<ExportMsg>> {
+        let mut out = Vec::new();
+        if self.show_main {
+            out.push(window(
+                "main",
+                WindowOptions::new().title("Main").size(160, 120),
+                label("Main"),
+            ));
+        }
+        if self.show_tool {
+            out.push(window(
+                "tool",
+                WindowOptions::new().title("Tool").size(120, 90),
+                label("Tool"),
+            ));
+        }
+        out
+    }
+}
+
+#[test]
+fn sender_export_window_exports_live_windows_and_handles_missing() {
+    let session = Session::start();
+    crate::looping::on_loop(|| {
+        let display =
+            Display::from_socket(session.compositor().connect()).expect("the session's display");
+        let running = Running::new(&display, |sender| ExportComp {
+            sender,
+            show_main: true,
+            show_tool: false,
+            results: Vec::new(),
+        });
+        run_until("main window mapped", || {
+            !session.compositor().windows().is_empty()
+        });
+
+        running.sender().send(ExportMsg::ExportMain);
+        run_until("main window exported", || {
+            running.with(|comp| !comp.results.is_empty())
+        });
+
+        running.sender().send(ExportMsg::OpenAndExportTool);
+        run_until("tool window exported", || {
+            running.with(|comp| comp.results.len() >= 2)
+        });
+
+        running.sender().send(ExportMsg::ExportMissing);
+        run_until("missing export resolved", || {
+            running.with(|comp| comp.results.len() >= 3)
+        });
+
+        running.sender().send(ExportMsg::CloseAll);
+        run_until("closed export resolved", || {
+            running.with(|comp| comp.results.len() >= 4)
+        });
+
+        let results = running.with(|comp| comp.results.clone());
+        assert!(
+            results[0].0 == "main"
+                && results[0]
+                    .1
+                    .as_deref()
+                    .is_some_and(|handle| !handle.is_empty()),
+            "main export should yield a live handle: {:?}",
+            results[0]
+        );
+        assert!(
+            results[1].0 == "tool"
+                && results[1]
+                    .1
+                    .as_deref()
+                    .is_some_and(|handle| !handle.is_empty()),
+            "tool export should yield a live handle: {:?}",
+            results[1]
+        );
+        assert_ne!(results[0].1, results[1].1);
+        assert_eq!(results[2], ("absent", None));
+        assert_eq!(results[3], ("closed", None));
+    })
+    .expect("the thread's own loop");
+}

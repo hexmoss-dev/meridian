@@ -18,6 +18,8 @@ cargo run -p meridian-toolkit-book --bin guide-services
 
 Both functions return `Result<_, PortalError>`. An empty `Vec` from `files::open` or `None` from `files::save` means the person closed the chooser without picking a path.
 
+Built-in portal helpers (`files` and `wallpaper`) export and attach the active window handle automatically. When calling another XDG desktop portal directly over D-Bus, request an `Exported` handle with `Sender::export_window` or `Sender::export_window_on(key)` and pass `format!("wayland:{}", exported.handle())` as `parent_window` while keeping the `Exported` value alive.
+
 ## Clipboard
 
 `Sender` reads and writes the session clipboard directly without holding a `Display` reference.
