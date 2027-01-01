@@ -79,7 +79,12 @@ pub(crate) struct ToastAsk {
     pub(crate) action: Option<(String, Rc<dyn Fn()>)>,
 }
 
-pub(crate) type OnToast = Rc<dyn Fn(ToastAsk)>;
+pub(crate) enum ToastCommand {
+    Show(ToastAsk),
+    Clear(Option<Key>),
+}
+
+pub(crate) type OnToast = Rc<dyn Fn(ToastCommand)>;
 pub(crate) type OnCloseWindow = Rc<dyn Fn(Key)>;
 pub(crate) type OnFullscreenWindow = Rc<dyn Fn(Key, bool)>;
 
@@ -474,10 +479,26 @@ impl<M> Sender<M> {
         });
     }
 
+    /// Dismisses any active toast on the main window immediately (for example
+    /// on session transitions such as sign-out).
+    pub fn clear_toast(&self) {
+        self.send_toast(ToastCommand::Clear(None));
+    }
+
+    /// Dismisses any active toast on the secondary window keyed `key` (or the
+    /// main window when `key` matches `"main"`).
+    pub fn clear_toast_on(&self, key: impl Hash) {
+        self.send_toast(ToastCommand::Clear(Some(Key::of(key))));
+    }
+
     fn push_toast(&self, ask: ToastAsk) {
+        self.send_toast(ToastCommand::Show(ask));
+    }
+
+    fn send_toast(&self, command: ToastCommand) {
         let handler = self.asks.toast.borrow().clone();
         if let Some(handler) = handler {
-            handler(ask);
+            handler(command);
         } else {
             tracing::warn!("a component has no app window to show a toast on");
         }

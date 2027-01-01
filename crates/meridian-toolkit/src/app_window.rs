@@ -379,6 +379,10 @@ impl AppWindow {
         });
     }
 
+    pub(crate) fn clear_toast(&mut self) -> bool {
+        self.toast.take().is_some()
+    }
+
     /// The app's own `shortcuts`, listed after those every window has;
     /// overridden per frame when [`Body::shortcuts`] is set.
     #[must_use]

@@ -69,7 +69,7 @@ By default, an extra window is parented to the main window so auxiliary tool pal
 
 `Sender` provides window-targeted counterparts for toasts, fullscreen toggles, and closing:
 
-- `Sender::toast_on(key, text)` and `Sender::toast_action_on(key, text, label, message)` show a toast on the window matching `key` (or `"main"` for the main window).
+- `Sender::toast_on(key, text)`, `Sender::toast_action_on(key, text, label, message)`, and `Sender::clear_toast_on(key)` show or dismiss toasts on the window matching `key` (or `"main"` for the main window).
 - `Sender::fullscreen_window(key, fullscreen)` toggles fullscreen on a specific window.
 - `Sender::close_window(key)` closes a secondary window (or the main window when `key` is `"main"`).
 

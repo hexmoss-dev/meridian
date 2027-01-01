@@ -47,7 +47,7 @@ use crate::{
     app_window::{AppWindow, AppWindowMessage, Body, WindowGeometry},
     display::Display,
     portal,
-    sender::ToastAsk,
+    sender::ToastCommand,
     shortcuts::ShortcutSection,
     subscription::Subscription,
     surface::{WindowOptions, WindowState},
@@ -206,7 +206,7 @@ enum ChromeEvent {
     CloseMain,
     CloseExtra(Key),
     Made(Key, WlSurface),
-    Toast(ToastAsk),
+    Toast(ToastCommand),
 }
 
 pub(crate) struct Made {
@@ -577,6 +577,38 @@ impl<A: App> Windowed<A> {
             }
         }
     }
+
+    fn apply_toast_command(&mut self, main_key: Key, command: ToastCommand) -> bool {
+        match command {
+            ToastCommand::Show(ask) => match ask.target {
+                None => {
+                    self.window.show_toast(ask);
+                    true
+                }
+                Some(key) if key == main_key => {
+                    self.window.show_toast(ask);
+                    true
+                }
+                Some(key) => {
+                    if let Some(window) = self.extras.borrow_mut().get_mut(&key) {
+                        window.show_toast(ask);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            },
+            ToastCommand::Clear(target) => match target {
+                None => self.window.clear_toast(),
+                Some(key) if key == main_key => self.window.clear_toast(),
+                Some(key) => self
+                    .extras
+                    .borrow_mut()
+                    .get_mut(&key)
+                    .is_some_and(AppWindow::clear_toast),
+            },
+        }
+    }
 }
 
 impl<A: App> Component for Windowed<A> {
@@ -648,22 +680,9 @@ impl<A: App> Component for Windowed<A> {
                         }
                     }
                 }
-                ChromeEvent::Toast(ask) => match ask.target {
-                    None => {
-                        self.window.show_toast(ask);
-                        changed = true;
-                    }
-                    Some(key) if key == main_key => {
-                        self.window.show_toast(ask);
-                        changed = true;
-                    }
-                    Some(key) => {
-                        if let Some(window) = self.extras.borrow_mut().get_mut(&key) {
-                            window.show_toast(ask);
-                            changed = true;
-                        }
-                    }
-                },
+                ChromeEvent::Toast(command) => {
+                    changed |= self.apply_toast_command(main_key, command);
+                }
             }
         }
         if main_event && let Some(msg) = self.next_geometry_message() {
