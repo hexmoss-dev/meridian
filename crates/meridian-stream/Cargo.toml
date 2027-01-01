@@ -23,6 +23,9 @@ path = "src/serve_bin.rs"
 name = "meridian-uinput-helper"
 path = "src/uinput_helper.rs"
 
+[features]
+fuzzing = []
+
 [dependencies]
 ash.workspace = true
 async-channel.workspace = true

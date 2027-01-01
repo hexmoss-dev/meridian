@@ -73,6 +73,10 @@ pub fn split(line: &str) -> Vec<&str> {
 
 /// Reads a request; `windows` tells which windows a match picks, most
 /// recently focused first.
+///
+/// # Errors
+/// Returns [`ParseError`] when `words` is empty, names an unknown command, or
+/// has invalid arguments.
 pub fn parse(
     words: &[&str],
     windows: &dyn Fn(&WindowMatch) -> Vec<WindowId>,

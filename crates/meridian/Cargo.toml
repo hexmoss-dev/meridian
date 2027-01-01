@@ -19,6 +19,9 @@ path = "src/bin/meridian/main.rs"
 name = "meridian-compositor"
 path = "src/bin/meridian-compositor.rs"
 
+[features]
+fuzzing = []
+
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true
