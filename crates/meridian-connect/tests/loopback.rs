@@ -1737,3 +1737,142 @@ fn silent_connection_drops_after_mode_timeout_and_per_ip_cap_isolates_peers() {
         );
     });
 }
+
+fn connect_from_local(local_ip: Ipv4Addr, target: SocketAddr) -> Async<TcpStream> {
+    let sock = rustix::net::socket_with(
+        rustix::net::AddressFamily::INET,
+        rustix::net::SocketType::STREAM,
+        rustix::net::SocketFlags::CLOEXEC,
+        None,
+    )
+    .expect("socket");
+    rustix::net::bind(
+        &sock,
+        &rustix::net::SocketAddrAny::from(SocketAddr::V4(SocketAddrV4::new(local_ip, 0))),
+    )
+    .expect("bind local loopback IP");
+    rustix::net::connect(&sock, &rustix::net::SocketAddrAny::from(target)).expect("connect");
+    let std_stream = TcpStream::from(sock);
+    std_stream.set_nonblocking(true).expect("nonblocking");
+    Async::new(std_stream).expect("async tcp")
+}
+
+#[test]
+fn malformed_pair_request_does_not_poison_cooldown_and_buckets_isolate_peers() {
+    use futures_util::AsyncWriteExt as _;
+
+    block_on(async {
+        let alpha = TestNode::new("Alpha", DeviceKind::Laptop, true);
+        let beta = TestNode::with_bind(
+            "Beta",
+            DeviceKind::Desktop,
+            true,
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)),
+        );
+        let beta_port = beta.service.handle().listen_port();
+        let beta_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, beta_port));
+        let beta_events = beta.service.handle().subscribe();
+
+        // Aborted and malformed MODE_PAIR_REQUEST probes must not poison cooldown.
+        for payload in [
+            vec![crypto::MODE_PAIR_REQUEST],
+            vec![
+                crypto::MODE_PAIR_REQUEST,
+                0x00,
+                0x04,
+                b'n',
+                b'o',
+                b'p',
+                b'e',
+            ],
+        ] {
+            let mut probe = connect_from_local(Ipv4Addr::LOCALHOST, beta_addr);
+            probe.write_all(&payload).await.unwrap();
+            probe.flush().await.unwrap();
+        }
+        Timer::after(Duration::from_millis(80)).await;
+
+        let _ = alpha
+            .service
+            .handle()
+            .request_pairing("127.0.0.1".to_owned(), beta_port)
+            .await
+            .expect("valid pair request sends");
+        let first_session =
+            next_event_matching(&beta_events, Duration::from_secs(3), |event| match event {
+                ServiceEvent::PairingStateChanged {
+                    session_id, state, ..
+                } if state == "requested" => Some(session_id.clone()),
+                _ => None,
+            })
+            .await
+            .expect("valid pair request must not be suppressed by prior malformed probes");
+
+        // After canceling first_session, 127.0.0.1 is in cooldown, while 127.0.0.2 is not.
+        beta.service
+            .handle()
+            .cancel_pairing(first_session)
+            .await
+            .expect("cancel pending request");
+        let other_stream = connect_from_local(Ipv4Addr::new(127, 0, 0, 2), beta_addr);
+        crypto::send_pair_request(
+            other_stream,
+            &crypto::PairRequest {
+                name: "SecondPeer".to_owned(),
+                kind: DeviceKind::Tablet,
+                listen_port: 0,
+            },
+        )
+        .await
+        .expect("send second peer pair request");
+        let second_peer =
+            next_event_matching(&beta_events, Duration::from_secs(3), |event| match event {
+                ServiceEvent::PairingStateChanged {
+                    state, peer_name, ..
+                } if state == "requested" => Some(peer_name.clone()),
+                _ => None,
+            })
+            .await;
+        assert_eq!(
+            second_peer.as_deref(),
+            Some("SecondPeer"),
+            "distinct peer bucket must not be blocked by another peer's pair request cooldown"
+        );
+    });
+}
+
+#[test]
+fn stalled_session_handshake_drops_under_first_message_timeout() {
+    use futures_util::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    block_on(async {
+        let beta = TestNode::with_bind(
+            "Beta",
+            DeviceKind::Desktop,
+            true,
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)),
+        );
+        let beta_port = beta.service.handle().listen_port();
+        let beta_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, beta_port));
+
+        let started = std::time::Instant::now();
+        let mut stalled = connect_from_local(Ipv4Addr::new(127, 0, 0, 3), beta_addr);
+        stalled.write_all(&[crypto::MODE_SESSION]).await.unwrap();
+        stalled.flush().await.unwrap();
+        let mut byte = [0_u8; 1];
+        let read_eof = stalled.read(&mut byte);
+        let budget = Timer::after(Duration::from_secs(6));
+        pin_mut!(read_eof, budget);
+        match select(read_eof, budget).await {
+            Either::Left((Ok(0) | Err(_), _)) => {}
+            other => {
+                panic!("stalled MODE_SESSION must drop under FIRST_MESSAGE_TIMEOUT: {other:?}")
+            }
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "stalled MODE_SESSION took {:?}",
+            started.elapsed()
+        );
+    });
+}

@@ -20,6 +20,12 @@ pub const RECORD_TTL_SECS: u32 = 120;
 pub const MAX_MDNS_PACKET_BYTES: usize = 4096;
 /// Maximum discovered LAN peers retained in memory.
 pub const MAX_DISCOVERED_PEERS: usize = 128;
+// Bounds discovery cache entries attributed to one LAN source IP so a single
+// host cannot fill all MAX_DISCOVERED_PEERS slots with forged device IDs.
+pub const MAX_DISCOVERED_PEERS_PER_SOURCE: usize = 8;
+// Bounds LAN addresses kept per discovered peer so a forged mDNS response with
+// many A records cannot stall outbound reconnection.
+const MAX_DISCOVERED_ADDRESSES_PER_PEER: usize = 4;
 /// Maximum local IPv4 addresses published in one mDNS announcement.
 const MAX_ANNOUNCED_ADDRESSES: usize = 16;
 
@@ -69,10 +75,16 @@ pub struct ApplyPacketResult {
     pub seen_peers: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+struct CachedPeer {
+    peer: DiscoveredPeer,
+    source_ip: Option<Ipv4Addr>,
+}
+
 /// Bounded table of nearby peers learned from mDNS responses.
 #[derive(Debug, Default)]
 pub struct DiscoveryCache {
-    peers: HashMap<String, DiscoveredPeer>,
+    peers: HashMap<String, CachedPeer>,
 }
 
 impl DiscoveryCache {
@@ -87,6 +99,17 @@ impl DiscoveryCache {
         source_ip: Option<Ipv4Addr>,
         now: Instant,
     ) -> ApplyPacketResult {
+        self.apply_packet_from_with_protected(local_id, packet, source_ip, now, |_| false)
+    }
+
+    pub fn apply_packet_from_with_protected(
+        &mut self,
+        local_id: &str,
+        packet: &[u8],
+        source_ip: Option<Ipv4Addr>,
+        now: Instant,
+        is_protected: impl Fn(&str) -> bool,
+    ) -> ApplyPacketResult {
         let Some(parsed) = parse_response_packet(packet, source_ip) else {
             return ApplyPacketResult::default();
         };
@@ -95,52 +118,127 @@ impl DiscoveryCache {
             if record.id == local_id {
                 continue;
             }
-            if record.ttl_secs == 0 {
-                if self.peers.remove(&record.id).is_some() {
-                    outcome.changed = true;
-                }
-                continue;
-            }
-            if !self.peers.contains_key(&record.id) && self.peers.len() >= MAX_DISCOVERED_PEERS {
-                self.prune_expired(now);
-                if self.peers.len() >= MAX_DISCOVERED_PEERS {
-                    continue;
-                }
-            }
-            let expires_at = now + Duration::from_secs(u64::from(record.ttl_secs.min(600)));
-            let next = DiscoveredPeer {
-                id: record.id.clone(),
-                name: record.name,
-                kind: record.kind,
-                address: record.address,
-                addresses: record.addresses,
-                port: record.port,
-                expires_at,
-            };
-            let differs = self.peers.get(&record.id).is_none_or(|prev| {
-                prev.name != next.name
-                    || prev.kind != next.kind
-                    || prev.address != next.address
-                    || prev.addresses != next.addresses
-                    || prev.port != next.port
-            });
-            if !outcome.seen_peers.contains(&record.id) {
-                outcome.seen_peers.push(record.id.clone());
-            }
-            if differs && !outcome.changed_peers.contains(&record.id) {
-                outcome.changed_peers.push(record.id.clone());
-            }
-            self.peers.insert(record.id, next);
-            if differs {
-                outcome.changed = true;
-            }
+            self.apply_one_record(record, source_ip, now, &is_protected, &mut outcome);
         }
         outcome
     }
 
+    fn apply_one_record(
+        &mut self,
+        record: ParsedPeerRecord,
+        source_ip: Option<Ipv4Addr>,
+        now: Instant,
+        is_protected: &impl Fn(&str) -> bool,
+        outcome: &mut ApplyPacketResult,
+    ) {
+        if record.ttl_secs == 0 {
+            if self
+                .peers
+                .get(&record.id)
+                .is_some_and(|existing| matches_goodbye_source(existing, &record, source_ip))
+            {
+                self.peers.remove(&record.id);
+                outcome.changed = true;
+            }
+            return;
+        }
+        let source_key = source_ip.unwrap_or(record.address);
+        if !self.reserve_slot(&record.id, source_key, now, is_protected) {
+            return;
+        }
+        let expires_at = now + Duration::from_secs(u64::from(record.ttl_secs.min(600)));
+        let next = DiscoveredPeer {
+            id: record.id.clone(),
+            name: record.name,
+            kind: record.kind,
+            address: record.address,
+            addresses: record.addresses,
+            port: record.port,
+            expires_at,
+        };
+        let differs = self.peers.get(&record.id).is_none_or(|prev| {
+            prev.peer.name != next.name
+                || prev.peer.kind != next.kind
+                || prev.peer.address != next.address
+                || prev.peer.addresses != next.addresses
+                || prev.peer.port != next.port
+        });
+        if !outcome.seen_peers.contains(&record.id) {
+            outcome.seen_peers.push(record.id.clone());
+        }
+        if differs && !outcome.changed_peers.contains(&record.id) {
+            outcome.changed_peers.push(record.id.clone());
+        }
+        self.peers.insert(
+            record.id,
+            CachedPeer {
+                peer: next,
+                source_ip,
+            },
+        );
+        if differs {
+            outcome.changed = true;
+        }
+    }
+
+    fn count_for_source(&self, exclude_id: &str, source_key: Ipv4Addr) -> usize {
+        self.peers
+            .iter()
+            .filter(|(id, entry)| {
+                id.as_str() != exclude_id
+                    && entry.source_ip.unwrap_or(entry.peer.address) == source_key
+            })
+            .count()
+    }
+
+    fn evict_unprotected(
+        &mut self,
+        source_filter: Option<Ipv4Addr>,
+        is_protected: &impl Fn(&str) -> bool,
+    ) -> bool {
+        let victim = self
+            .peers
+            .iter()
+            .filter(|(id, entry)| {
+                !is_protected(id)
+                    && source_filter
+                        .is_none_or(|src| entry.source_ip.unwrap_or(entry.peer.address) == src)
+            })
+            .min_by_key(|(_, entry)| entry.peer.expires_at)
+            .map(|(id, _)| id.clone());
+        victim.is_some_and(|id| self.peers.remove(&id).is_some())
+    }
+
+    fn reserve_slot(
+        &mut self,
+        id: &str,
+        source_key: Ipv4Addr,
+        now: Instant,
+        is_protected: &impl Fn(&str) -> bool,
+    ) -> bool {
+        let protected = is_protected(id);
+        if self.count_for_source(id, source_key) >= MAX_DISCOVERED_PEERS_PER_SOURCE {
+            self.prune_expired(now);
+            if self.count_for_source(id, source_key) >= MAX_DISCOVERED_PEERS_PER_SOURCE
+                && (!protected || !self.evict_unprotected(Some(source_key), is_protected))
+            {
+                return false;
+            }
+        }
+        if !self.peers.contains_key(id) && self.peers.len() >= MAX_DISCOVERED_PEERS {
+            self.prune_expired(now);
+            if self.peers.len() >= MAX_DISCOVERED_PEERS
+                && (!protected || !self.evict_unprotected(None, is_protected))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn prune_expired(&mut self, now: Instant) -> bool {
         let before = self.peers.len();
-        self.peers.retain(|_, peer| peer.expires_at > now);
+        self.peers.retain(|_, entry| entry.peer.expires_at > now);
         self.peers.len() != before
     }
 
@@ -152,8 +250,8 @@ impl DiscoveryCache {
         let mut list: Vec<DiscoveredPeer> = self
             .peers
             .values()
-            .filter(|peer| peer.expires_at > now)
-            .cloned()
+            .filter(|entry| entry.peer.expires_at > now)
+            .map(|entry| entry.peer.clone())
             .collect();
         list.sort_by(|left, right| {
             left.name
@@ -167,8 +265,25 @@ impl DiscoveryCache {
     pub fn get(&self, id: &str, now: Instant) -> Option<DiscoveredPeer> {
         self.peers
             .get(id)
-            .filter(|peer| peer.expires_at > now)
-            .cloned()
+            .filter(|entry| entry.peer.expires_at > now)
+            .map(|entry| entry.peer.clone())
+    }
+}
+
+fn matches_goodbye_source(
+    existing: &CachedPeer,
+    record: &ParsedPeerRecord,
+    source_ip: Option<Ipv4Addr>,
+) -> bool {
+    match source_ip {
+        Some(src) => existing.source_ip == Some(src) || existing.peer.addresses.contains(&src),
+        None => {
+            existing.source_ip.is_none()
+                && record
+                    .addresses
+                    .iter()
+                    .any(|ip| existing.peer.addresses.contains(ip))
+        }
     }
 }
 
@@ -512,6 +627,9 @@ fn assemble_one_peer(
     }
     if let Some(advertised) = records.addrs.get(&srv.target) {
         for &ip in advertised {
+            if addresses.len() >= MAX_DISCOVERED_ADDRESSES_PER_PEER {
+                break;
+            }
             if !addresses.contains(&ip) {
                 addresses.push(ip);
             }
