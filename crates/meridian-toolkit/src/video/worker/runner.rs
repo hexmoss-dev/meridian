@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use meridian_media::decode::Decoder;
+use meridian_media::decode::{DecodeError, Decoder};
 use rustix::event::PollFlags;
 
 use super::{
@@ -27,11 +27,16 @@ const EOF_POLL_SLICE: Duration = Duration::from_millis(20);
 // Ends EOF drain when a driver keeps the fd ready while returning EPIPE/Ok(None) at EOS.
 const MAX_EMPTY_EOF_WAKEUPS: u32 = 8;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum TakeOutcome {
     Frame(usize, u64),
     Pending,
-    Failed,
+    Failed(DecodeError),
+}
+
+enum DrainOutcome {
+    Frame(usize, u64),
+    Failed(DecodeError),
+    Done,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -640,25 +645,28 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
         match dec.take() {
             Ok(Some((slot, pts_us))) => TakeOutcome::Frame(slot, pts_us),
             Ok(None) => TakeOutcome::Pending,
-            Err(error) => {
-                self.core.record_decode_error(&error);
-                TakeOutcome::Failed
-            }
+            Err(error) => TakeOutcome::Failed(error),
         }
     }
 
-    fn drain_eof_frame(&mut self) -> Option<(usize, u64)> {
-        self.backend.decoder()?.ready_on()?;
+    fn drain_eof_frame(&mut self) -> DrainOutcome {
+        if self.backend.decoder().and_then(Decoder::ready_on).is_none() {
+            return DrainOutcome::Done;
+        }
         let deadline = Instant::now() + EOF_DRAIN_DEADLINE;
         let mut empty_wakeups = 0u32;
         loop {
             if self.should_abort_decode() {
-                return None;
+                return DrainOutcome::Done;
             }
-            let remaining = deadline.checked_duration_since(Instant::now())?;
-            let dec = self.backend.decoder()?;
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return DrainOutcome::Done;
+            };
+            let Some(dec) = self.backend.decoder() else {
+                return DrainOutcome::Done;
+            };
             let revents = match poll_decoder(dec, remaining.min(EOF_POLL_SLICE)) {
-                PollOutcome::NoFd | PollOutcome::Failed => return None,
+                PollOutcome::NoFd | PollOutcome::Failed => return DrainOutcome::Done,
                 PollOutcome::Timeout => {
                     empty_wakeups = 0;
                     None
@@ -667,20 +675,28 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             };
             self.reclaim_released();
             match self.take_decoded_frame() {
-                TakeOutcome::Frame(slot, pts_us) => return Some((slot, pts_us)),
-                TakeOutcome::Failed => return None,
+                TakeOutcome::Frame(slot, pts_us) => return DrainOutcome::Frame(slot, pts_us),
+                TakeOutcome::Failed(error) => return DrainOutcome::Failed(error),
                 TakeOutcome::Pending => {}
             }
             if let Some(flags) = revents {
                 if flags.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
-                    return None;
+                    return DrainOutcome::Done;
                 }
                 empty_wakeups += 1;
                 if empty_wakeups >= MAX_EMPTY_EOF_WAKEUPS {
-                    return None;
+                    return DrainOutcome::Done;
                 }
             }
         }
+    }
+
+    fn recover_or_record_decode_error(&mut self, error: &DecodeError) -> bool {
+        if self.backend.fallback_to_cpu(&mut self.core) {
+            return true;
+        }
+        self.core.record_decode_error(error);
+        false
     }
 
     fn flush_decoder_eof(&mut self) -> bool {
@@ -688,8 +704,7 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
         if let Some(dec) = self.backend.decoder_mut()
             && let Err(error) = dec.flush()
         {
-            self.core.record_decode_error(&error);
-            return self.backend.fallback_to_cpu(&mut self.core);
+            return self.recover_or_record_decode_error(&error);
         }
         true
     }
@@ -729,8 +744,10 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
                         SlotDecision::Stop => return None,
                     }
                 }
-                TakeOutcome::Failed if self.backend.fallback_to_cpu(&mut self.core) => continue,
-                TakeOutcome::Failed => return None,
+                TakeOutcome::Failed(error) if self.recover_or_record_decode_error(&error) => {
+                    continue;
+                }
+                TakeOutcome::Failed(_) => return None,
                 TakeOutcome::Pending => {}
             }
             if !self.core.eof_flushed {
@@ -748,17 +765,39 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
                         }
                         continue;
                     }
-                    FeedOutcome::Failed if self.backend.fallback_to_cpu(&mut self.core) => continue,
+                    FeedOutcome::DecodeFailed(error)
+                        if self.recover_or_record_decode_error(&error) =>
+                    {
+                        continue;
+                    }
+                    FeedOutcome::HardwareError(message) => {
+                        if self.backend.fallback_to_cpu(&mut self.core) {
+                            continue;
+                        }
+                        self.core.set_error(message);
+                        return None;
+                    }
                     FeedOutcome::EndOfInput if self.flush_decoder_eof() => continue,
-                    FeedOutcome::Failed | FeedOutcome::EndOfInput => return None,
+                    FeedOutcome::DecodeFailed(_)
+                    | FeedOutcome::Failed
+                    | FeedOutcome::EndOfInput => {
+                        return None;
+                    }
                 }
             }
-            if let Some((slot, pts_us)) = self.drain_eof_frame() {
-                match self.accept_or_fallback_slot(slot, pts_us) {
-                    SlotDecision::Ready(slot, pts) => return Some((slot, pts)),
-                    SlotDecision::Retry => continue,
-                    SlotDecision::Stop => return None,
+            match self.drain_eof_frame() {
+                DrainOutcome::Frame(slot, pts_us) => {
+                    match self.accept_or_fallback_slot(slot, pts_us) {
+                        SlotDecision::Ready(slot, pts) => return Some((slot, pts)),
+                        SlotDecision::Retry => continue,
+                        SlotDecision::Stop => return None,
+                    }
                 }
+                DrainOutcome::Failed(error) if self.recover_or_record_decode_error(&error) => {
+                    continue;
+                }
+                DrainOutcome::Failed(_) => return None,
+                DrainOutcome::Done => {}
             }
             if !self.core.has_presented_frame
                 && !self.core.stopped

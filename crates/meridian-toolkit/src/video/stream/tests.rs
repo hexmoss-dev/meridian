@@ -1064,11 +1064,15 @@ fn hls_feed_error_on_hardware_requeues_keyframe_for_cpu_fallback() {
         keyframe: true,
         data: vec![0, 0, 0, 1, 0x67],
     };
-    assert!(
+    assert!(matches!(
         harness
             .backend
-            .feed_packet(&mut harness.core, failing_keyframe)
-            == FeedOutcome::Failed
+            .feed_packet(&mut harness.core, failing_keyframe),
+        FeedOutcome::DecodeFailed(_)
+    ));
+    assert!(
+        !harness.core.shared.has_error(),
+        "hardware feed failure must not publish a transient error before CPU fallback"
     );
     assert!(harness.backend.fallback_to_cpu(&mut harness.core));
     assert_eq!(

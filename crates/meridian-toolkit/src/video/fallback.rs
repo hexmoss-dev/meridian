@@ -300,7 +300,7 @@ impl<R: MediaStream> AvformatBackend<R> {
         Ok(())
     }
 
-    fn feed_video_packet(&mut self, core: &mut PlaybackCore, packet: DemuxPacket) -> FeedOutcome {
+    fn feed_video_packet(&mut self, packet: DemuxPacket) -> FeedOutcome {
         let payload: &[u8] = if self.uses_annex_b {
             let include_sets = self.needs_param_sets || packet.keyframe;
             if let Err(error) = self.demuxer.video_packet_to_annex_b(
@@ -308,8 +308,7 @@ impl<R: MediaStream> AvformatBackend<R> {
                 include_sets,
                 &mut self.packet_buf,
             ) {
-                core.set_error(error.to_string());
-                return FeedOutcome::Failed;
+                return FeedOutcome::HardwareError(error.to_string());
             }
             &self.packet_buf
         } else {
@@ -325,10 +324,7 @@ impl<R: MediaStream> AvformatBackend<R> {
                 self.video_queue.push_front(packet);
                 FeedOutcome::Full
             }
-            Err(error) => {
-                core.record_decode_error(&error);
-                FeedOutcome::Failed
-            }
+            Err(error) => FeedOutcome::DecodeFailed(error),
         }
     }
 
@@ -460,7 +456,7 @@ impl<R: MediaStream> PlaybackBackend for AvformatBackend<R> {
                 self.hw_replay.push(packet.clone());
             }
         }
-        self.feed_video_packet(core, packet)
+        self.feed_video_packet(packet)
     }
 
     fn seek_backend(
