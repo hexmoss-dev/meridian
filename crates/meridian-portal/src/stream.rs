@@ -32,7 +32,7 @@ use wayland_protocols::ext::{
 use self::{
     buffer::{Buffer, Damage},
     format::{Constraints, Layout, Memory},
-    session::{Call, StreamEvent, with_inner},
+    session::{Call, CapturePacer, StreamEvent, with_inner},
 };
 use crate::{
     gpu::Gpu,
@@ -93,6 +93,7 @@ struct Inner {
     streaming: bool,
     cycling: bool,
     cycle_wanted: bool,
+    pacer: CapturePacer,
     retry: Option<meridian_loop::Source>,
     pointer_retry: Option<meridian_loop::Source>,
     pointer_news: bool,
@@ -137,25 +138,8 @@ impl Stream {
             Sink::new(move |event| session_hand_on(StreamEvent::Session(event))),
         );
         let pointer = (cursor == CursorMode::Metadata)
-            .then(|| wayland.pointer())
-            .flatten()
-            .map(|pointer| {
-                let pointer_hand_on = Arc::clone(&hand_on);
-                let cursor = wayland.globals.copy.create_pointer_cursor_session(
-                    source,
-                    &pointer,
-                    &handle,
-                    Sink::new(move |event| {
-                        pointer_hand_on(StreamEvent::Pointer(pointer::PointerEvent::Cursor(event)));
-                    }),
-                );
-                let images_hand_on = Arc::clone(&hand_on);
-                Pointer::new(
-                    Rc::clone(wayland),
-                    cursor,
-                    Arc::new(move |heard| images_hand_on(StreamEvent::Pointer(heard))),
-                )
-            });
+            .then(|| create_pointer(wayland, source, &hand_on))
+            .flatten();
         wayland.flush();
 
         let (ready, readied) = oneshot::channel();
@@ -196,6 +180,7 @@ impl Stream {
                 streaming: false,
                 cycling: false,
                 cycle_wanted: false,
+                pacer: CapturePacer::default(),
                 retry: None,
                 pointer_retry: None,
                 pointer_news: false,
@@ -277,4 +262,27 @@ impl Drop for Stream {
         drop(listener);
         drop(stream);
     }
+}
+
+fn create_pointer(
+    wayland: &Rc<Wayland>,
+    source: &ExtImageCaptureSourceV1,
+    hand_on: &Arc<dyn Fn(StreamEvent) + Send + Sync>,
+) -> Option<Pointer> {
+    let pointer = wayland.pointer()?;
+    let pointer_hand_on = Arc::clone(hand_on);
+    let cursor = wayland.globals.copy.create_pointer_cursor_session(
+        source,
+        &pointer,
+        &wayland.handle(),
+        Sink::new(move |event| {
+            pointer_hand_on(StreamEvent::Pointer(pointer::PointerEvent::Cursor(event)));
+        }),
+    );
+    let images_hand_on = Arc::clone(hand_on);
+    Some(Pointer::new(
+        Rc::clone(wayland),
+        cursor,
+        Arc::new(move |heard| images_hand_on(StreamEvent::Pointer(heard))),
+    ))
 }

@@ -1,4 +1,9 @@
-use std::{cell::RefCell, rc::Weak, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Weak,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use pipewire::{
     properties::properties,
@@ -32,11 +37,69 @@ pub(super) enum StreamEvent {
     Pointer(pointer::PointerEvent),
 }
 
+/// Enforces the negotiated minimum interval between delivered picture frames
+/// with a one-shot event-loop timer.
+#[derive(Default)]
+pub(super) struct CapturePacer {
+    interval: Option<Duration>,
+    last_frame: Option<Instant>,
+    timer: Option<meridian_loop::Source>,
+}
+
+impl CapturePacer {
+    pub(super) fn set_interval(&mut self, interval: Option<Duration>) {
+        self.interval = interval;
+        self.timer.take();
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.interval = None;
+        self.last_frame = None;
+        self.timer.take();
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.timer.take();
+    }
+
+    pub(super) fn record_frame(&mut self, now: Instant) {
+        self.last_frame = Some(now);
+        self.timer.take();
+    }
+
+    pub(super) fn delay_until(&self, now: Instant) -> Option<Duration> {
+        let interval = self.interval?;
+        let due = self.last_frame?.checked_add(interval)?;
+        due.checked_duration_since(now)
+            .filter(|remaining| !remaining.is_zero())
+    }
+
+    pub(super) fn ready_or_schedule(
+        &mut self,
+        now: Instant,
+        on_due: impl FnOnce() + 'static,
+    ) -> bool {
+        let Some(delay) = self.delay_until(now) else {
+            self.timer.take();
+            return true;
+        };
+        if self.timer.is_none() {
+            self.timer = Some(meridian_loop::after(delay, on_due));
+        }
+        false
+    }
+
+    pub(super) fn timer_fired(&mut self) {
+        self.timer = None;
+    }
+}
+
 pub(super) enum Call {
     Connect(Vec<Vec<u8>>),
     UpdateParams(Vec<Vec<u8>>),
     Activate,
     Trigger,
+    Capture,
 }
 
 fn pods(params: &[Vec<u8>]) -> Vec<&Pod> {
@@ -77,6 +140,7 @@ impl Call {
                     with_inner(weak, |inner| inner.cycling = false);
                 }
             }
+            Self::Capture => with_inner(weak, Inner::capture),
         }
     }
 }
@@ -205,6 +269,7 @@ impl Inner {
             .param_changed(|_, weak, id, param| {
                 with_inner(weak, |inner| match (id, param) {
                     (spa_sys::SPA_PARAM_Format, Some(format)) => inner.format_chosen(format),
+                    (spa_sys::SPA_PARAM_Format, None) => inner.format_cleared(),
                     (spa_sys::SPA_PARAM_PeerCapability, capability) => {
                         inner.peer_capability(capability);
                     }
@@ -258,6 +323,8 @@ impl Inner {
         match state {
             StreamState::Paused => {
                 self.streaming = false;
+                self.pacer.cancel();
+                self.retry.take();
                 if !std::mem::replace(&mut self.announced, true)
                     && let Some(ready) = self.ready.take()
                 {
@@ -288,6 +355,15 @@ impl Inner {
             .and_then(|id| self.held(id))
             .is_some_and(|held| !held.metadata_only);
         if self.frame.is_some() || picture_waiting || !self.streaming || self.ended.is_none() {
+            return;
+        }
+        let weak = self.weak.clone();
+        if !self.pacer.ready_or_schedule(Instant::now(), move || {
+            with_inner(&weak, |inner| {
+                inner.pacer.timer_fired();
+                inner.capture();
+            });
+        }) {
             return;
         }
         if self.current.is_none() {
@@ -340,6 +416,7 @@ impl Inner {
         }
         frame.capture();
         self.wayland.flush();
+        self.retry.take();
         self.frame = Some((serial, frame));
     }
 
@@ -423,9 +500,13 @@ impl Inner {
 
     fn process(&mut self) {
         if let Some(id) = self.filled.take() {
+            let picture = self.held(id).is_some_and(|held| !held.metadata_only);
             self.describe(id);
-            if let (Some(stream), Some(index)) = (self.stream.clone(), self.index_of(id)) {
-                self.buffers.queue(&stream, index);
+            if let (Some(stream), Some(index)) = (self.stream.clone(), self.index_of(id))
+                && self.buffers.queue(&stream, index)
+                && picture
+            {
+                self.pacer.record_frame(Instant::now());
             }
         }
         self.capture();
@@ -475,12 +556,16 @@ impl Inner {
     }
 
     pub(super) fn end(&mut self) {
+        self.pacer.cancel();
+        self.retry.take();
+        self.pointer_retry.take();
         if let Some(ended) = self.ended.take() {
             let _ = ended.send(());
         }
     }
 
     pub(super) fn shut_down(&mut self) -> Remains {
+        self.pacer.cancel();
         self.retry.take();
         self.pointer_retry.take();
         self.pointer_news = false;
@@ -501,3 +586,6 @@ impl Inner {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

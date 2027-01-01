@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use pipewire::spa::{pod::Pod, sys as spa_sys};
 use wayland_client::protocol::wl_shm;
 
@@ -154,13 +156,10 @@ impl Inner {
     }
 
     pub(super) fn format_chosen(&mut self, format: &Pod) {
-        // What the minimal format settled on, before the real ones were
-        // offered.
-        if !self.capabilities_known {
-            return;
-        }
-        let modifier = match params::modifiers(format) {
-            Modifiers::Choose(modifiers) => {
+        let (modifier, frame_interval) = match parse_chosen_format(self.capabilities_known, format)
+        {
+            ChosenFormat::Ignore => return,
+            ChosenFormat::ChooseModifier(modifiers) => {
                 let picked = self.pick_modifier(&modifiers);
                 if picked.is_none() {
                     tracing::warn!(
@@ -173,8 +172,10 @@ impl Inner {
                 self.announce(picked);
                 return;
             }
-            Modifiers::Fixed(modifier) => Some(modifier),
-            Modifiers::None => None,
+            ChosenFormat::Settled {
+                modifier,
+                frame_interval,
+            } => (modifier, frame_interval),
         };
 
         let mut params = Vec::new();
@@ -235,7 +236,17 @@ impl Inner {
                 params::meta_size(params::CURSOR_META_SIZE),
             ));
         }
+        self.pacer.set_interval(frame_interval);
+        self.retry.take();
         self.update_params(&params);
+        if self.streaming {
+            self.calls.push(Call::Capture);
+        }
+    }
+
+    pub(super) fn format_cleared(&mut self) {
+        self.pacer.clear();
+        self.retry.take();
     }
 
     fn pick_modifier(&self, modifiers: &[u64]) -> Option<u64> {
@@ -269,6 +280,33 @@ impl Inner {
                 )
                 .is_ok())
         .then_some(MOD_INVALID)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChosenFormat {
+    Ignore,
+    ChooseModifier(Vec<u64>),
+    Settled {
+        modifier: Option<u64>,
+        frame_interval: Option<Duration>,
+    },
+}
+
+fn parse_chosen_format(capabilities_known: bool, format: &Pod) -> ChosenFormat {
+    // Ignore what the minimal format settled on before the real ones were
+    // offered.
+    if !capabilities_known {
+        return ChosenFormat::Ignore;
+    }
+    let modifier = match params::modifiers(format) {
+        Modifiers::Choose(modifiers) => return ChosenFormat::ChooseModifier(modifiers),
+        Modifiers::Fixed(modifier) => Some(modifier),
+        Modifiers::None => None,
+    };
+    ChosenFormat::Settled {
+        modifier,
+        frame_interval: params::frame_interval(format),
     }
 }
 

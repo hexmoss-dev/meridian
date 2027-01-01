@@ -321,13 +321,15 @@ impl<T> Buffers<T> {
     }
 
     /// Gives the buffer at `index` back to `stream`, if it was taken off.
-    pub fn queue(&mut self, stream: &Stream, index: usize) {
+    pub fn queue(&mut self, stream: &Stream, index: usize) -> bool {
         if let Some((buffer, _)) = self.held.get_mut(index)
             && std::mem::take(&mut buffer.dequeued)
         {
             // SAFETY: dequeued from the stream these buffers belong to.
             unsafe { stream.queue_raw_buffer(buffer.buffer.as_ptr()) };
+            return true;
         }
+        false
     }
 }
 
