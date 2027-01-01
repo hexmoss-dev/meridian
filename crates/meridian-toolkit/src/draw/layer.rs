@@ -109,9 +109,10 @@ impl Drawing<'_> {
         node: &mut Node<M>,
         drawn: bool,
         fold_bounds: Option<FoldBounds>,
+        parent_surface: (meridian_canvas::Color, meridian_canvas::Color),
         ids: &mut Vec<NodeId>,
     ) -> Vec<NodeId> {
-        let content = self.own(node, drawn, fold_bounds, ids);
+        let content = self.own(node, drawn, fold_bounds, parent_surface, ids);
         if casts_out(node) {
             ids.split_off(content)
         } else {
@@ -197,6 +198,7 @@ impl Drawing<'_> {
         node: &mut Node<M>,
         drawn: bool,
         fold_bounds: Option<FoldBounds>,
+        parent_surface: (meridian_canvas::Color, meridian_canvas::Color),
         ids: &mut Vec<NodeId>,
     ) -> usize {
         let whole = Rect {
@@ -210,7 +212,8 @@ impl Drawing<'_> {
             .spring
             .filter(|_| !(node.look.held_instant && self.held))
             .or(self.transition);
-        let (glass, shadow, outer_rim, background, inset) = self.own_visuals(node, whole);
+        let (glass, shadow, outer_rim, background, inset) =
+            self.own_visuals(node, whole, parent_surface);
         let recolor = self.recolor.filter(|_| !self.mode.snap_color);
         if !inset {
             self.send_layer_shadow(node, shadow.clone(), recolor, spring, fold_bounds, ids);
@@ -283,6 +286,7 @@ impl Drawing<'_> {
         &self,
         node: &Node<M>,
         whole: Rect,
+        (parent_foreground, parent_ground): (meridian_canvas::Color, meridian_canvas::Color),
     ) -> (
         Option<NodeData>,
         Option<NodeData>,
@@ -340,8 +344,16 @@ impl Drawing<'_> {
                 behind_window: glass.behind_window,
             })
         });
-        let background =
-            background(look, touched, shown, place, self.foreground).map(NodeData::Rectangle);
+        let background = background(
+            look,
+            touched,
+            shown,
+            place,
+            self.foreground,
+            parent_foreground,
+            parent_ground,
+        )
+        .map(NodeData::Rectangle);
         let inset = look.box_shadow.is_some_and(|shadow| shadow.inset);
         (glass, shadow, outer_rim, background, inset)
     }

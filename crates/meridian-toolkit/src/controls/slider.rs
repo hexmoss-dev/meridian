@@ -301,13 +301,15 @@ fn track_and_knob<M: 'static>(
                 .key("level-light"),
         );
     }
-    let track = overlay(filled)
+    let mut track: View<M> = overlay(filled)
         .min_size(0.0, track)
         .radius(track_round)
         .background(Paint::Foreground(TRACK_SHARE))
         .hover_background(Paint::Foreground(TRACK_HOVERED))
         .color_transition(Spring::QUICK)
-        .align(Align::Fill, Align::Center);
+        .align(Align::Fill, Align::Center)
+        .into();
+    track.look_mut().surface_adapt = crate::view::SurfaceAdapt::SubtleTrack;
     let knob = slider_knob(value, knob_size);
     let slid = Rc::new(slid);
     let set = Rc::clone(&slid);
@@ -390,18 +392,20 @@ fn fill_to<M>(
     // The knob's middle travels between these from either end.
     let ends = knob / 2.0;
     let round = meridian_style::control_radius(track);
-    let start = empty()
+    let mut start = empty()
         .min_size(ends, 0.0)
         .align(Align::Start, Align::Fill)
         .radii([round, 0.0, 0.0, round])
         .background(paint)
         .key((key, "start"));
+    start.look_mut().surface_adapt = crate::view::SurfaceAdapt::AccentFill;
     let mut fill = empty()
         .width_fraction(share)
         .align(Align::Start, Align::Fill)
         .background(paint)
         .animate(Spring::QUICK);
     fill.look_mut().held_instant = true;
+    fill.look_mut().surface_adapt = crate::view::SurfaceAdapt::AccentFill;
     let along = crate::overlay![fill]
         .margin(Insets {
             left: ends,

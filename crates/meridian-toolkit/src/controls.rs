@@ -102,10 +102,15 @@ pub fn radio<M>(chosen: bool) -> View<M> {
         .role(Role::RadioButton)
         .toggled(chosen),
     );
-    let disc: View<M> = if chosen {
+    let mut disc: View<M> = if chosen {
         disc.background(paint::ACCENT).foreground(paint::ON_ACCENT)
     } else {
         disc.border(RING, Paint::Foreground(RADIO_RING))
+    };
+    disc.look_mut().surface_adapt = if chosen {
+        crate::view::SurfaceAdapt::AccentFill
+    } else {
+        crate::view::SurfaceAdapt::SubtleOutline
     };
     disc.min_touch_target()
 }
@@ -220,10 +225,15 @@ pub fn check_state<M>(state: CheckState) -> View<M> {
             .role(Role::CheckBox)
             .toggled_state(state),
     );
-    let disc: View<M> = if filled {
+    let mut disc: View<M> = if filled {
         disc.background(paint::ACCENT).foreground(paint::ON_ACCENT)
     } else {
         disc.border(RING, Paint::Foreground(RADIO_RING))
+    };
+    disc.look_mut().surface_adapt = if filled {
+        crate::view::SurfaceAdapt::AccentFill
+    } else {
+        crate::view::SurfaceAdapt::SubtleOutline
     };
     disc.min_touch_target()
 }

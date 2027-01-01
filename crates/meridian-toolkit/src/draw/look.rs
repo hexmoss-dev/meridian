@@ -5,12 +5,20 @@ use meridian_text::Spot;
 use super::{HoverReveal, INSENSITIVE, MARQUEE_FADE, PULSE_DIMS, REVEAL_TOUCH_REST, SUNK};
 use crate::{
     tree::{self, BAR_ROOM, BAR_SLIM, BAR_WIDE, Node, Place, Shown, Touched},
-    view::{Axis, Insets, Look, Paint, Slide},
+    view::{Axis, Insets, Look, Paint, Slide, SurfaceAdapt},
 };
+
+pub(crate) const NEUTRAL_SURFACE_CONTRAST: f32 = 7.0;
+const ACCENT_SURFACE_CONTRAST_LOW: f32 = 2.2;
+const ACCENT_ON_COLORED_CONTRAST: f32 = 3.0;
+const ADAPTED_OUTLINE_ALPHA: f32 = 0.55;
+const ADAPTED_TRACK_REST_ALPHA: f32 = 0.30;
+const ADAPTED_TRACK_HOVER_ALPHA: f32 = 0.38;
 
 #[derive(Clone, Copy)]
 pub(super) struct InheritedLook {
     pub(super) foreground: Color,
+    pub(super) ground: Color,
     pub(super) link: Color,
     pub(super) recolor: Option<Spring>,
     pub(super) held: bool,
@@ -23,6 +31,7 @@ pub(crate) struct DrawnFrom {
     touched: Touched,
     raw_touched: Touched,
     foreground: Color,
+    ground: Color,
     link: Color,
     recolor: Option<Spring>,
     held: bool,
@@ -52,6 +61,7 @@ impl DrawnFrom {
             touched: touched(node),
             raw_touched: node.touched,
             foreground: inherited.foreground,
+            ground: inherited.ground,
             link: inherited.link,
             recolor: inherited.recolor,
             held: inherited.held,
@@ -480,6 +490,71 @@ pub(super) fn covered((width, height): (u32, u32), place: Place) -> Rect {
     }
 }
 
+pub(crate) fn on_colored_surface(foreground: Color, ground: Color) -> bool {
+    meridian_style::contrast_ratio(foreground, ground) < NEUTRAL_SURFACE_CONTRAST
+}
+
+fn contrasting_ink(preferred: Color, ground: Color) -> Color {
+    const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
+    const BLACK: Color = [0.0, 0.0, 0.0, 1.0];
+    if meridian_style::contrast_ratio(preferred, ground) >= ACCENT_ON_COLORED_CONTRAST {
+        return preferred;
+    }
+    if meridian_style::contrast_ratio(WHITE, ground)
+        >= meridian_style::contrast_ratio(BLACK, ground)
+    {
+        WHITE
+    } else {
+        BLACK
+    }
+}
+
+fn accent_fill_low_contrast(fill: Color, parent_foreground: Color, parent_ground: Color) -> bool {
+    let ratio = meridian_style::contrast_ratio(fill, parent_ground);
+    ratio < ACCENT_SURFACE_CONTRAST_LOW
+        || (on_colored_surface(parent_foreground, parent_ground)
+            && ratio < ACCENT_ON_COLORED_CONTRAST)
+}
+
+fn adapted_accent_fill(
+    look: &Look,
+    touched: Touched,
+    parent_foreground: Color,
+    parent_ground: Color,
+) -> Option<Color> {
+    if look.surface_adapt != SurfaceAdapt::AccentFill {
+        return None;
+    }
+    let (color, None) = active_fill(look, touched)?.over(parent_foreground) else {
+        return None;
+    };
+    (color[3] >= 0.4 && accent_fill_low_contrast(color, parent_foreground, parent_ground))
+        .then(|| contrasting_ink(parent_foreground, parent_ground))
+}
+
+pub(super) fn inherited_colors(
+    look: &Look,
+    touched: Touched,
+    parent_foreground: Color,
+    parent_ground: Color,
+) -> (Color, Color) {
+    if let Some(fill) = adapted_accent_fill(look, touched, parent_foreground, parent_ground) {
+        let foreground = if own_foreground(look, touched).is_some() {
+            parent_ground
+        } else {
+            parent_foreground
+        };
+        return (foreground, fill);
+    }
+    let foreground = own_foreground(look, touched)
+        .map_or(parent_foreground, |paint| paint.over(parent_foreground));
+    let ground = active_fill(look, touched)
+        .map(|fill| fill.over(foreground).0)
+        .filter(|bg| bg[3] >= 0.4)
+        .unwrap_or(parent_ground);
+    (foreground, ground)
+}
+
 pub(super) fn own_foreground(look: &Look, touched: Touched) -> Option<Paint> {
     look.hovered_foreground
         .filter(|_| touched.hovered || touched.pressed)
@@ -525,12 +600,64 @@ fn filter(look: &Look, touched: Touched) -> Option<Filter> {
         .or(look.filter)
 }
 
+fn resolve_fill(
+    look: &Look,
+    touched: Touched,
+    fill: Option<crate::view::Fill>,
+    foreground: Color,
+    parent_foreground: Color,
+    parent_ground: Color,
+) -> (Color, Option<Color>) {
+    if let Some(adapted) = adapted_accent_fill(look, touched, parent_foreground, parent_ground) {
+        return (adapted, None);
+    }
+    if look.surface_adapt == SurfaceAdapt::SubtleTrack
+        && on_colored_surface(parent_foreground, parent_ground)
+        && matches!(fill, Some(crate::view::Fill::Paint(Paint::Foreground(_))))
+    {
+        let share = if touched.hovered || touched.pressed {
+            ADAPTED_TRACK_HOVER_ALPHA
+        } else {
+            ADAPTED_TRACK_REST_ALPHA
+        };
+        return (
+            meridian_style::alpha(contrasting_ink(parent_foreground, parent_ground), share),
+            None,
+        );
+    }
+    fill.map_or(([0.0; 4], None), |fill| fill.over(foreground))
+}
+
+fn resolve_border(
+    look: &Look,
+    width: f32,
+    paint: Paint,
+    foreground: Color,
+    parent_foreground: Color,
+    parent_ground: Color,
+) -> Border {
+    let color = if look.surface_adapt == SurfaceAdapt::SubtleOutline
+        && on_colored_surface(parent_foreground, parent_ground)
+        && matches!(paint, Paint::Foreground(_))
+    {
+        meridian_style::alpha(
+            contrasting_ink(parent_foreground, parent_ground),
+            ADAPTED_OUTLINE_ALPHA,
+        )
+    } else {
+        paint.over(foreground)
+    };
+    Border { width, color }
+}
+
 pub(super) fn background(
     look: &Look,
     touched: Touched,
     rimmed: bool,
     place: Place,
     foreground: Color,
+    parent_foreground: Color,
+    parent_ground: Color,
 ) -> Option<Rectangle> {
     let border = look
         .drop_border
@@ -544,7 +671,24 @@ pub(super) fn background(
     if fill.is_none() && border.is_none() {
         return None;
     }
-    let (color, bottom) = fill.map_or(([0.0; 4], None), |fill| fill.over(foreground));
+    let (color, bottom) = resolve_fill(
+        look,
+        touched,
+        fill,
+        foreground,
+        parent_foreground,
+        parent_ground,
+    );
+    let border = border.map(|(width, paint)| {
+        resolve_border(
+            look,
+            width,
+            paint,
+            foreground,
+            parent_foreground,
+            parent_ground,
+        )
+    });
     Some(Rectangle {
         rect: Rect {
             x: 0.0,
@@ -555,9 +699,6 @@ pub(super) fn background(
         radii: look.drawn_radii(place.width, place.height),
         color,
         bottom,
-        border: border.map(|(width, paint)| Border {
-            width,
-            color: paint.over(foreground),
-        }),
+        border,
     })
 }

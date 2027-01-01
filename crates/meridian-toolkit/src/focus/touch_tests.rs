@@ -757,6 +757,7 @@ fn test_drawing<'a>(
         edits,
         signals: [style.success.color, style.warning.color, style.error.color],
         foreground: style.card.foreground,
+        ground: style.dialog.background,
         focus_ring: style.focus_ring(),
         selection: style.selection(),
         link: style.accent.color,

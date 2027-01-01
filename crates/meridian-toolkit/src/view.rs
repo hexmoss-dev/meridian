@@ -40,7 +40,7 @@ pub(crate) use layout::{
 };
 pub(crate) use look::{
     Arrival, BarEnds, CornerClearance, CornerScaling, FadePose, FadeTransition, GlassScope, Leap,
-    Look, LookBox, Slide, Wave,
+    Look, LookBox, Slide, SurfaceAdapt, Wave,
 };
 pub use look::{BoxShadow, Fill, Glass, Paint};
 use making::Kept;

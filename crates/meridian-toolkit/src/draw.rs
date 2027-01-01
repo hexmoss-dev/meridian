@@ -33,7 +33,7 @@ use meridian_canvas::{
 use meridian_motion::Spring;
 use meridian_text::{FontData, Typesetter};
 
-use self::look::{link_for, own_foreground};
+use self::look::link_for;
 use crate::{
     tree::{self, Node, Touched},
     view::FadePose,
@@ -348,6 +348,7 @@ pub(crate) struct Drawing<'a> {
     pub(crate) edits: &'a mut Vec<Edit>,
     pub(crate) signals: [Color; 3],
     pub(crate) foreground: Color,
+    pub(crate) ground: Color,
     pub(crate) focus_ring: (Color, f32),
     pub(crate) selection: Color,
     pub(crate) link: Color,
@@ -367,25 +368,29 @@ pub(crate) struct Drawing<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct Inherited {
-    foreground: Color,
+pub(super) struct Inherited {
+    pub(super) foreground: Color,
+    pub(super) ground: Color,
     link: Color,
     recolor: Option<Spring>,
     held: bool,
-    hover_revealed: bool,
+    pub(super) hover_revealed: bool,
 }
 
 impl Drawing<'_> {
     fn push_inherited<M>(&mut self, node: &Node<M>, touch: Touched) -> Inherited {
         let saved = Inherited {
             foreground: self.foreground,
+            ground: self.ground,
             link: self.link,
             recolor: self.recolor,
             held: self.held,
             hover_revealed: self.hover_revealed,
         };
-        self.foreground = own_foreground(&node.look, touch)
-            .map_or(saved.foreground, |paint| paint.over(saved.foreground));
+        let (foreground, ground) =
+            look::inherited_colors(&node.look, touch, saved.foreground, saved.ground);
+        self.foreground = foreground;
+        self.ground = ground;
         self.link = link_for(
             &node.look,
             touch,
@@ -409,6 +414,7 @@ impl Drawing<'_> {
 
     fn pop_inherited(&mut self, saved: Inherited) {
         self.foreground = saved.foreground;
+        self.ground = saved.ground;
         self.link = saved.link;
         self.recolor = saved.recolor;
         self.held = saved.held;
@@ -766,7 +772,7 @@ pub(crate) fn redraw_in_style<M>(
     style: &meridian_style::Style,
     typesetter: &mut Typesetter,
     ids: &mut Ids,
-) {
+) -> Vec<Edit> {
     let mut edits = Vec::new();
     Drawing {
         typesetter,
@@ -776,6 +782,7 @@ pub(crate) fn redraw_in_style<M>(
         edits: &mut edits,
         signals: [style.error.color, style.warning.color, style.success.color],
         foreground: style.dialog.foreground,
+        ground: style.dialog.background,
         focus_ring: (style.accent.color, 2.0),
         selection: style.accent.soft,
         link: style.accent.color,
@@ -794,15 +801,16 @@ pub(crate) fn redraw_in_style<M>(
         surface: None,
     }
     .root(node, None);
+    edits
 }
 
 #[cfg(test)]
-pub(crate) fn drawn_in_style<M: 'static>(
+fn draw_styled<M: 'static>(
     view: impl Into<crate::View<M>>,
     style: &meridian_style::Style,
     width: f32,
     height: f32,
-) -> Node<M> {
+) -> (Node<M>, Vec<Edit>) {
     let mut view = view.into();
     view.in_style(style);
     let mut node = Node::new(view);
@@ -814,8 +822,28 @@ pub(crate) fn drawn_in_style<M: 'static>(
         height,
     };
     node.allocate(place, &mut typesetter);
-    redraw_in_style(&mut node, style, &mut typesetter, &mut Ids::default());
-    node
+    let edits = redraw_in_style(&mut node, style, &mut typesetter, &mut Ids::default());
+    (node, edits)
+}
+
+#[cfg(test)]
+pub(crate) fn drawn_in_style<M: 'static>(
+    view: impl Into<crate::View<M>>,
+    style: &meridian_style::Style,
+    width: f32,
+    height: f32,
+) -> Node<M> {
+    draw_styled(view, style, width, height).0
+}
+
+#[cfg(test)]
+pub(crate) fn drawn_edits_in_style<M: 'static>(
+    view: impl Into<crate::View<M>>,
+    style: &meridian_style::Style,
+    width: f32,
+    height: f32,
+) -> Vec<Edit> {
+    draw_styled(view, style, width, height).1
 }
 
 #[cfg(test)]
@@ -918,6 +946,7 @@ pub(crate) fn drawn_with_gone<M>(
         edits,
         signals: [[0.0; 4]; 3],
         foreground: [0.0, 0.0, 0.0, 1.0],
+        ground: [1.0, 1.0, 1.0, 1.0],
         focus_ring: ([0.0, 0.0, 1.0, 0.5], 2.0),
         selection: [0.0, 0.0, 1.0, 0.3],
         link: [0.0, 0.0, 1.0, 1.0],
