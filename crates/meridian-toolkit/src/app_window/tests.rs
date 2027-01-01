@@ -1014,6 +1014,64 @@ fn active_toast_renders_beneath_modal_body_overlays() {
 }
 
 #[test]
+fn sender_clear_toast_dismisses_active_toast_on_main_and_secondary_windows() {
+    #[derive(Clone)]
+    enum Msg {
+        ShowMain,
+        ClearMain,
+        ShowExtra,
+        ClearExtra,
+    }
+
+    struct ToastApp {
+        sender: crate::Sender<Msg>,
+    }
+
+    impl crate::App for ToastApp {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            match msg {
+                Msg::ShowMain => self.sender.toast("Call ended"),
+                Msg::ClearMain => self.sender.clear_toast(),
+                Msg::ShowExtra => self.sender.toast_on("detail", "Saved draft"),
+                Msg::ClearExtra => self.sender.clear_toast_on("detail"),
+            }
+        }
+
+        fn body(&self, _: &crate::Context) -> Body<Msg> {
+            Body::page(Page::new(crate::row![
+                crate::button("Show Main").on_press(Msg::ShowMain),
+                crate::button("Clear Main").on_press(Msg::ClearMain),
+                crate::button("Show Extra").on_press(Msg::ShowExtra),
+                crate::button("Clear Extra").on_press(Msg::ClearExtra),
+            ]))
+        }
+
+        fn windows(&self) -> Vec<crate::ExtraWindow<Msg>> {
+            vec![crate::ExtraWindow::new("detail", "Detail", |_| {
+                Body::page(Page::new(label("Secondary")))
+            })]
+        }
+    }
+
+    let mut driver = crate::testing::AppDriver::new(|sender| ToastApp { sender });
+    driver.press("Show Main");
+    assert!(driver.shows("Call ended"));
+    driver.press("Clear Main");
+    assert!(!driver.shows("Call ended"));
+
+    // Clearing when no toast is active is a clean no-op.
+    driver.press("Clear Main");
+    assert!(!driver.shows("Call ended"));
+
+    driver.press("Show Extra");
+    assert!(driver.shows("Saved draft"));
+    driver.press("Clear Extra");
+    assert!(!driver.shows("Saved draft"));
+}
+
+#[test]
 fn window_max_size_toggle_predicts_no_maximize_on_frame_one_without_redraw() {
     let _loop = meridian_loop::Loop::new().expect("loop");
     let mut win = AppWindow::on_run(None, About::default(), &noop_run());
