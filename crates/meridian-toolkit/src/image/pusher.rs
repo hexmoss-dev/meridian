@@ -9,6 +9,8 @@ use std::{
     },
 };
 
+use meridian_canvas::Transform;
+
 use super::{
     ReleaseCallback,
     dmabuf::{MAX_DMABUF_PLANES, OwnedDmabuf},
@@ -105,6 +107,7 @@ impl Drop for PendingPixels {
 pub(super) struct PendingDmabuf {
     pub(super) slot_key: Option<u64>,
     pub(super) dmabuf: OwnedDmabuf,
+    pub(super) transform: Transform,
     pub(super) acquire_sync_file: Option<OwnedFd>,
     pub(super) released: Option<ReleaseCallback>,
 }
@@ -119,6 +122,7 @@ impl Drop for PendingDmabuf {
 
 pub(super) struct PendingSlotPresent {
     pub(super) slot_key: u64,
+    pub(super) transform: Transform,
     pub(super) acquire_sync_file: Option<OwnedFd>,
     pub(super) released: Option<ReleaseCallback>,
 }
@@ -228,13 +232,15 @@ impl fmt::Debug for FramePusher {
 
 impl FramePusher {
     /// Queues a full premultiplied ARGB8888 frame for main-loop upload,
-    /// replacing any undelivered frame. Returns `false` if the sink was dropped.
+    /// replacing any undelivered frame and resetting any per-frame transform to
+    /// [`Transform::Normal`]. Returns `false` if the sink was dropped.
     pub fn push_pixels(&self, width: u32, height: u32, stride: u32, pixels: Vec<u8>) -> bool {
         self.push_pixels_damaged(width, height, stride, pixels, Vec::new())
     }
 
     /// Queues a premultiplied ARGB8888 frame with optional `damage` regions
-    /// for main-loop upload. Returns `false` if the sink was dropped.
+    /// for main-loop upload, resetting any per-frame transform to
+    /// [`Transform::Normal`]. Returns `false` if the sink was dropped.
     pub fn push_pixels_damaged(
         &self,
         width: u32,
@@ -248,7 +254,8 @@ impl FramePusher {
 
     /// Queues a full premultiplied ARGB8888 frame for main-loop upload and
     /// recycles `pixels` back into `pool` once uploaded, superseded, or
-    /// dropped. Returns `false` if the sink was dropped.
+    /// dropped, resetting any per-frame transform to [`Transform::Normal`].
+    /// Returns `false` if the sink was dropped.
     pub fn push_pixels_pooled(
         &self,
         width: u32,
@@ -262,7 +269,8 @@ impl FramePusher {
 
     /// Queues a premultiplied ARGB8888 frame with optional `damage` regions
     /// and recycles `pixels` back into `pool` once uploaded, superseded, or
-    /// dropped. Returns `false` if the sink was dropped.
+    /// dropped, resetting any per-frame transform to [`Transform::Normal`].
+    /// Returns `false` if the sink was dropped.
     pub fn push_pixels_damaged_pooled(
         &self,
         width: u32,
@@ -308,25 +316,51 @@ impl FramePusher {
         self.notify_main()
     }
 
-    /// Queues a multi-plane GPU [`OwnedDmabuf`] frame for main-loop presentation.
+    /// Queues a multi-plane GPU [`OwnedDmabuf`] frame for main-loop presentation
+    /// with [`Transform::Normal`] (resetting any previous per-frame transform).
     ///
-    /// `released` always runs once the frame is superseded, dropped, or no
-    /// longer read by the GPU/compositor. Returns `false` if the sink was dropped.
+    /// `released` always runs once the frame is superseded, dropped, or
+    /// finished being read by the GPU/compositor. Returns `false` if the sink
+    /// was dropped.
     pub fn push_dmabuf(
         &self,
         dmabuf: OwnedDmabuf,
         acquire_sync_file: Option<OwnedFd>,
         released: impl FnOnce() + Send + 'static,
     ) -> bool {
-        self.queue_dmabuf(None, dmabuf, acquire_sync_file, Box::new(released))
+        self.push_dmabuf_transformed(dmabuf, Transform::Normal, acquire_sync_file, released)
+    }
+
+    /// Queues a multi-plane GPU [`OwnedDmabuf`] frame with a per-frame
+    /// orthogonal [`Transform`] applied before any view-level
+    /// [`crate::WidgetLook::image_transform`].
+    ///
+    /// `released` always runs once the frame is superseded, dropped, or
+    /// finished being read by the GPU/compositor. Returns `false` if the sink
+    /// was dropped.
+    pub fn push_dmabuf_transformed(
+        &self,
+        dmabuf: OwnedDmabuf,
+        transform: Transform,
+        acquire_sync_file: Option<OwnedFd>,
+        released: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        self.queue_dmabuf(
+            None,
+            dmabuf,
+            transform,
+            acquire_sync_file,
+            Box::new(released),
+        )
     }
 
     /// Queues a pooled multi-plane GPU [`OwnedDmabuf`] identified by `slot_key`
-    /// (for example a camera or V4L2 ring-buffer index).
+    /// (for example a camera or V4L2 ring-buffer index) with
+    /// [`Transform::Normal`].
     ///
     /// The sink caches the imported [`super::FrameSlot`] per `slot_key` across frames
     /// to avoid per-frame dmabuf import overhead. `released` always runs once
-    /// the frame is superseded, dropped, or no longer read.
+    /// the frame is superseded, dropped, or finished being read.
     pub fn push_dmabuf_slot(
         &self,
         slot_key: u64,
@@ -334,9 +368,34 @@ impl FramePusher {
         acquire_sync_file: Option<OwnedFd>,
         released: impl FnOnce() + Send + 'static,
     ) -> bool {
+        self.push_dmabuf_slot_transformed(
+            slot_key,
+            dmabuf,
+            Transform::Normal,
+            acquire_sync_file,
+            released,
+        )
+    }
+
+    /// Queues a pooled multi-plane GPU [`OwnedDmabuf`] identified by `slot_key`
+    /// with a per-frame orthogonal [`Transform`] applied before any view-level
+    /// [`crate::WidgetLook::image_transform`].
+    ///
+    /// The sink caches the imported [`super::FrameSlot`] per `slot_key` across
+    /// frames. `released` always runs once the frame is superseded, dropped, or
+    /// finished being read.
+    pub fn push_dmabuf_slot_transformed(
+        &self,
+        slot_key: u64,
+        dmabuf: OwnedDmabuf,
+        transform: Transform,
+        acquire_sync_file: Option<OwnedFd>,
+        released: impl FnOnce() + Send + 'static,
+    ) -> bool {
         self.queue_dmabuf(
             Some(slot_key),
             dmabuf,
+            transform,
             acquire_sync_file,
             Box::new(released),
         )
@@ -370,7 +429,8 @@ impl FramePusher {
 
     /// Presents a registered dmabuf slot identified by `slot_key` (registered
     /// via [`Self::register_dmabuf_slot`] or [`Self::push_dmabuf_slot`])
-    /// without duplicating plane file descriptors per frame.
+    /// without duplicating plane file descriptors per frame, displaying with
+    /// [`Transform::Normal`].
     ///
     /// `released` always runs once the frame is superseded, dropped, rejected,
     /// or finished being read by the GPU/compositor. Returns `false` if
@@ -381,8 +441,32 @@ impl FramePusher {
         acquire_sync_file: Option<OwnedFd>,
         released: impl FnOnce() + Send + 'static,
     ) -> bool {
+        self.present_dmabuf_slot_transformed(
+            slot_key,
+            Transform::Normal,
+            acquire_sync_file,
+            released,
+        )
+    }
+
+    /// Presents a registered dmabuf slot identified by `slot_key` with a
+    /// per-frame orthogonal [`Transform`] applied before any view-level
+    /// [`crate::WidgetLook::image_transform`], without duplicating plane file
+    /// descriptors per frame.
+    ///
+    /// `released` always runs once the frame is superseded, dropped, rejected,
+    /// or finished being read by the GPU/compositor. Returns `false` if
+    /// `slot_key` is unregistered or the sink was dropped.
+    pub fn present_dmabuf_slot_transformed(
+        &self,
+        slot_key: u64,
+        transform: Transform,
+        acquire_sync_file: Option<OwnedFd>,
+        released: impl FnOnce() + Send + 'static,
+    ) -> bool {
         let pending = PendingSlotPresent {
             slot_key,
+            transform,
             acquire_sync_file,
             released: Some(Box::new(released)),
         };
@@ -439,7 +523,8 @@ impl FramePusher {
         self.notify_main()
     }
 
-    /// Presents a registered shared-memory slot identified by `slot_key`.
+    /// Presents a registered shared-memory slot identified by `slot_key`,
+    /// resetting any per-frame transform to [`Transform::Normal`].
     ///
     /// `released` always runs once the frame is superseded, dropped, rejected,
     /// or released by the compositor (`wl_buffer.release`). Returns `false` if
@@ -474,6 +559,7 @@ impl FramePusher {
         &self,
         slot_key: Option<u64>,
         dmabuf: OwnedDmabuf,
+        transform: Transform,
         acquire_sync_file: Option<OwnedFd>,
         released: ReleaseCallback,
     ) -> bool {
@@ -483,6 +569,7 @@ impl FramePusher {
         let pending = PendingDmabuf {
             slot_key,
             dmabuf,
+            transform,
             acquire_sync_file,
             released: Some(released),
         };
@@ -701,11 +788,28 @@ impl FrameSink {
             PendingFrame::PresentSlot(pending) => {
                 self.deliver_present_dmabuf_slot(pending);
             }
-            PendingFrame::PresentShmSlot(mut pending) => {
-                if let Some(released) = pending.released.take() {
-                    self.deliver_present_shm_slot(pending.slot_key, released);
-                }
+            PendingFrame::PresentShmSlot(pending) => {
+                self.deliver_pushed_shm_slot(pending);
             }
+        }
+    }
+
+    fn deliver_pushed_shm_slot(&self, mut pending: PendingShmSlotPresent) {
+        let Some(released) = pending.released.take() else {
+            return;
+        };
+        let had_slot = {
+            let live = self.0.borrow();
+            if live.display.is_none() {
+                live.headless_pushed_shm_slots
+                    .contains_key(&pending.slot_key)
+            } else {
+                live.pushed_shm_slots.contains_key(&pending.slot_key)
+            }
+        };
+        self.deliver_present_shm_slot(pending.slot_key, released);
+        if had_slot {
+            self.reset_frame_transform();
         }
     }
 

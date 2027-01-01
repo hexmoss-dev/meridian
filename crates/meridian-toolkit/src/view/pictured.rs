@@ -161,6 +161,46 @@ pub(crate) enum Pictured {
 }
 
 impl Pictured {
+    // Applies `first` (buffer orientation) before `then` (view display transform).
+    pub(crate) const fn compose_transform(
+        first: meridian_canvas::Transform,
+        then: meridian_canvas::Transform,
+    ) -> meridian_canvas::Transform {
+        use meridian_canvas::Transform;
+
+        let first_wire = first.wire();
+        let then_wire = then.wire();
+        let first_flipped = first_wire >= 4;
+        let then_flipped = then_wire >= 4;
+        let first_rot = first_wire & 3;
+        let then_rot = then_wire & 3;
+        let rot = if first_flipped {
+            (first_rot + 4 - then_rot) & 3
+        } else {
+            (first_rot + then_rot) & 3
+        };
+        match (first_flipped ^ then_flipped, rot) {
+            (false, 0) => Transform::Normal,
+            (false, 1) => Transform::_90,
+            (false, 2) => Transform::_180,
+            (false, 3) => Transform::_270,
+            (true, 0) => Transform::Flipped,
+            (true, 1) => Transform::Flipped90,
+            (true, 2) => Transform::Flipped180,
+            _ => Transform::Flipped270,
+        }
+    }
+
+    pub(crate) const fn oriented_size(
+        size: Option<(u32, u32)>,
+        transform: meridian_canvas::Transform,
+    ) -> Option<(u32, u32)> {
+        match size {
+            Some((w, h)) if transform.swaps_axes() => Some((h, w)),
+            other => other,
+        }
+    }
+
     pub(crate) fn intrinsic_size(&self) -> Option<(u32, u32)> {
         match self {
             Self::Bytes { intrinsic, .. } => *intrinsic,
@@ -170,13 +210,10 @@ impl Pictured {
             )),
             Self::Live {
                 sink, transform, ..
-            } => sink.size().map(|(w, h)| {
-                if transform.swaps_axes() {
-                    (h, w)
-                } else {
-                    (w, h)
-                }
-            }),
+            } => Self::oriented_size(
+                sink.size(),
+                Self::compose_transform(sink.transform(), *transform),
+            ),
             Self::File { measured, .. } => *measured,
             Self::Thumbnail { .. } => None,
         }

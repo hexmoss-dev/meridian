@@ -234,3 +234,134 @@ fn field_highlights_skip_dotted_secrets_and_shift_past_ime_preedit() {
         "highlight after caret must shift right past preedit ({x_after} vs {x_before})"
     );
 }
+
+#[test]
+fn compose_transform_matches_sequential_point_mapping_for_all_64_pairs() {
+    use crate::view::Pictured;
+
+    const ALL: [Transform; 8] = [
+        Transform::Normal,
+        Transform::_90,
+        Transform::_180,
+        Transform::_270,
+        Transform::Flipped,
+        Transform::Flipped90,
+        Transform::Flipped180,
+        Transform::Flipped270,
+    ];
+
+    let apply =
+        |t: Transform, (x, y): (i32, i32), (w, h): (i32, i32)| -> ((i32, i32), (i32, i32)) {
+            let size = if t.swaps_axes() { (h, w) } else { (w, h) };
+            let point = match t {
+                Transform::Normal => (x, y),
+                Transform::_90 => (h - y, x),
+                Transform::_180 => (w - x, h - y),
+                Transform::_270 => (y, w - x),
+                Transform::Flipped => (w - x, y),
+                Transform::Flipped90 => (y, x),
+                Transform::Flipped180 => (x, h - y),
+                Transform::Flipped270 => (h - y, w - x),
+            };
+            (point, size)
+        };
+
+    for first in ALL {
+        for then in ALL {
+            let composed = Pictured::compose_transform(first, then);
+            for (x, y) in [(1, 0), (4, 1), (2, 2), (0, 3)] {
+                let (mid_pt, mid_sz) = apply(first, (x, y), (5, 3));
+                let (seq_pt, seq_sz) = apply(then, mid_pt, mid_sz);
+                let (direct_pt, direct_sz) = apply(composed, (x, y), (5, 3));
+                assert_eq!(
+                    (direct_pt, direct_sz),
+                    (seq_pt, seq_sz),
+                    "compose({first:?}, {then:?}) = {composed:?} failed at ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn drawing_picture_composes_per_frame_and_view_transforms() {
+    use meridian_canvas::ImageId;
+
+    use crate::{
+        image::FrameSink,
+        view::{Look, Pictured},
+    };
+
+    let mut typesetter = meridian_text::Typesetter::default();
+    let base = [0.0, 0.0, 0.0, 1.0];
+    let mut fonts = crate::draw::Unnamed;
+    let mut pictures = crate::draw::Framed;
+    let mut ids = crate::draw::Ids::default();
+    let mut edits = Vec::new();
+    let mut drawing = Drawing {
+        typesetter: &mut typesetter,
+        fonts: &mut fonts,
+        pictures: &mut pictures,
+        ids: &mut ids,
+        edits: &mut edits,
+        signals: [base; 3],
+        foreground: base,
+        ground: [1.0, 1.0, 1.0, 1.0],
+        focus_ring: (base, 1.0),
+        selection: base,
+        link: base,
+        default_link: base,
+        transition: None,
+        recolor: None,
+        parent_fade: None,
+        held: false,
+        hover_revealed: false,
+        afresh: false,
+        leaving: crate::draw::Leaving::Allowed,
+        mode: crate::draw::DrawMode::default(),
+        scale: 1.0,
+        now: std::time::Instant::now(),
+        blinks_until: None,
+        surface: None,
+    };
+
+    let place = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 800.0,
+    };
+    let sink = FrameSink::headless();
+    sink.set_test_frame(ImageId(7), (1920, 1080), Transform::_90);
+
+    // Per-frame _90 composed with view-level Flipped yields Flipped90 with portrait bounds.
+    let mirrored = Pictured::Live {
+        sink: sink.clone(),
+        fit: view::FrameFit::Contain,
+        transform: Transform::Flipped,
+        measured: None,
+    };
+    let nodes = drawing.picture(&mirrored, &Look::default(), place);
+    let Some(NodeData::Image(img)) = nodes.first() else {
+        panic!("expected image node, got {nodes:?}");
+    };
+    assert_eq!(img.image, ImageId(7));
+    assert_eq!(img.transform, Transform::Flipped90);
+    assert!((img.rect.width - 400.0).abs() <= 0.01);
+    assert!((img.rect.height - 711.0).abs() <= 1.0);
+
+    // Per-frame _90 composed with view-level _270 cancels back to Normal (landscape bounds).
+    let canceled = Pictured::Live {
+        sink,
+        fit: view::FrameFit::Contain,
+        transform: Transform::_270,
+        measured: None,
+    };
+    let nodes = drawing.picture(&canceled, &Look::default(), place);
+    let Some(NodeData::Image(img)) = nodes.first() else {
+        panic!("expected image node, got {nodes:?}");
+    };
+    assert_eq!(img.transform, Transform::Normal);
+    assert!((img.rect.width - 400.0).abs() <= 0.01);
+    assert!((img.rect.height - 225.0).abs() <= 0.01);
+}
