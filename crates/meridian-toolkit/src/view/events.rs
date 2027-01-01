@@ -167,6 +167,40 @@ pub enum PointerEvent {
     },
 }
 
+/// How far the pointer moved, delivered while the window is told relative
+/// motion (as it is while its pointer is locked), in surface-local logical
+/// pixels: `dx`/`dy` with pointer acceleration applied and
+/// `dx_unaccel`/`dy_unaccel` as the device reported them, at `time_us`
+/// microseconds on the compositor's clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct RelativePointerEvent {
+    pub dx: f64,
+    pub dy: f64,
+    pub dx_unaccel: f64,
+    pub dy_unaccel: f64,
+    pub time_us: u64,
+}
+
+impl RelativePointerEvent {
+    /// A relative motion `dx`/`dy` (accelerated) and `dx_unaccel`/`dy_unaccel`
+    /// at `time_us`, as a test driver delivers it.
+    #[must_use]
+    #[expect(
+        clippy::similar_names,
+        reason = "matches RelativePointerEvent field names"
+    )]
+    pub fn new(dx: f64, dy: f64, dx_unaccel: f64, dy_unaccel: f64, time_us: u64) -> Self {
+        Self {
+            dx,
+            dy,
+            dx_unaccel,
+            dy_unaccel,
+            time_us,
+        }
+    }
+}
+
 /// Input source for a scroll event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]

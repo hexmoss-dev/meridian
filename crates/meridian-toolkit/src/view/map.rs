@@ -327,6 +327,10 @@ fn handlers<M: 'static, N: 'static>(
         feel: handlers.feel,
         touch_feel: handlers.touch_feel,
         pointer: handlers.pointer.map(|pointer| owned(pointer, told)),
+        relative_pointer: handlers
+            .relative_pointer
+            .map(|relative| owned(relative, told)),
+        pointer_lock: handlers.pointer_lock.map(|locked| owned(locked, told)),
         hover: handlers.hover.map(|hover| owned(hover, told)),
         context_menu: handlers.context_menu.map(|menu| {
             let told = Rc::clone(told);

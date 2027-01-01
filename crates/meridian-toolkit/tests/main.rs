@@ -13,6 +13,7 @@ mod levels;
 mod looping;
 mod navigation;
 mod notifications;
+mod pointer_lock;
 mod program;
 mod secrets;
 mod surface;

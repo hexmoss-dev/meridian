@@ -406,6 +406,9 @@ impl<M: 'static> Shown<M> {
         if let Shell::Layer { surface, .. } = &self.surface {
             surface.let_go();
         }
+        if let Shell::Window { surface, .. } = &self.surface {
+            let _ = surface.unlock_pointer();
+        }
         let drawn = self.drawn.root.is_some() && !self.surface.closed();
         if self.fading.is_some() && drawn {
             self.leaving = Some(self.drawn.ids.cookie());

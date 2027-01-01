@@ -6,6 +6,7 @@
 //! when managing layer surfaces, session locks, or custom window chrome directly.
 
 mod carry;
+mod command;
 mod context;
 mod describe;
 mod drawn;

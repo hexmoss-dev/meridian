@@ -577,6 +577,7 @@ pub(crate) struct WindowSurface {
     app_menu: Option<MeridianAppMenuV1>,
     app_menu_wire: RefCell<window::AppMenuWire>,
     inhibitor: RefCell<Option<ZwpKeyboardShortcutsInhibitorV1>>,
+    pointer_lock: RefCell<Option<crate::seat::PointerLock>>,
     painted: Painted,
     corners: Cell<u32>,
     least: Cell<(u32, u32)>,

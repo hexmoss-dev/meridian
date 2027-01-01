@@ -12,7 +12,9 @@ use super::{
 };
 use crate::{
     tree::{Node, Shown},
-    view::{Modifiers, PointerButton, PointerEvent, ScrollDelta, ScrollSource},
+    view::{
+        Modifiers, PointerButton, PointerEvent, RelativePointerEvent, ScrollDelta, ScrollSource,
+    },
 };
 
 fn takes_scroll<M>(node: &Node<M>) -> bool {
@@ -31,6 +33,67 @@ fn has_touch_activity<M>(node: &Node<M>) -> bool {
         .and_then(|h| h.run.as_deref())
         .and_then(|r| r.touch_activity.as_ref())
         .is_some()
+}
+
+fn takes_relative_pointer<M>(node: &Node<M>) -> bool {
+    !node.handlers.insensitive()
+        && !node.handlers.inert()
+        && node.handlers.get().is_some_and(|h| {
+            h.relative_pointer.is_some()
+                || h.direct
+                    .as_deref()
+                    .is_some_and(|d| d.relative_pointer.is_some())
+        })
+}
+
+fn deliver_relative_to_node<M>(node: &Node<M>, event: RelativePointerEvent, told: &mut Vec<M>) {
+    let Some(handlers) = node.handlers.get() else {
+        return;
+    };
+    if let Some(direct) = handlers
+        .direct
+        .as_deref()
+        .and_then(|d| d.relative_pointer.as_ref())
+        && direct(event)
+    {
+        return;
+    }
+    if let Some(on_relative) = &handlers.relative_pointer {
+        told.push(on_relative(event));
+    }
+}
+
+fn find_active_relative<M>(node: &Node<M>, target: NodeId) -> Option<&Node<M>> {
+    if !node.holds.pointer_lock || node.handlers.insensitive() || node.handlers.inert() {
+        return None;
+    }
+    if super::hit::id_of(node) == Some(target) {
+        return takes_relative_pointer(node).then_some(node);
+    }
+    for child in &node.children {
+        if !node.shown.shows(child) {
+            continue;
+        }
+        if let Some(found) = find_active_relative(child, target) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_relative_fallback<M>(node: &Node<M>) -> Option<&Node<M>> {
+    if !node.holds.pointer_lock || node.handlers.insensitive() || node.handlers.inert() {
+        return None;
+    }
+    for child in node.children.iter().rev() {
+        if !node.shown.shows(child) {
+            continue;
+        }
+        if let Some(found) = find_relative_fallback(child) {
+            return Some(found);
+        }
+    }
+    takes_relative_pointer(node).then_some(node)
 }
 
 impl Fingers {
@@ -300,6 +363,50 @@ impl Fingers {
                 .and_then(|d| d.scroll_end.as_ref())
         {
             ended();
+        }
+    }
+
+    fn relative_pointer_target<'a, M>(&self, root: &'a Node<M>) -> Option<&'a Node<M>> {
+        if let Some((cap, _)) = self.direct_capture
+            && let Some(node) = find_active_relative(root, cap)
+        {
+            return Some(node);
+        }
+        if let Some(at) = self.pointer
+            && let Some(target) =
+                unoccluded_deepest(root, at, &takes_relative_pointer, &occludes_pointer)
+            && let Some((node, _)) = find(root, target, Frame::SURFACE)
+        {
+            return Some(node);
+        }
+        find_relative_fallback(root)
+    }
+
+    pub(super) fn respond_relative_pointer<M>(
+        &self,
+        root: &Node<M>,
+        event: RelativePointerEvent,
+        told: &mut Vec<M>,
+    ) {
+        if !root.holds.pointer_lock {
+            return;
+        }
+        if let Some(node) = self.relative_pointer_target(root) {
+            deliver_relative_to_node(node, event, told);
+        }
+    }
+
+    pub(super) fn respond_pointer_lock<M>(root: &Node<M>, locked: bool, told: &mut Vec<M>) {
+        if !root.holds.pointer_lock || root.handlers.insensitive() || root.handlers.inert() {
+            return;
+        }
+        if let Some(on_lock) = root.handlers.get().and_then(|h| h.pointer_lock.as_ref()) {
+            told.push(on_lock(locked));
+        }
+        for child in &root.children {
+            if root.shown.shows(child) {
+                Self::respond_pointer_lock(child, locked, told);
+            }
         }
     }
 }

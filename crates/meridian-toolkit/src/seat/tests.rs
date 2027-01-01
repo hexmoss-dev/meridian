@@ -1060,3 +1060,356 @@ fn show_cursor_presents_bitmap_reuses_released_buffers_handles_scale_and_cleans_
     assert!(snap.surfaces_destroyed.contains(&cursor_surface));
     assert_eq!(snap.buffers_destroyed.len(), 2);
 }
+
+#[derive(Debug, Default)]
+struct LockWireLog {
+    lock_requests: Vec<(u32, u32, u32)>,
+    locked_destroyed: Vec<u32>,
+    relative_created: Vec<u32>,
+    relative_destroyed: Vec<u32>,
+}
+
+struct LockWireState {
+    reg_id: Option<u32>,
+    seat_id: Option<u32>,
+    constraints_id: Option<u32>,
+    rel_mgr_id: Option<u32>,
+    locked_ids: Vec<u32>,
+    relative_ids: Vec<u32>,
+}
+
+impl LockWireState {
+    fn handle(
+        &mut self,
+        server: &mut std::os::unix::net::UnixStream,
+        log: &Mutex<LockWireLog>,
+        object: u32,
+        opcode: u32,
+        payload: &[u8],
+    ) {
+        use std::io::Write;
+        let u32_at = |offset: usize| {
+            u32::from_ne_bytes(payload[offset..offset + 4].try_into().expect("u32"))
+        };
+        if object == 1 && opcode == 1 && payload.len() >= 4 {
+            let reg = u32_at(0);
+            self.reg_id = Some(reg);
+            let _ = write_wl_global(server, reg, 1, "wl_compositor", 4);
+            let _ = write_wl_global(server, reg, 2, "wl_seat", 5);
+            let _ = write_wl_global(server, reg, 3, "zwp_pointer_constraints_v1", 1);
+            let _ = write_wl_global(server, reg, 4, "zwp_relative_pointer_manager_v1", 1);
+        } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+            let cb = u32_at(0);
+            let mut reply = Vec::with_capacity(24);
+            reply.extend_from_slice(&cb.to_ne_bytes());
+            reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+            reply.extend_from_slice(&0_u32.to_ne_bytes());
+            reply.extend_from_slice(&1_u32.to_ne_bytes());
+            reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+            reply.extend_from_slice(&cb.to_ne_bytes());
+            let _ = server.write_all(&reply);
+        } else if Some(object) == self.reg_id && opcode == 0 && payload.len() >= 8 {
+            let new_id = u32_at(payload.len() - 4);
+            match u32_at(0) {
+                2 => self.seat_id = Some(new_id),
+                3 => self.constraints_id = Some(new_id),
+                4 => self.rel_mgr_id = Some(new_id),
+                _ => {}
+            }
+        } else if Some(object) == self.constraints_id && opcode == 1 && payload.len() >= 20 {
+            let id = u32_at(0);
+            let surface = u32_at(4);
+            let lifetime = u32_at(16);
+            self.locked_ids.push(id);
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .lock_requests
+                .push((id, surface, lifetime));
+        } else if Some(object) == self.rel_mgr_id && opcode == 1 && payload.len() >= 8 {
+            let id = u32_at(0);
+            self.relative_ids.push(id);
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .relative_created
+                .push(id);
+        } else if self.locked_ids.contains(&object) && opcode == 0 {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .locked_destroyed
+                .push(object);
+        } else if self.relative_ids.contains(&object) && opcode == 0 {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .relative_destroyed
+                .push(object);
+        }
+    }
+}
+
+fn spawn_lock_wire_server() -> (
+    std::os::unix::net::UnixStream,
+    std::sync::Arc<Mutex<LockWireLog>>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::Read;
+
+    let (client, mut server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let log = std::sync::Arc::new(Mutex::new(LockWireLog::default()));
+    let log_srv = std::sync::Arc::clone(&log);
+    let thread = std::thread::spawn(move || {
+        let mut header = [0_u8; 8];
+        let mut payload = Vec::new();
+        let mut wire = LockWireState {
+            reg_id: None,
+            seat_id: None,
+            constraints_id: None,
+            rel_mgr_id: None,
+            locked_ids: Vec::new(),
+            relative_ids: Vec::new(),
+        };
+        while server.read_exact(&mut header).is_ok() {
+            let object = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
+            let word = u32::from_ne_bytes([header[4], header[5], header[6], header[7]]);
+            let size = (word >> 16) as usize;
+            let opcode = word & 0xFFFF;
+            if size < 8 {
+                break;
+            }
+            payload.resize(size - 8, 0);
+            if server.read_exact(&mut payload).is_err() {
+                break;
+            }
+            wire.handle(&mut server, &log_srv, object, opcode, &payload);
+        }
+    });
+    (client, log, thread)
+}
+
+struct LockTestHarness {
+    heard: Heard,
+    constraints: wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
+    rel_mgr: wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    seat: WlSeat,
+    pointer: WlPointer,
+    told: Shared,
+    surface: WlSurface,
+    _compositor: wayland_client::protocol::wl_compositor::WlCompositor,
+    _globals: wayland_client::globals::GlobalList,
+    queue: wayland_client::EventQueue<Heard>,
+    connection: Connection,
+    log: std::sync::Arc<Mutex<LockWireLog>>,
+    _server: JoinOnDrop,
+}
+
+impl LockTestHarness {
+    fn new() -> Self {
+        use std::sync::Arc;
+        use wayland_client::{globals::registry_queue_init, protocol::wl_compositor::WlCompositor};
+
+        let (client, log, server) = spawn_lock_wire_server();
+        let connection = Connection::from_socket(client).expect("connection");
+        let (globals, queue) = registry_queue_init::<Heard>(&connection).expect("registry");
+        let handle = queue.handle();
+        let compositor: WlCompositor = globals.bind(&handle, 4..=4, ()).expect("compositor");
+        let constraints = globals.bind(&handle, 1..=1, ()).expect("constraints");
+        let rel_mgr = globals.bind(&handle, 1..=1, ()).expect("rel_mgr");
+        let seat: WlSeat = globals
+            .bind(&handle, 5..=5, Mutex::new(Devices::for_global(2)))
+            .expect("seat");
+        let mut heard = Heard::default();
+        heard.seats.push(seat.clone());
+        let told = Shared::default();
+        let surface = compositor.create_surface(&handle, Arc::clone(&told));
+        <Heard as Dispatch<WlSeat, Mutex<Devices>>>::event(
+            &mut heard,
+            &seat,
+            wl_seat::Event::Capabilities {
+                capabilities: WEnum::Value(Capability::Pointer),
+            },
+            seat.data::<Mutex<Devices>>().expect("devices"),
+            &connection,
+            &handle,
+        );
+        let pointer = seat
+            .data::<Mutex<Devices>>()
+            .expect("devices")
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pointer
+            .clone()
+            .expect("pointer");
+        Self {
+            heard,
+            constraints,
+            rel_mgr,
+            seat,
+            pointer,
+            told,
+            surface,
+            _compositor: compositor,
+            _globals: globals,
+            queue,
+            connection,
+            log,
+            _server: JoinOnDrop(Some(server)),
+        }
+    }
+
+    fn take_inputs(&self) -> Vec<Input> {
+        std::mem::take(
+            &mut self
+                .told
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .input,
+        )
+        .into_iter()
+        .map(|(input, _)| input)
+        .collect()
+    }
+
+    fn last_lock_inner(&self) -> std::sync::Arc<Mutex<pointer_lock::LockInner>> {
+        self.pointer
+            .data::<Mutex<Pointing>>()
+            .expect("pointing")
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .locks
+            .last()
+            .expect("live lock")
+            .upgrade()
+            .expect("upgraded lock")
+    }
+}
+
+#[test]
+fn pointer_lock_dispatches_events_and_destroys_on_unlocked() {
+    use wayland_protocols::wp::{
+        pointer_constraints::zv1::client::zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+        relative_pointer::zv1::client::zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+    };
+
+    let mut h = LockTestHarness::new();
+    let handle = h.queue.handle();
+    let lock = PointerLock::request_with(
+        &h.constraints,
+        Some(&h.rel_mgr),
+        &h.surface,
+        &h.pointer,
+        &handle,
+    );
+    h.queue.roundtrip(&mut h.heard).expect("roundtrip 1");
+    let inner = h.last_lock_inner();
+    let dummy_locked = ZwpLockedPointerV1::inert(h.connection.backend().downgrade());
+    let dummy_rel = ZwpRelativePointerV1::inert(h.connection.backend().downgrade());
+
+    <Heard as Dispatch<ZwpLockedPointerV1, _>>::event(
+        &mut h.heard,
+        &dummy_locked,
+        zwp_locked_pointer_v1::Event::Locked,
+        &inner,
+        &h.connection,
+        &handle,
+    );
+    <Heard as Dispatch<ZwpRelativePointerV1, _>>::event(
+        &mut h.heard,
+        &dummy_rel,
+        zwp_relative_pointer_v1::Event::RelativeMotion {
+            utime_hi: 1,
+            utime_lo: 0x2a,
+            dx: 3.5,
+            dy: -1.25,
+            dx_unaccel: 3.0,
+            dy_unaccel: -1.0,
+        },
+        &inner,
+        &h.connection,
+        &handle,
+    );
+    <Heard as Dispatch<ZwpLockedPointerV1, _>>::event(
+        &mut h.heard,
+        &dummy_locked,
+        zwp_locked_pointer_v1::Event::Unlocked,
+        &inner,
+        &h.connection,
+        &handle,
+    );
+    <Heard as Dispatch<ZwpRelativePointerV1, _>>::event(
+        &mut h.heard,
+        &dummy_rel,
+        zwp_relative_pointer_v1::Event::RelativeMotion {
+            utime_hi: 2,
+            utime_lo: 0,
+            dx: 9.0,
+            dy: 9.0,
+            dx_unaccel: 9.0,
+            dy_unaccel: 9.0,
+        },
+        &inner,
+        &h.connection,
+        &handle,
+    );
+    h.queue.roundtrip(&mut h.heard).expect("roundtrip 2");
+
+    assert!(lock.is_released());
+    assert_eq!(
+        h.take_inputs(),
+        vec![
+            Input::PointerLock(true),
+            Input::RelativePointer(crate::view::RelativePointerEvent::new(
+                3.5,
+                -1.25,
+                3.0,
+                -1.0,
+                (1_u64 << 32) | 0x2a,
+            )),
+            Input::PointerLock(false),
+        ]
+    );
+    let snap = h.log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(snap.lock_requests.len(), 1);
+    assert_eq!(snap.locked_destroyed.len(), 1);
+    assert_eq!(snap.relative_destroyed.len(), 1);
+}
+
+#[test]
+fn pointer_lock_destroys_on_drop_and_seat_release() {
+    use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::{
+        self, ZwpLockedPointerV1,
+    };
+
+    let mut h = LockTestHarness::new();
+    let handle = h.queue.handle();
+    let lock_dropped = PointerLock::request_with(
+        &h.constraints,
+        Some(&h.rel_mgr),
+        &h.surface,
+        &h.pointer,
+        &handle,
+    );
+    drop(lock_dropped);
+
+    let lock_seat =
+        PointerLock::request_with(&h.constraints, None, &h.surface, &h.pointer, &handle);
+    let inner = h.last_lock_inner();
+    let dummy_locked = ZwpLockedPointerV1::inert(h.connection.backend().downgrade());
+    <Heard as Dispatch<ZwpLockedPointerV1, _>>::event(
+        &mut h.heard,
+        &dummy_locked,
+        zwp_locked_pointer_v1::Event::Locked,
+        &inner,
+        &h.connection,
+        &handle,
+    );
+    release_seat(&mut h.heard, &h.seat);
+    h.queue.roundtrip(&mut h.heard).expect("roundtrip");
+
+    assert!(lock_seat.is_released());
+    assert_eq!(
+        h.take_inputs(),
+        vec![Input::PointerLock(true), Input::PointerLock(false)]
+    );
+    let snap = h.log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(snap.locked_destroyed.len(), 2);
+    assert_eq!(snap.relative_destroyed.len(), 1);
+}

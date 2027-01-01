@@ -5,7 +5,8 @@ use xkbcommon::xkb::Keysym;
 use super::{
     Align, Axis, Band, Cursor, CursorHandle, Drag, DragData, DragPhase, DragPreview, DropAction,
     DropData, DropEvent, ImeEvent, ImeHandle, Insets, Key, Keystroke, Modifiers, Pinch,
-    PointerEvent, ScrollBounds, ScrollDelta, TextPurpose, Touch, View, WindowControl,
+    PointerEvent, RelativePointerEvent, ScrollBounds, ScrollDelta, TextPurpose, Touch, View,
+    WindowControl,
 };
 use crate::{access::Access, haptics::Haptic};
 
@@ -259,6 +260,7 @@ pub(crate) type DirectKey = Rc<dyn Fn(&Keystroke) -> bool>;
 pub(crate) struct DirectHandlers {
     pub(crate) key: Option<DirectKey>,
     pub(crate) pointer: Option<Rc<dyn Fn(PointerEvent) -> bool>>,
+    pub(crate) relative_pointer: Option<Rc<dyn Fn(RelativePointerEvent) -> bool>>,
     pub(crate) scroll: Option<Rc<dyn Fn(ScrollDelta) -> bool>>,
     pub(crate) scroll_end: Option<Rc<dyn Fn()>>,
     pub(crate) ime: Option<DirectIme>,
@@ -326,6 +328,8 @@ pub(crate) struct Handlers<M> {
     pub(crate) feel: Option<Haptic>,
     pub(crate) touch_feel: Option<FeltTouch>,
     pub(crate) pointer: Option<Pointed<M>>,
+    pub(crate) relative_pointer: Option<Rc<dyn Fn(RelativePointerEvent) -> M>>,
+    pub(crate) pointer_lock: Option<Rc<dyn Fn(bool) -> M>>,
     pub(crate) hover: Option<Rc<dyn Fn(bool) -> M>>,
     pub(crate) context_menu: Option<LazyViewBuilder<M>>,
     pub(crate) lazy_popover: Option<LazyPopover<M>>,
@@ -422,6 +426,8 @@ impl<M> Default for Handlers<M> {
             feel: None,
             touch_feel: None,
             pointer: None,
+            relative_pointer: None,
+            pointer_lock: None,
             hover: None,
             context_menu: None,
             lazy_popover: None,

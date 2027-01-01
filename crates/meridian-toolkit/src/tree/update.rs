@@ -168,17 +168,9 @@ impl<M> Node<M> {
         (node, children)
     }
 
-    pub(super) fn holds_itself(&self) -> Holds {
-        let seeks = self.reveal
-            || self.revealed
-            || self.revealed_centered
-            || matches!(&self.shown, Shown::LazyGrid(lazy)
-                if lazy.scroll_to.is_some_and(|(generation, _)| lazy.scrolled != Some(generation)))
-            || matches!(&self.shown, Shown::LazyList(lazy)
-                if lazy.scroll_to.is_some_and(|(generation, _)| lazy.scrolled != Some(generation)));
-        let handlers = self.handlers.get();
+    fn is_laid_out(&self, handlers: Option<&crate::view::Handlers<M>>) -> bool {
         let run = handlers.and_then(|h| h.run.as_deref());
-        let laid_out = self.popover.is_some()
+        self.popover.is_some()
             || matches!(&self.shown, Shown::CodeEditor(editor) if editor.spec.has_callbacks())
             || handlers.is_some_and(|h| {
                 h.placed.is_some()
@@ -196,8 +188,11 @@ impl<M> Node<M> {
                     || r.left_out.is_some()
                     || r.middle_fit.is_some()
                     || r.scrolled_past_top.is_some()
-            });
-        let height_for_width = self.layout.leaves_out
+            })
+    }
+
+    fn has_height_for_width(&self) -> bool {
+        self.layout.leaves_out
             || self.layout.aspect_fit.is_some()
             || match &self.shown {
                 Shown::Label(text) => text.label.wrap,
@@ -207,7 +202,18 @@ impl<M> Node<M> {
                 Shown::Columns { .. } | Shown::Wrap { .. } | Shown::Form(_) => true,
                 Shown::Scroll(scrolled) => scrolled.paged.is_some(),
                 _ => false,
-            };
+            }
+    }
+
+    pub(super) fn holds_itself(&self) -> Holds {
+        let seeks = self.reveal
+            || self.revealed
+            || self.revealed_centered
+            || matches!(&self.shown, Shown::LazyGrid(lazy)
+                if lazy.scroll_to.is_some_and(|(generation, _)| lazy.scrolled != Some(generation)))
+            || matches!(&self.shown, Shown::LazyList(lazy)
+                if lazy.scroll_to.is_some_and(|(generation, _)| lazy.scrolled != Some(generation)));
+        let handlers = self.handlers.get();
         Holds {
             asks: self.focus_asked,
             anchors: self.popover.is_some() || self.tooltip.is_some(),
@@ -241,7 +247,7 @@ impl<M> Node<M> {
             pointer_hover: handlers.is_some_and(|h| h.pointer.is_some() || h.hover.is_some())
                 || matches!(&self.shown, Shown::RichText(rich) if rich.has_links() || rich.spec.on_hover_link.is_some()),
             tooltip: handlers.is_some_and(|h| h.tooltip.is_some()),
-            laid_out,
+            laid_out: self.is_laid_out(handlers),
             scroll: matches!(self.shown, Shown::Scroll(_)),
             lazy_list: matches!(self.shown, Shown::LazyList(_)),
             entry: matches!(self.shown, Shown::Entry(_) | Shown::CodeEditor(_))
@@ -252,7 +258,14 @@ impl<M> Node<M> {
                 h.direct.as_deref().is_some_and(|d| d.pointer.is_some())
                     || h.run.as_deref().is_some_and(|r| r.touch_activity.is_some())
             }),
-            height_for_width,
+            pointer_lock: handlers.is_some_and(|h| {
+                h.relative_pointer.is_some()
+                    || h.pointer_lock.is_some()
+                    || h.direct
+                        .as_deref()
+                        .is_some_and(|d| d.relative_pointer.is_some())
+            }),
+            height_for_width: self.has_height_for_width(),
             live_aspect: matches!(self.shown, Shown::Picture(Pictured::Live { .. }))
                 || (self.layout.aspect_fit.is_some()
                     && matches!(self.shown, Shown::Picture(Pictured::File { .. }))),
