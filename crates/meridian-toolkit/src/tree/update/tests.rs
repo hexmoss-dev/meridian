@@ -409,3 +409,181 @@ fn matched_preserves_unique_keys_duplicate_fifo_and_unkeyed_sites() {
         vec![None, Some(0), Some(2), Some(3), Some(1)]
     );
 }
+
+#[test]
+fn non_aspect_fit_live_picture_dirties_on_image_id_replacement_without_rebuild() {
+    use meridian_canvas::{Edit, ImageId, NodeData, Transform};
+
+    use crate::{
+        draw::{Ids, redraw_in_style},
+        image::FrameSink,
+        tree::{Node, Place},
+    };
+
+    let sink = FrameSink::headless();
+    sink.set_test_frame(ImageId(1), (64, 32), Transform::Normal);
+
+    let make_view = || -> View<()> {
+        crate::column![
+            label("Header"),
+            crate::frame_sink(&sink).min_size(100.0, 100.0),
+        ]
+        .into()
+    };
+
+    let style = Style::new(Choices::default());
+    let mut typesetter = Typesetter::default();
+    let mut ids = Ids::default();
+    let place = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 200.0,
+        height: 200.0,
+    };
+
+    let mut root = Node::new(make_view().styled_in(&style));
+    assert!(
+        root.holds.live_aspect,
+        "non-aspect_fit Pictured::Live must propagate live sync flag to root"
+    );
+    root.allocate_root(place, &mut typesetter);
+    redraw_in_style(&mut root, &style, &mut typesetter, &mut ids);
+
+    let sent_id = |node: &Node<()>| -> Option<ImageId> {
+        node.sent.content.first().and_then(|(_, data)| match data {
+            NodeData::Image(img) => Some(img.image),
+            _ => None,
+        })
+    };
+    assert_eq!(sent_id(&root.children[1]), Some(ImageId(1)));
+    assert!(
+        !root.sync_live_aspect(),
+        "unchanged live picture must not spuriously dirty"
+    );
+
+    // Simulate a clean subtree before an out-of-band ImageId replacement (no App::body rebuild).
+    root.sent.subtree_clean = true;
+    root.children[1].sent.subtree_clean = true;
+    sink.set_test_frame(ImageId(2), (64, 32), Transform::Normal);
+
+    assert!(
+        root.sync_live_aspect(),
+        "sync_live_aspect must detect ImageId replacement on non-aspect_fit Pictured::Live"
+    );
+    assert!(
+        !root.sent.subtree_clean && !root.children[1].sent.subtree_clean,
+        "ImageId replacement must clear subtree_clean on the live node and its ancestors"
+    );
+
+    let edits = redraw_in_style(&mut root, &style, &mut typesetter, &mut ids);
+    assert!(
+        edits.iter().any(|edit| matches!(
+            edit,
+            Edit::Node {
+                node: NodeData::Image(img),
+                ..
+            } if img.image == ImageId(2)
+        )),
+        "redraw must describe replacement ImageId(2) to the canvas: {edits:?}"
+    );
+    assert_eq!(sent_id(&root.children[1]), Some(ImageId(2)));
+    assert!(
+        !root.sync_live_aspect(),
+        "synced replacement ImageId must settle cleanly"
+    );
+
+    // Also verify update_live_picture dirties when App::body() rebuilds with the same Rc<FrameSink>.
+    root.sent.subtree_clean = true;
+    root.children[1].sent.subtree_clean = true;
+    sink.set_test_frame(ImageId(3), (64, 32), Transform::Normal);
+    let mut gone = Vec::new();
+    root.update(make_view().styled_in(&style), &mut gone);
+    assert!(
+        !root.sent.subtree_clean && !root.children[1].sent.subtree_clean,
+        "update_live_picture must clear subtree_clean when ImageId changed on the same FrameSink"
+    );
+}
+
+#[test]
+fn per_frame_transform_axis_swap_relayouts_and_composes_without_rebuild() {
+    use meridian_canvas::{ImageId, NodeData, Transform};
+
+    use crate::{
+        draw::{Ids, redraw_in_style},
+        image::FrameSink,
+        tree::{Node, Place},
+        view::{FrameFit, frame_sink_with},
+    };
+
+    let sink = FrameSink::headless();
+    sink.set_test_frame(ImageId(10), (400, 200), Transform::Normal);
+
+    let style = Style::new(Choices::default());
+    let mut typesetter = Typesetter::default();
+    let mut ids = Ids::default();
+    let bounds = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 200.0,
+        height: 200.0,
+    };
+
+    // View-level Flipped composed with per-frame rotation: Normal -> Flipped, _90 -> Flipped90, _270 -> Flipped270.
+    let view: View<()> = frame_sink_with(&sink, FrameFit::Contain, Transform::Flipped)
+        .aspect_fit(200.0, 200.0)
+        .align(crate::Align::Start, crate::Align::Start)
+        .styled_in(&style);
+    let mut root = Node::new(view);
+    root.allocate_root(bounds, &mut typesetter);
+    redraw_in_style(&mut root, &style, &mut typesetter, &mut ids);
+
+    let sent_transform = |node: &Node<()>| -> Option<Transform> {
+        node.sent.content.first().and_then(|(_, data)| match data {
+            NodeData::Image(img) => Some(img.transform),
+            _ => None,
+        })
+    };
+    assert!((root.place.width - 200.0).abs() <= 0.5);
+    assert!((root.place.height - 100.0).abs() <= 0.5);
+    assert_eq!(sent_transform(&root), Some(Transform::Flipped));
+
+    // Rotate per-frame to _90 without rebuilding App::body(): aspect swaps to portrait 100x200.
+    root.sent.subtree_clean = true;
+    sink.set_test_frame(ImageId(10), (400, 200), Transform::_90);
+    root.allocate_root(bounds, &mut typesetter);
+    assert!(!root.sent.subtree_clean);
+    assert!(
+        (root.place.width - 100.0).abs() <= 0.5 && (root.place.height - 200.0).abs() <= 0.5,
+        "90-degree per-frame rotation must relayout to portrait: {:?}",
+        root.place
+    );
+    redraw_in_style(&mut root, &style, &mut typesetter, &mut ids);
+    assert_eq!(sent_transform(&root), Some(Transform::Flipped90));
+
+    // Rotate per-frame to _270 (same portrait aspect, different orientation): keeps layout, dirties draw.
+    root.sent.subtree_clean = true;
+    let laid_before = root.laid_in;
+    sink.set_test_frame(ImageId(10), (400, 200), Transform::_270);
+    assert!(root.sync_live_aspect());
+    assert_eq!(
+        root.laid_in, laid_before,
+        "same oriented aspect ratio must keep cached layout"
+    );
+    assert!(
+        !root.sent.subtree_clean,
+        "non-axis-swapping transform change must still dirty draw"
+    );
+    redraw_in_style(&mut root, &style, &mut typesetter, &mut ids);
+    assert_eq!(sent_transform(&root), Some(Transform::Flipped270));
+
+    // Return to Transform::Normal: relayouts back to landscape 200x100.
+    sink.set_test_frame(ImageId(10), (400, 200), Transform::Normal);
+    root.allocate_root(bounds, &mut typesetter);
+    assert!(
+        (root.place.width - 200.0).abs() <= 0.5 && (root.place.height - 100.0).abs() <= 0.5,
+        "resetting per-frame transform must relayout back to landscape: {:?}",
+        root.place
+    );
+    redraw_in_style(&mut root, &style, &mut typesetter, &mut ids);
+    assert_eq!(sent_transform(&root), Some(Transform::Flipped));
+}

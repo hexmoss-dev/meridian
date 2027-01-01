@@ -7,6 +7,8 @@ use std::{
     },
 };
 
+use meridian_canvas::Transform;
+
 use super::{
     ReleaseCallback,
     dmabuf::{ColorEncoding, Dmabuf, OwnedDmabuf, dmabuf_plane_ids},
@@ -218,6 +220,7 @@ impl FrameSink {
             return;
         };
         let slot_key = pending.slot_key;
+        let transform = pending.transform;
         if self.0.borrow().display.is_none() {
             let size = self
                 .0
@@ -226,13 +229,15 @@ impl FrameSink {
                 .get(&slot_key)
                 .copied();
             if let Some(size) = size {
-                self.0.borrow_mut().size = Some(size);
+                let mut live = self.0.borrow_mut();
+                live.size = Some(size);
+                live.transform = transform;
             }
             released();
             return;
         }
         let acquire = pending.acquire_sync_file.take();
-        self.present_cached_slot(slot_key, acquire, released);
+        self.present_cached_slot(slot_key, transform, acquire, released);
     }
 
     pub(super) fn deliver_pushed_dmabuf(
@@ -245,6 +250,7 @@ impl FrameSink {
             return;
         };
         let dmabuf = &pending.dmabuf;
+        let transform = pending.transform;
         if !valid_dmabuf(dmabuf) {
             released();
             return;
@@ -256,21 +262,25 @@ impl FrameSink {
                     .insert(slot_key, (dmabuf.width, dmabuf.height));
             }
             live.size = Some((dmabuf.width, dmabuf.height));
+            live.transform = transform;
             drop(live);
             released();
             return;
         }
         let acquire = pending.acquire_sync_file.take();
         if let Some(slot_key) = pending.slot_key {
-            self.deliver_pushed_dmabuf_slot(slot_key, dmabuf, acquire, released, epoch, state);
+            self.deliver_pushed_dmabuf_slot(
+                slot_key, dmabuf, transform, acquire, released, epoch, state,
+            );
             return;
         }
-        self.deliver_ephemeral_dmabuf(dmabuf, acquire, released);
+        self.deliver_ephemeral_dmabuf(dmabuf, transform, acquire, released);
     }
 
     fn deliver_ephemeral_dmabuf(
         &self,
         dmabuf: &OwnedDmabuf,
+        transform: Transform,
         acquire: Option<OwnedFd>,
         released: ReleaseCallback,
     ) {
@@ -287,7 +297,9 @@ impl FrameSink {
             match self.import_dmabuf(desc) {
                 Ok(slot) => {
                     let (done, wrapped) = wrap_release(released);
-                    if let Err(error) = self.present(&slot, &[], acquire, Some(wrapped)) {
+                    if let Err(error) =
+                        self.present_with_transform(&slot, transform, &[], acquire, Some(wrapped))
+                    {
                         tracing::warn!("cannot present pushed dmabuf: {error}");
                     } else {
                         let mut live = self.0.borrow_mut();
@@ -309,16 +321,21 @@ impl FrameSink {
             live.active_pushed_shm_slot = None;
             live.prune_retired_slots();
         }
-        if !self.update_dmabuf(desc, released) {
+        if !self.update_dmabuf_with_transform(desc, transform, released) {
             tracing::warn!("cannot update frame sink from pushed dmabuf");
         }
         self.0.borrow_mut().prune_retired_slots();
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "delivers cached or freshly imported dmabuf slot with transform and epoch"
+    )]
     fn deliver_pushed_dmabuf_slot(
         &self,
         slot_key: u64,
         dmabuf: &OwnedDmabuf,
+        transform: Transform,
         acquire: Option<OwnedFd>,
         released: ReleaseCallback,
         epoch: u64,
@@ -356,12 +373,13 @@ impl FrameSink {
             released();
             return;
         }
-        self.present_cached_slot(slot_key, acquire, released);
+        self.present_cached_slot(slot_key, transform, acquire, released);
     }
 
     fn present_cached_slot(
         &self,
         slot_key: u64,
+        transform: Transform,
         acquire: Option<OwnedFd>,
         released: ReleaseCallback,
     ) {
@@ -370,7 +388,8 @@ impl FrameSink {
         let cached = self.0.borrow_mut().pushed_slots.remove(&slot_key);
         if let Some(mut cached) = cached {
             let (done, wrapped) = wrap_release(released);
-            let result = self.present(&cached.slot, &[], acquire, Some(wrapped));
+            let result =
+                self.present_with_transform(&cached.slot, transform, &[], acquire, Some(wrapped));
             let mut live = self.0.borrow_mut();
             live.prune_retired_slots();
             live.pushed_slot_use = live.pushed_slot_use.wrapping_add(1);

@@ -1,11 +1,11 @@
 //! Per-variant `Shown` update diffs and `Kind` to `Shown` splitting.
 
-use meridian_canvas::Transform;
+use meridian_canvas::{NodeData, NodeId, Transform};
 
 use crate::{
     entry::Field,
     image::FrameSink,
-    tree::{CentredFit, Fitted, How, Lazy, LazyRows, Scrolled, Shown, Text},
+    tree::{CentredFit, Fitted, How, Lazy, LazyRows, Place, Scrolled, Shown, Text},
     view::{FormPart, FrameFit, Kind, Pictured, View},
 };
 
@@ -95,6 +95,8 @@ pub(super) fn update_stack<M>(
 
 pub(super) fn update_picture(
     has_aspect_fit: bool,
+    drawn_place: Option<Place>,
+    sent_content: &[(NodeId, NodeData)],
     old: &mut Pictured,
     new: Pictured,
 ) -> (bool, bool) {
@@ -114,6 +116,8 @@ pub(super) fn update_picture(
             },
         ) => update_live_picture(
             has_aspect_fit,
+            drawn_place,
+            sent_content,
             (old_sink, old_fit, old_transform, measured),
             (new_sink, new_fit, new_transform),
         ),
@@ -154,8 +158,33 @@ fn update_file_picture(
     (layout_changed, path_changed || fitted_changed)
 }
 
+pub(super) fn live_image_drifted(
+    sink: &FrameSink,
+    effective: Transform,
+    drawn_place: Option<Place>,
+    content: &[(NodeId, NodeData)],
+) -> bool {
+    let Some(place) = drawn_place else {
+        return false;
+    };
+    let expected = (place.width > 0.0 && place.height > 0.0)
+        .then(|| {
+            sink.current()
+                .filter(|&(_, (w, h))| w > 0 && h > 0)
+                .map(|(id, _)| (id, effective))
+        })
+        .flatten();
+    let sent = content.first().and_then(|(_, data)| match data {
+        NodeData::Image(image) => Some((image.image, image.transform)),
+        _ => None,
+    });
+    sent != expected
+}
+
 fn update_live_picture(
     has_aspect_fit: bool,
+    drawn_place: Option<Place>,
+    sent_content: &[(NodeId, NodeData)],
     (old_sink, old_fit, old_transform, measured): (
         &mut FrameSink,
         &mut FrameFit,
@@ -164,17 +193,22 @@ fn update_live_picture(
     ),
     (new_sink, new_fit, new_transform): (FrameSink, FrameFit, Transform),
 ) -> (bool, bool) {
-    let current = oriented_size(new_sink.size(), new_transform);
-    let size_changed = has_aspect_fit && *measured != current;
-    let drawn_changed =
-        *old_sink != new_sink || *old_fit != new_fit || *old_transform != new_transform;
+    let effective = Pictured::compose_transform(new_sink.transform(), new_transform);
+    let current = Pictured::oriented_size(new_sink.size(), effective);
+    let size_changed = *measured != current;
+    let layout_changed = has_aspect_fit && size_changed;
+    let drawn_changed = *old_sink != new_sink
+        || *old_fit != new_fit
+        || *old_transform != new_transform
+        || size_changed
+        || live_image_drifted(&new_sink, effective, drawn_place, sent_content);
     *old_sink = new_sink;
     *old_fit = new_fit;
     *old_transform = new_transform;
     if size_changed {
         *measured = current;
     }
-    (size_changed, size_changed || drawn_changed)
+    (layout_changed, layout_changed || drawn_changed)
 }
 
 pub(super) fn update_scroll(scrolled: &mut Scrolled, new: &Scrolled) -> (bool, bool) {
@@ -461,14 +495,4 @@ fn split_entry<M>(entry: crate::view::Entry) -> Shown<M> {
     field.spans = entry.spans;
     field.complete();
     Shown::Entry(Box::new(field))
-}
-
-pub(super) fn oriented_size(size: Option<(u32, u32)>, transform: Transform) -> Option<(u32, u32)> {
-    size.map(|(w, h)| {
-        if transform.swaps_axes() {
-            (h, w)
-        } else {
-            (w, h)
-        }
-    })
 }

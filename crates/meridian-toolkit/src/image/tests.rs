@@ -582,6 +582,7 @@ fn pending_v9_preserves_sync_until_superseded_or_cleared() {
     let pending_one = PendingV9Present {
         source_id: meridian_canvas::ImageId(1),
         size: (64, 64),
+        transform: meridian_canvas::Transform::Normal,
         slot_release: Rc::new(RefCell::new(None)),
         damage: Vec::new(),
         acquire_sync_file: Some(read_one),
@@ -599,6 +600,7 @@ fn pending_v9_preserves_sync_until_superseded_or_cleared() {
     let pending_two = PendingV9Present {
         source_id: meridian_canvas::ImageId(2),
         size: (128, 64),
+        transform: meridian_canvas::Transform::Normal,
         slot_release: Rc::new(RefCell::new(None)),
         damage: Vec::new(),
         acquire_sync_file: Some(read_two),
@@ -704,6 +706,7 @@ fn wait_v9_acquire_defers_until_fence_readable_or_clear() {
     let pending_one = PendingV9Present {
         source_id: meridian_canvas::ImageId(1),
         size: (64, 64),
+        transform: meridian_canvas::Transform::Normal,
         slot_release: Rc::new(RefCell::new(None)),
         damage: Vec::new(),
         acquire_sync_file: None,
@@ -730,6 +733,7 @@ fn wait_v9_acquire_defers_until_fence_readable_or_clear() {
     let pending_two = PendingV9Present {
         source_id: meridian_canvas::ImageId(2),
         size: (64, 64),
+        transform: meridian_canvas::Transform::Normal,
         slot_release: Rc::new(RefCell::new(None)),
         damage: Vec::new(),
         acquire_sync_file: None,
@@ -1015,4 +1019,121 @@ fn pixel_buffer_pool_recycles_buffers_across_pooled_pushes_and_caps_capacity() {
         pool.recycle(vec![0u8; 64]);
     }
     assert_eq!(pool.len(), 3);
+}
+
+#[test]
+fn frame_pusher_per_frame_transform_updates_and_resets_without_rebuilds() {
+    use std::{
+        cell::Cell,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use meridian_canvas::Transform;
+
+    let mut driver = crate::testing::AppDriver::new(|sender| TestCamera {
+        sink: sender.frame_sink(),
+        builds: Cell::new(0),
+    });
+    let initial_builds = driver.with(|app| app.builds.get());
+    let pusher = driver.with(|app| app.sink.pusher());
+    let released = Arc::new(AtomicUsize::new(0));
+
+    assert_eq!(driver.with(|app| app.sink.transform()), Transform::Normal);
+
+    let r1 = Arc::clone(&released);
+    assert!(
+        pusher.push_dmabuf_transformed(test_nv12(320, 240), Transform::_90, None, move || {
+            r1.fetch_add(1, Ordering::SeqCst);
+        })
+    );
+    driver.run_until("transformed dmabuf reaches sink", |d| {
+        d.with(|app| (app.sink.size(), app.sink.transform())) == (Some((320, 240)), Transform::_90)
+    });
+    assert_eq!(released.load(Ordering::SeqCst), 1);
+    assert_eq!(driver.with(|app| app.builds.get()), initial_builds);
+
+    // Rejected push / unregistered slot must not clobber the active transform.
+    let r_bad = Arc::clone(&released);
+    assert!(
+        !pusher.present_dmabuf_slot_transformed(99, Transform::_180, None, move || {
+            r_bad.fetch_add(1, Ordering::SeqCst);
+        })
+    );
+    assert_eq!(released.load(Ordering::SeqCst), 2);
+    assert_eq!(driver.with(|app| app.sink.transform()), Transform::_90);
+
+    // Pooled slot push + zero-fd present carry per-frame transforms cleanly.
+    let r2 = Arc::clone(&released);
+    assert!(pusher.push_dmabuf_slot_transformed(
+        0,
+        test_nv12(640, 360),
+        Transform::_270,
+        None,
+        move || {
+            r2.fetch_add(1, Ordering::SeqCst);
+        }
+    ));
+    driver.run_until("transformed dmabuf slot reaches sink", |d| {
+        d.with(|app| (app.sink.size(), app.sink.transform())) == (Some((640, 360)), Transform::_270)
+    });
+    assert_eq!(released.load(Ordering::SeqCst), 3);
+
+    let r3 = Arc::clone(&released);
+    assert!(
+        pusher.present_dmabuf_slot_transformed(0, Transform::Flipped90, None, move || {
+            r3.fetch_add(1, Ordering::SeqCst);
+        })
+    );
+    driver.run_until("present_dmabuf_slot_transformed updates transform", |d| {
+        d.with(|app| app.sink.transform()) == Transform::Flipped90
+    });
+    assert_eq!(released.load(Ordering::SeqCst), 4);
+
+    // Untransformed present resets transform to Normal.
+    let r4 = Arc::clone(&released);
+    assert!(pusher.present_dmabuf_slot(0, None, move || {
+        r4.fetch_add(1, Ordering::SeqCst);
+    }));
+    driver.run_until("untransformed present resets transform", |d| {
+        d.with(|app| app.sink.transform()) == Transform::Normal
+    });
+    assert_eq!(released.load(Ordering::SeqCst), 5);
+
+    // CPU pixel push resets transform to Normal.
+    assert!(pusher.present_dmabuf_slot_transformed(0, Transform::_90, None, || {}));
+    driver.run_until("re-rotate to 90", |d| {
+        d.with(|app| app.sink.transform()) == Transform::_90
+    });
+    assert!(pusher.push_pixels(8, 8, 32, vec![0; 8 * 8 * 4]));
+    driver.run_until("push_pixels resets transform", |d| {
+        d.with(|app| (app.sink.size(), app.sink.transform())) == (Some((8, 8)), Transform::Normal)
+    });
+
+    // SHM slot present resets transform to Normal.
+    assert!(pusher.present_dmabuf_slot_transformed(0, Transform::_270, None, || {}));
+    driver.run_until("re-rotate to 270", |d| {
+        d.with(|app| app.sink.transform()) == Transform::_270
+    });
+    let shm_fd =
+        rustix::fs::memfd_create("shm-reset", rustix::fs::MemfdFlags::CLOEXEC).expect("shm memfd");
+    rustix::fs::ftruncate(&shm_fd, 4 * 4 * 4).expect("truncate");
+    assert!(pusher.register_shm_slot(0, shm_fd, 4, 4, 16));
+    assert!(pusher.present_shm_slot(0, || {}));
+    driver.run_until("present_shm_slot resets transform", |d| {
+        d.with(|app| (app.sink.size(), app.sink.transform())) == (Some((4, 4)), Transform::Normal)
+    });
+
+    // Clear resets transform to Normal.
+    assert!(pusher.present_dmabuf_slot_transformed(0, Transform::Flipped, None, || {}));
+    driver.run_until("re-rotate to flipped", |d| {
+        d.with(|app| app.sink.transform()) == Transform::Flipped
+    });
+    assert!(pusher.clear());
+    driver.run_until("clear resets transform", |d| {
+        d.with(|app| (app.sink.size(), app.sink.transform())) == (None, Transform::Normal)
+    });
+    assert_eq!(driver.with(|app| app.builds.get()), initial_builds);
 }

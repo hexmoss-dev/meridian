@@ -153,7 +153,7 @@ impl Drawing<'_> {
                 if let Some(surface) = &self.surface {
                     sink.attach_surface(surface);
                 }
-                let transform = *transform;
+                let transform = Pictured::compose_transform(sink.transform(), *transform);
                 sink.current()
                     .filter(|&(_, (w, h))| w > 0 && h > 0)
                     .map(|(image, size)| {

@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{Read, Write},
     os::unix::net::UnixStream,
     rc::{Rc, Weak},
@@ -28,6 +28,7 @@ const WL_COMPOSITOR_CREATE_SURFACE: u32 = 0;
 const WL_SHM_CREATE_POOL: u32 = 0;
 const WL_SHM_POOL_CREATE_BUFFER: u32 = 0;
 const WL_SHM_POOL_DESTROY: u32 = 1;
+const WL_BUFFER_DESTROY: u32 = 0;
 const WL_BUFFER_EVT_RELEASE: u32 = 0;
 const WL_SURFACE_COMMIT: u32 = 6;
 const XDG_WM_BASE_GET_XDG_SURFACE: u32 = 2;
@@ -36,6 +37,7 @@ const XDG_SURFACE_ACK_CONFIGURE: u32 = 4;
 const CANVAS_MANAGER_GET_CANVAS: u32 = 1;
 const CANVAS_MANAGER_CREATE_IMAGE: u32 = 3;
 const CANVAS_MANAGER_CREATE_IMAGE_SLOT: u32 = 6;
+const CANVAS_IMAGE_DESTROY: u32 = 0;
 const CANVAS_DAMAGE_IMAGE: u32 = 6;
 const CANVAS_PRESENT_IMAGE: u32 = 7;
 const CANVAS_UPLOAD_IMAGE_SLOT: u32 = 10;
@@ -66,6 +68,8 @@ enum WireEvent {
         buffer: u32,
     },
     CreateImageSlot(u32),
+    DestroyImage(u32),
+    DestroyBuffer(u32),
 }
 
 struct StubConfigure {
@@ -83,6 +87,8 @@ struct StubIds {
     canvas_manager: Option<u32>,
     shm: Option<u32>,
     shm_pools: HashSet<u32>,
+    shm_buffers: HashSet<u32>,
+    image_objects: HashMap<u32, u32>,
     surface: Option<u32>,
     xdg_surface: Option<u32>,
     toplevel: Option<u32>,
@@ -195,6 +201,49 @@ fn handle_display_request(
     }
 }
 
+fn handle_shm_request(
+    object: u32,
+    opcode: u32,
+    payload: &[u8],
+    ids: &mut StubIds,
+    events: &Mutex<Vec<WireEvent>>,
+) -> bool {
+    if Some(object) == ids.shm && opcode == WL_SHM_CREATE_POOL && payload.len() >= 8 {
+        ids.shm_pools.insert(read_u32(&payload[0..4]));
+        let size = i32::from_ne_bytes(payload[4..8].try_into().expect("size"));
+        events
+            .lock()
+            .expect("events")
+            .push(WireEvent::CreateShmPool(size));
+        return true;
+    }
+    if ids.shm_pools.contains(&object) {
+        if opcode == WL_SHM_POOL_CREATE_BUFFER && payload.len() >= 24 {
+            let id = read_u32(&payload[0..4]);
+            ids.shm_buffers.insert(id);
+            events
+                .lock()
+                .expect("events")
+                .push(WireEvent::CreateShmBuffer {
+                    id,
+                    format: read_u32(&payload[20..24]),
+                });
+        } else if opcode == WL_SHM_POOL_DESTROY {
+            ids.shm_pools.remove(&object);
+        }
+        return true;
+    }
+    if ids.shm_buffers.contains(&object) && opcode == WL_BUFFER_DESTROY {
+        ids.shm_buffers.remove(&object);
+        events
+            .lock()
+            .expect("events")
+            .push(WireEvent::DestroyBuffer(object));
+        return true;
+    }
+    false
+}
+
 fn handle_object_request(
     object: u32,
     opcode: u32,
@@ -202,6 +251,9 @@ fn handle_object_request(
     ids: &mut StubIds,
     events: &Mutex<Vec<WireEvent>>,
 ) {
+    if handle_shm_request(object, opcode, payload, ids, events) {
+        return;
+    }
     if Some(object) == ids.registry && opcode == 0 && payload.len() >= 8 {
         let name = read_u32(payload);
         let new_id = read_u32(&payload[payload.len() - 4..]);
@@ -212,25 +264,14 @@ fn handle_object_request(
             5 => ids.shm = Some(new_id),
             _ => {}
         }
-    } else if Some(object) == ids.shm && opcode == WL_SHM_CREATE_POOL && payload.len() >= 8 {
-        ids.shm_pools.insert(read_u32(&payload[0..4]));
-        let size = i32::from_ne_bytes(payload[4..8].try_into().expect("size"));
+    } else if let Some(&handle) = ids.image_objects.get(&object)
+        && opcode == CANVAS_IMAGE_DESTROY
+    {
+        ids.image_objects.remove(&object);
         events
             .lock()
             .expect("events")
-            .push(WireEvent::CreateShmPool(size));
-    } else if ids.shm_pools.contains(&object) {
-        if opcode == WL_SHM_POOL_CREATE_BUFFER && payload.len() >= 24 {
-            events
-                .lock()
-                .expect("events")
-                .push(WireEvent::CreateShmBuffer {
-                    id: read_u32(&payload[0..4]),
-                    format: read_u32(&payload[20..24]),
-                });
-        } else if opcode == WL_SHM_POOL_DESTROY {
-            ids.shm_pools.remove(&object);
-        }
+            .push(WireEvent::DestroyImage(handle));
     } else if Some(object) == ids.compositor
         && opcode == WL_COMPOSITOR_CREATE_SURFACE
         && payload.len() >= 4
@@ -250,15 +291,21 @@ fn handle_object_request(
         if opcode == CANVAS_MANAGER_GET_CANVAS && payload.len() >= 4 {
             ids.canvas = Some(read_u32(payload));
         } else if opcode == CANVAS_MANAGER_CREATE_IMAGE && payload.len() >= 12 {
+            let obj_id = read_u32(&payload[0..4]);
+            let handle = read_u32(&payload[4..8]);
+            ids.image_objects.insert(obj_id, handle);
             events.lock().expect("events").push(WireEvent::CreateImage {
-                handle: read_u32(&payload[4..8]),
+                handle,
                 buffer: read_u32(&payload[8..12]),
             });
         } else if opcode == CANVAS_MANAGER_CREATE_IMAGE_SLOT && payload.len() >= 8 {
+            let obj_id = read_u32(&payload[0..4]);
+            let handle = read_u32(&payload[4..8]);
+            ids.image_objects.insert(obj_id, handle);
             events
                 .lock()
                 .expect("events")
-                .push(WireEvent::CreateImageSlot(read_u32(&payload[4..8])));
+                .push(WireEvent::CreateImageSlot(handle));
         }
     } else if Some(object) == ids.surface && opcode == WL_SURFACE_COMMIT {
         events
@@ -757,5 +804,178 @@ fn update_pixels_damaged_uses_v20_damage_image_and_upload_image_slot() {
 
     let stub = harness.stub;
     drop((harness.sink, harness.window, harness.display));
+    stub.join();
+}
+
+fn uploaded_slot_buffer(events: &[WireEvent], slot_handle: u32) -> Option<u32> {
+    events.iter().find_map(|event| match *event {
+        WireEvent::UploadImageSlot { slot, buffer } if slot == slot_handle => Some(buffer),
+        _ => None,
+    })
+}
+
+#[test]
+fn shm_staging_overflow_past_two_busy_slots_keeps_compositor_slot_and_image_id() {
+    let harness = setup_shm_slot_harness(20, "Overflow v20");
+    let pixels = vec![0xaa_u8; 16 * 8 * 4];
+    let dmg = [crate::image::DamageRect {
+        x: 1,
+        y: 1,
+        width: 4,
+        height: 4,
+    }];
+    let push = || {
+        assert!(harness.sink.update_pixels_damaged(16, 8, 64, &pixels, &dmg));
+        harness.display.roundtrip();
+        harness.stub.take_events()
+    };
+
+    // Frame 1: allocates persistent slot 0 and creates compositor_slot.
+    let events_1 = push();
+    let initial_current = harness.sink.current().expect("active slot image");
+    let slot_handle = events_1
+        .iter()
+        .find_map(|e| match *e {
+            WireEvent::CreateImageSlot(handle) => Some(handle),
+            _ => None,
+        })
+        .expect("v20 must create one persistent image slot");
+    assert_eq!(initial_current.0, ImageId(slot_handle));
+    let buf_1 = uploaded_slot_buffer(&events_1, slot_handle).expect("frame 1 upload");
+
+    // Frames 2 and 3 (buf_1 and buf_2 still busy): use 2nd and 3rd persistent staging slots.
+    for frame in 2..=3 {
+        let events = push();
+        assert_eq!(
+            harness.sink.current(),
+            Some(initial_current),
+            "frame {frame}"
+        );
+        assert!(!events.contains(&WireEvent::DestroyImage(slot_handle)));
+        assert!(uploaded_slot_buffer(&events, slot_handle).is_some());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, WireEvent::CreateImage { .. }))
+        );
+    }
+
+    // Frame 4 (all 3 persistent slots busy): overflow uploads into the existing slot
+    // without tearing it down, and destroys its transient wl_buffer on release.
+    let events_4 = push();
+    assert_eq!(harness.sink.current(), Some(initial_current));
+    assert!(!events_4.contains(&WireEvent::DestroyImage(slot_handle)));
+    let overflow_buf =
+        uploaded_slot_buffer(&events_4, slot_handle).expect("overflow upload into existing slot");
+    harness.stub.release_buffer(overflow_buf);
+    harness.display.roundtrip();
+    harness.display.roundtrip();
+    assert!(
+        harness
+            .stub
+            .take_events()
+            .contains(&WireEvent::DestroyBuffer(overflow_buf)),
+        "transient overflow wl_buffer must be destroyed on release"
+    );
+
+    // Releasing persistent slot 0 lets frame 5 reuse buf_1 with zero new allocations.
+    harness.stub.release_buffer(buf_1);
+    harness.display.roundtrip();
+    harness.stub.take_events();
+    let events_5 = push();
+    assert!(!events_5.iter().any(|e| matches!(
+        e,
+        WireEvent::CreateShmPool(_) | WireEvent::CreateShmBuffer { .. }
+    )));
+    assert_eq!(uploaded_slot_buffer(&events_5, slot_handle), Some(buf_1));
+
+    let stub = harness.stub;
+    drop((harness.sink, harness.window, harness.display));
+    stub.join();
+}
+
+#[test]
+fn shm_staging_overflow_on_v19_keeps_compositor_slot() {
+    let pixels = vec![0xaa_u8; 16 * 8 * 4];
+    let harness_v19 = setup_shm_slot_harness(19, "Overflow v19");
+    assert!(
+        harness_v19
+            .sink
+            .update_pixels_damaged(16, 8, 64, &pixels, &[])
+    );
+    harness_v19.display.roundtrip();
+    let v19_initial = harness_v19.sink.current().expect("v19 slot image");
+    let v19_slot = v19_initial.0.0;
+    harness_v19.stub.take_events();
+    for _ in 0..3 {
+        assert!(
+            harness_v19
+                .sink
+                .update_pixels_damaged(16, 8, 64, &pixels, &[])
+        );
+        harness_v19.display.roundtrip();
+        let evs = harness_v19.stub.take_events();
+        assert_eq!(harness_v19.sink.current(), Some(v19_initial));
+        assert!(
+            !evs.contains(&WireEvent::DestroyImage(v19_slot)),
+            "v19 overflow must preserve compositor_slot: {evs:?}"
+        );
+    }
+    let stub_v19 = harness_v19.stub;
+    drop((harness_v19.sink, harness_v19.window, harness_v19.display));
+    stub_v19.join();
+}
+
+#[test]
+fn present_transform_change_wakes_display_and_steady_transform_stays_quiet() {
+    use std::sync::atomic::AtomicUsize;
+
+    use meridian_canvas::Transform;
+
+    let harness = setup_shm_slot_harness(20, "Transform wake");
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let on_wake = Arc::clone(&wakes);
+    harness.display.on_change(move || {
+        on_wake.fetch_add(1, Ordering::SeqCst);
+    });
+    let slot = test_slot(&harness.display, 1);
+
+    harness
+        .sink
+        .present_with_transform(&slot, Transform::Normal, &[], None, None)
+        .expect("initial present");
+    assert_eq!(wakes.swap(0, Ordering::SeqCst), 1);
+    assert_eq!(harness.sink.transform(), Transform::Normal);
+
+    // Repeating same slot, size, and transform must stay on the quiet fast path.
+    harness
+        .sink
+        .present_with_transform(&slot, Transform::Normal, &[], None, None)
+        .expect("steady present");
+    assert_eq!(wakes.swap(0, Ordering::SeqCst), 0);
+
+    // Changing only per-frame transform on the same slot must wake redraw.
+    harness
+        .sink
+        .present_with_transform(&slot, Transform::_90, &[], None, None)
+        .expect("rotated present");
+    assert_eq!(wakes.swap(0, Ordering::SeqCst), 1);
+    assert_eq!(harness.sink.transform(), Transform::_90);
+
+    // Steady rotated frames stay quiet again.
+    harness
+        .sink
+        .present_with_transform(&slot, Transform::_90, &[], None, None)
+        .expect("steady rotated present");
+    assert_eq!(wakes.swap(0, Ordering::SeqCst), 0);
+
+    // Pixel upload resets per-frame transform to Normal and wakes redraw.
+    let pixels = vec![0x88_u8; 64 * 64 * 4];
+    assert!(harness.sink.update_pixels(64, 64, 64 * 4, &pixels));
+    assert_eq!(wakes.swap(0, Ordering::SeqCst), 1);
+    assert_eq!(harness.sink.transform(), Transform::Normal);
+
+    let stub = harness.stub;
+    drop((slot, harness.sink, harness.window, harness.display));
     stub.join();
 }

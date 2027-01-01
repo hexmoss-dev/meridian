@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
-use meridian_canvas::ImageId;
+use meridian_canvas::{ImageId, Transform};
 #[cfg(feature = "own-drawing")]
 use meridian_renderer::scene;
 #[cfg(feature = "own-drawing")]
@@ -200,6 +200,7 @@ pub(super) struct LiveFrame {
     pub(super) compositor_acquire: Option<CompositorTimeline>,
     pub(super) surface: Option<wayland_client::backend::ObjectId>,
     pub(super) size: Option<(u32, u32)>,
+    pub(super) transform: Transform,
     pub(super) pusher: Option<PusherRelay>,
 }
 
@@ -234,8 +235,23 @@ impl LiveFrame {
             compositor_acquire: None,
             surface: None,
             size: None,
+            transform: Transform::Normal,
             pusher: None,
         }
+    }
+
+    pub(super) fn current_image_id(&self) -> Option<ImageId> {
+        #[cfg(feature = "own-drawing")]
+        if let Some((id, _)) = &self.own {
+            return Some(*id);
+        }
+        if let Some((id, _)) = &self.compositor_slot {
+            return Some(*id);
+        }
+        if let Some((id, _)) = &self.legacy_present {
+            return Some(*id);
+        }
+        self.compositor.as_ref().map(Image::id)
     }
 
     pub(super) fn display(&self) -> Result<&Display, FrameError> {
@@ -257,6 +273,7 @@ impl LiveFrame {
     pub(super) fn queue_pending_v9(&mut self, pending: PendingV9Present) -> Vec<ReleaseCallback> {
         let canceled = self.cancel_pending_v9();
         self.size = Some(pending.size);
+        self.transform = pending.transform;
         self.pending_v9 = Some(pending);
         canceled
     }
@@ -355,6 +372,13 @@ impl FrameSink {
     /// Size in pixels of the frame currently held, if any.
     pub fn size(&self) -> Option<(u32, u32)> {
         self.0.borrow().size
+    }
+
+    /// Orthogonal transform carried by the current live frame, or
+    /// [`Transform::Normal`] when none was set.
+    #[must_use]
+    pub fn transform(&self) -> Transform {
+        self.0.borrow().transform
     }
 
     /// Pre-imports a 1..=4 plane GPU dmabuf for zero-overhead presentation via
@@ -548,6 +572,17 @@ impl FrameSink {
         acquire_sync_file: Option<OwnedFd>,
         released: Option<Box<dyn FnOnce() + Send + 'static>>,
     ) -> Result<(), FrameError> {
+        self.present_with_transform(slot, Transform::Normal, damage, acquire_sync_file, released)
+    }
+
+    pub(super) fn present_with_transform(
+        &self,
+        slot: &FrameSlot,
+        transform: Transform,
+        damage: &[DamageRect],
+        acquire_sync_file: Option<OwnedFd>,
+        released: Option<ReleaseCallback>,
+    ) -> Result<(), FrameError> {
         let mut released = ReleaseGuard::new(released);
         let live = self.0.borrow_mut();
         let backend = live.display()?.0.globals.canvases.clone();
@@ -557,6 +592,7 @@ impl FrameSink {
                 live,
                 &drawing,
                 *size,
+                transform,
                 texture,
                 damage,
                 acquire_sync_file,
@@ -577,6 +613,7 @@ impl FrameSink {
                         live,
                         *source_id,
                         *size,
+                        transform,
                         acquire_sync_file,
                         released.take(),
                     );
@@ -588,6 +625,7 @@ impl FrameSink {
                     &manager,
                     *source_id,
                     *size,
+                    transform,
                     slot_release,
                     damage,
                     acquire_sync_file,
@@ -603,21 +641,57 @@ impl FrameSink {
 
     /// Replaces the frame with a 1..=4 plane GPU dmabuf without rebuilding the
     /// view tree. Invokes `released` once the previous or replaced buffer is no
-    /// longer in use.
+    /// longer in use. Resets any per-frame transform to [`Transform::Normal`].
     pub fn update_dmabuf(
         &self,
         dmabuf: Dmabuf<'_>,
+        released: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        self.update_dmabuf_with_transform(dmabuf, Transform::Normal, released)
+    }
+
+    #[cfg(feature = "own-drawing")]
+    fn update_own_dmabuf(
+        mut live: std::cell::RefMut<'_, LiveFrame>,
+        display: &Display,
+        drawing: &Rc<OwnDrawing>,
+        dmabuf: Dmabuf<'_>,
+        transform: Transform,
+        released: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        let mut released = ReleaseGuard::new(Some(Box::new(released)));
+        let Ok(id) = populate_own_slot(&live, &display.0.pictures, drawing, |id| {
+            let texture = drawing.import_dmabuf_texture(dmabuf)?;
+            let held = released
+                .take()
+                .map(|cb| scene::Held::new(OwnRelease::new(cb)));
+            drawing.update_slot_texture(id.0, texture, held, Vec::new());
+            Ok::<(), meridian_vulkan::VulkanError>(())
+        }) else {
+            drop(live);
+            return false;
+        };
+        live.own = Some((id, Rc::downgrade(drawing)));
+        live.size = Some((dmabuf.width, dmabuf.height));
+        live.transform = transform;
+        drawing.all_due();
+        display.0.heard.borrow_mut().changed = true;
+        drop(live);
+        display.tell();
+        true
+    }
+
+    pub(super) fn update_dmabuf_with_transform(
+        &self,
+        dmabuf: Dmabuf<'_>,
+        transform: Transform,
         released: impl FnOnce() + Send + 'static,
     ) -> bool {
         if validate_dmabuf_planes(dmabuf).is_err() {
             released();
             return false;
         }
-        #[cfg_attr(
-            not(feature = "own-drawing"),
-            expect(unused_mut, reason = "mut needed only by own-drawing")
-        )]
-        let mut live = self.0.borrow_mut();
+        let live = self.0.borrow_mut();
         let Some(display) = live.display.clone() else {
             drop(live);
             released();
@@ -626,25 +700,7 @@ impl FrameSink {
         #[cfg(feature = "own-drawing")]
         if let Canvases::Own(drawing) = &display.0.globals.canvases {
             let drawing = Rc::clone(drawing);
-            let mut released = ReleaseGuard::new(Some(Box::new(released)));
-            let Ok(id) = populate_own_slot(&live, &display.0.pictures, &drawing, |id| {
-                let texture = drawing.import_dmabuf_texture(dmabuf)?;
-                let held = released
-                    .take()
-                    .map(|cb| scene::Held::new(OwnRelease::new(cb)));
-                drawing.update_slot_texture(id.0, texture, held, Vec::new());
-                Ok::<(), meridian_vulkan::VulkanError>(())
-            }) else {
-                drop(live);
-                return false;
-            };
-            live.own = Some((id, Rc::downgrade(&drawing)));
-            live.size = Some((dmabuf.width, dmabuf.height));
-            drawing.all_due();
-            display.0.heard.borrow_mut().changed = true;
-            drop(live);
-            display.tell();
-            return true;
+            return Self::update_own_dmabuf(live, &display, &drawing, dmabuf, transform, released);
         }
         drop(live);
         let Some(image) = display.image_from_dmabuf(dmabuf, released) else {
@@ -659,6 +715,7 @@ impl FrameSink {
         live.active_pushed_shm_slot = None;
         live.shm_staging = None;
         live.size = Some(image.size());
+        live.transform = transform;
         live.compositor = Some(image);
         display.0.heard.borrow_mut().changed = true;
         drop(live);
@@ -697,6 +754,7 @@ impl FrameSink {
                 return false;
             }
             live.size = Some((width, height));
+            live.transform = Transform::Normal;
             return true;
         };
         #[cfg(feature = "own-drawing")]
@@ -714,6 +772,7 @@ impl FrameSink {
             };
             live.own = Some((id, Rc::downgrade(&drawing)));
             live.size = Some((width, height));
+            live.transform = Transform::Normal;
             drawing.all_due();
             display.0.heard.borrow_mut().changed = true;
             drop(live);
@@ -745,6 +804,7 @@ impl FrameSink {
         live.retire_all_pushed_slots();
         live.compositor = None;
         live.size = None;
+        live.transform = Transform::Normal;
         let display = live.display.clone();
         if let Some(display) = &display {
             display.0.heard.borrow_mut().changed = true;
@@ -758,20 +818,34 @@ impl FrameSink {
         }
     }
 
+    pub(super) fn reset_frame_transform(&self) {
+        let mut live = self.0.borrow_mut();
+        if live.transform == Transform::Normal {
+            return;
+        }
+        live.transform = Transform::Normal;
+        let display = live.display.clone();
+        if let Some(display) = &display {
+            display.0.heard.borrow_mut().changed = true;
+        }
+        drop(live);
+        if let Some(display) = display {
+            display.tell();
+        }
+    }
+
     pub(crate) fn current(&self) -> Option<(ImageId, (u32, u32))> {
         let live = self.0.borrow();
         let size = live.size?;
-        #[cfg(feature = "own-drawing")]
-        if let Some((id, _)) = &live.own {
-            return Some((*id, size));
-        }
-        if let Some((id, _)) = &live.compositor_slot {
-            return Some((*id, size));
-        }
-        if let Some((id, _)) = &live.legacy_present {
-            return Some((*id, size));
-        }
-        live.compositor.as_ref().map(|img| (img.id(), img.size()))
+        live.current_image_id().map(|id| (id, size))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_frame(&self, id: ImageId, size: (u32, u32), transform: Transform) {
+        let mut live = self.0.borrow_mut();
+        live.legacy_present = Some((id, None));
+        live.size = Some(size);
+        live.transform = transform;
     }
 }
 

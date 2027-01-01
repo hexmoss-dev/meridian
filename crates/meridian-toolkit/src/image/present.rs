@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use meridian_canvas::ImageId;
+use meridian_canvas::{ImageId, Transform};
 #[cfg(feature = "own-drawing")]
 use meridian_renderer::{
     geometry::{Buffer, Rectangle},
@@ -135,6 +135,7 @@ pub(super) struct PendingLegacyWatch {
 pub(super) struct PendingV9Present {
     pub(super) source_id: ImageId,
     pub(super) size: (u32, u32),
+    pub(super) transform: Transform,
     pub(super) slot_release: Rc<RefCell<Option<CompositorTimeline>>>,
     pub(super) damage: Vec<DamageRect>,
     pub(super) acquire_sync_file: Option<OwnedFd>,
@@ -177,6 +178,7 @@ pub(super) fn present_compositor_legacy(
     mut live: std::cell::RefMut<'_, LiveFrame>,
     source_id: ImageId,
     size: (u32, u32),
+    transform: Transform,
     acquire_sync_file: Option<OwnedFd>,
     released: Option<ReleaseCallback>,
 ) {
@@ -204,7 +206,7 @@ pub(super) fn present_compositor_legacy(
                     return false;
                 }
                 live.pending_legacy_watch = None;
-                commit_legacy_present(live, source_id, size, cb);
+                commit_legacy_present(live, source_id, size, transform, cb);
             } else if let Some(cb) = cb {
                 cb();
             }
@@ -222,13 +224,13 @@ pub(super) fn present_compositor_legacy(
             return;
         }
         let cb = cb_slot.lock().ok().and_then(|mut g| g.take());
-        commit_legacy_present(live, source_id, size, cb);
+        commit_legacy_present(live, source_id, size, transform, cb);
         if let Some(cb) = cancelled {
             cb();
         }
         return;
     }
-    commit_legacy_present(live, source_id, size, released);
+    commit_legacy_present(live, source_id, size, transform, released);
     if let Some(cb) = cancelled {
         cb();
     }
@@ -238,6 +240,7 @@ fn commit_legacy_present(
     mut live: std::cell::RefMut<'_, LiveFrame>,
     source_id: ImageId,
     size: (u32, u32),
+    transform: Transform,
     released: Option<ReleaseCallback>,
 ) {
     if let Some((_, object)) = live.compositor_slot.take() {
@@ -251,13 +254,15 @@ fn commit_legacy_present(
     {
         callbacks.push(prev_cb);
     }
-    live.compositor = None;
+    let prev_compositor = live.compositor.take();
     live.size = Some(size);
+    live.transform = transform;
     let display = live.display.clone();
     if let Some(display) = &display {
         display.0.heard.borrow_mut().changed = true;
     }
     drop(live);
+    drop(prev_compositor);
     fire_callbacks(callbacks);
     if let Some(display) = display {
         display.flush();
@@ -266,17 +271,23 @@ fn commit_legacy_present(
 }
 
 #[cfg(feature = "own-drawing")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "passes live frame, slot metadata, transform, damage, and explicit sync handles"
+)]
 pub(super) fn present_own(
     mut live: std::cell::RefMut<'_, LiveFrame>,
     drawing: &Rc<OwnDrawing>,
     size: (u32, u32),
+    transform: Transform,
     texture: &Texture,
     damage: &[DamageRect],
     acquire_sync_file: Option<OwnedFd>,
     released: &mut ReleaseGuard,
 ) -> Result<(), FrameError> {
     let display = live.display()?.clone();
-    let first_or_resized = live.own.is_none() || live.size != Some(size);
+    let first_or_resized =
+        live.own.is_none() || live.size != Some(size) || live.transform != transform;
     let id = if let Some((id, _)) = &live.own {
         *id
     } else {
@@ -303,6 +314,7 @@ pub(super) fn present_own(
     drawing.update_slot_texture(id.0, texture.clone(), held, buf_damage);
     live.own = Some((id, Rc::downgrade(drawing)));
     live.size = Some(size);
+    live.transform = transform;
     drawing.mark_due(live.surface.as_ref());
     if first_or_resized {
         display.0.heard.borrow_mut().changed = true;
@@ -314,7 +326,7 @@ pub(super) fn present_own(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "passes live frame, slot metadata, damage, and explicit sync handles"
+    reason = "passes live frame, slot metadata, transform, damage, and explicit sync handles"
 )]
 pub(super) fn present_compositor(
     cell: &Rc<RefCell<LiveFrame>>,
@@ -322,6 +334,7 @@ pub(super) fn present_compositor(
     manager: &MeridianCanvasManagerV1,
     source_id: ImageId,
     size: (u32, u32),
+    transform: Transform,
     slot_release: &Rc<RefCell<Option<CompositorTimeline>>>,
     damage: &[DamageRect],
     acquire_sync_file: Option<OwnedFd>,
@@ -333,7 +346,10 @@ pub(super) fn present_compositor(
         ));
     }
     let display = live.display()?.clone();
-    let first_or_resized = live.compositor_slot.is_none() || live.size != Some(size);
+    let first_or_resized = live.compositor_slot.is_none()
+        || live.size != Some(size)
+        || live.transform != transform
+        || live.compositor.is_some();
     let slot_id = ensure_compositor_slot(&mut live, manager)?;
     let target = live
         .surface
@@ -344,6 +360,7 @@ pub(super) fn present_compositor(
     let mut pending = PendingV9Present {
         source_id,
         size,
+        transform,
         slot_release: Rc::clone(slot_release),
         damage: damage.to_vec(),
         acquire_sync_file,
@@ -600,15 +617,20 @@ fn commit_v9_now(
     if let Some(cb) = prev_fallback {
         callbacks.push(cb);
     }
+    let prev_compositor = live.compositor.take();
+    let notify =
+        first_or_resized || live.transform != pending.transform || prev_compositor.is_some();
     live.size = Some(pending.size);
-    if first_or_resized {
+    live.transform = pending.transform;
+    if notify {
         display.0.heard.borrow_mut().changed = true;
     }
     drop(live);
+    drop(prev_compositor);
     if commit {
         display.flush();
     }
-    if commit_now && first_or_resized {
+    if commit_now && notify {
         display.tell();
     }
     fire_callbacks(callbacks);

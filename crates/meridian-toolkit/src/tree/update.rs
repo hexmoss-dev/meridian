@@ -15,8 +15,8 @@ use self::matching::warn_duplicate_sibling_keys;
 use self::{
     matching::{matched, same_site, sort},
     shown::{
-        oriented_size, split, update_label, update_lazy_grid, update_lazy_list, update_picture,
-        update_scroll, update_stack,
+        live_image_drifted, split, update_label, update_lazy_grid, update_lazy_list,
+        update_picture, update_scroll, update_stack,
     },
 };
 use super::{
@@ -252,11 +252,9 @@ impl<M> Node<M> {
                     || h.run.as_deref().is_some_and(|r| r.touch_activity.is_some())
             }),
             height_for_width,
-            live_aspect: self.layout.aspect_fit.is_some()
-                && matches!(
-                    self.shown,
-                    Shown::Picture(Pictured::Live { .. } | Pictured::File { .. })
-                ),
+            live_aspect: matches!(self.shown, Shown::Picture(Pictured::Live { .. }))
+                || (self.layout.aspect_fit.is_some()
+                    && matches!(self.shown, Shown::Picture(Pictured::File { .. }))),
             solid: self.handlers.solid(),
             touch_slop: handlers.is_some_and(crate::view::Handlers::has_touch_slop),
             folds: self.look.folds
@@ -266,37 +264,58 @@ impl<M> Node<M> {
         }
     }
 
-    /// Invalidates cached layout along any path holding a `FrameSink` with
-    /// `aspect_fit` whose frame dimensions changed since it was last measured.
+    /// Syncs live `FrameSink` nodes against their current `(ImageId, size, transform)`
+    /// state, invalidating layout on `aspect_fit` size/axis-swap changes and draw
+    /// caches on any live frame drift without rebuilding `App::body()`.
     pub(crate) fn sync_live_aspect(&mut self) -> bool {
+        let (layout_changed, draw_changed) = self.sync_live_pictures(true);
+        layout_changed || draw_changed
+    }
+
+    fn sync_live_pictures(&mut self, visible: bool) -> (bool, bool) {
         if !self.holds.live_aspect {
-            return false;
+            return (false, false);
         }
-        let mut changed = false;
-        if self.layout.aspect_fit.is_some()
-            && let Shown::Picture(Pictured::Live {
-                sink,
-                transform,
-                measured,
-                ..
-            }) = &mut self.shown
+        let mut layout_changed = false;
+        let mut draw_changed = false;
+        let drawn_place = self.sent.group.is_some().then_some(self.place);
+        if let Shown::Picture(Pictured::Live {
+            sink,
+            transform,
+            measured,
+            ..
+        }) = &mut self.shown
         {
-            let current = oriented_size(sink.size(), *transform);
-            if *measured != current {
+            let effective = Pictured::compose_transform(sink.transform(), *transform);
+            let current = Pictured::oriented_size(sink.size(), effective);
+            let has_aspect_fit = self.layout.aspect_fit.is_some();
+            if (visible || has_aspect_fit) && *measured != current {
                 *measured = current;
-                changed = true;
+                layout_changed |= has_aspect_fit;
+                draw_changed |= visible;
+            }
+            if visible && live_image_drifted(sink, effective, drawn_place, &self.sent.content) {
+                draw_changed = true;
             }
         }
-        for child in &mut self.children {
-            changed |= child.sync_live_aspect();
+        let Self {
+            shown, children, ..
+        } = self;
+        for child in children.iter_mut() {
+            let child_visible = visible && shown.shows(child);
+            let (child_layout, child_draw) = child.sync_live_pictures(child_visible);
+            layout_changed |= child_layout;
+            draw_changed |= child_draw;
         }
-        if changed {
+        if layout_changed {
             self.measured.clear();
             self.laid_in = None;
+        }
+        if layout_changed || draw_changed {
             self.sent.drawn_from = None;
             self.sent.subtree_clean = false;
         }
-        changed
+        (layout_changed, draw_changed)
     }
 
     pub(crate) fn sync_picture_aspect(
@@ -545,9 +564,13 @@ impl<M> Node<M> {
                     (true, true)
                 }
             }
-            (Shown::Picture(old), Shown::Picture(new)) => {
-                update_picture(self.layout.aspect_fit.is_some(), old, new)
-            }
+            (Shown::Picture(old), Shown::Picture(new)) => update_picture(
+                self.layout.aspect_fit.is_some(),
+                self.sent.group.is_some().then_some(self.place),
+                &self.sent.content,
+                old,
+                new,
+            ),
             (Shown::SidePanel(old), Shown::SidePanel(new)) => {
                 let changed = !old.lays_out_as(new);
                 old.update_from(new);
