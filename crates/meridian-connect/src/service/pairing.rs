@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     net::{SocketAddr, TcpStream},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -11,7 +12,7 @@ use zeroize::Zeroizing;
 
 use super::{
     PairingSessionInfo, ServiceError, ServiceEvent, ServiceInner, dial_tcp, ensure_session,
-    resolve_socket_addr_async,
+    net::PeerBucket, resolve_socket_addr_async,
 };
 use crate::{
     clipboard::ClipboardReject,
@@ -24,8 +25,11 @@ use crate::{
 
 /// Lifetime of an open 6-digit pairing session or pending incoming prompt.
 pub(super) const PAIR_SESSION_TTL: Duration = Duration::from_secs(120);
-/// Cooldown between unauthenticated incoming pairing prompt requests.
+/// Cooldown between unauthenticated incoming pairing prompt requests per peer bucket.
 const PAIR_REQUEST_COOLDOWN: Duration = Duration::from_secs(10);
+// Bounds tracked per-bucket pair-request cooldown timestamps against memory
+// growth from rotated or spoofed LAN peers.
+const MAX_PAIR_REQUEST_COOLDOWNS: usize = 64;
 /// Maximum outstanding outbound pairing requests kept in memory.
 const MAX_OUTBOUND_PAIR_REQUESTS: usize = 16;
 
@@ -84,7 +88,7 @@ impl Drop for InFlightGuard {
         }
         if locked_out {
             guard.active_pairing = None;
-            guard.last_pair_request_at = None;
+            guard.pair_request_cooldowns.clear();
             guard.emit(&ServiceEvent::PairingStateChanged {
                 session_id: self.session_id.clone(),
                 state: "failed".to_owned(),
@@ -297,26 +301,52 @@ pub(super) async fn handle_incoming_pairing(
     }
 }
 
+fn prune_pair_request_cooldowns(cooldowns: &mut HashMap<PeerBucket, Instant>, now: Instant) {
+    cooldowns.retain(|_, last| now.duration_since(*last) < PAIR_REQUEST_COOLDOWN);
+}
+
+fn bucket_in_pair_cooldown(
+    cooldowns: &HashMap<PeerBucket, Instant>,
+    bucket: PeerBucket,
+    now: Instant,
+) -> bool {
+    cooldowns
+        .get(&bucket)
+        .is_some_and(|last| now.duration_since(*last) < PAIR_REQUEST_COOLDOWN)
+}
+
+fn record_pair_request_cooldown(
+    cooldowns: &mut HashMap<PeerBucket, Instant>,
+    bucket: PeerBucket,
+    now: Instant,
+) {
+    prune_pair_request_cooldowns(cooldowns, now);
+    if cooldowns.len() >= MAX_PAIR_REQUEST_COOLDOWNS
+        && !cooldowns.contains_key(&bucket)
+        && let Some(&oldest) = cooldowns
+            .iter()
+            .min_by_key(|(_, at)| *at)
+            .map(|(key, _)| key)
+    {
+        cooldowns.remove(&oldest);
+    }
+    cooldowns.insert(bucket, now);
+}
+
 pub(super) async fn handle_incoming_pair_request(
     inner: Arc<Mutex<ServiceInner>>,
     stream: Async<TcpStream>,
     peer_addr: SocketAddr,
 ) {
+    let bucket = PeerBucket::from_ip(peer_addr.ip());
     let allowed = {
         let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
-        let blocked = !guard.config.enabled
-            || guard.clipboard.is_locked()
-            || has_active_or_pending_pairing(&guard, now)
-            || guard
-                .last_pair_request_at
-                .is_some_and(|last| now.duration_since(last) < PAIR_REQUEST_COOLDOWN);
-        if blocked {
-            false
-        } else {
-            guard.last_pair_request_at = Some(now);
-            true
-        }
+        prune_pair_request_cooldowns(&mut guard.pair_request_cooldowns, now);
+        guard.config.enabled
+            && !guard.clipboard.is_locked()
+            && !has_active_or_pending_pairing(&guard, now)
+            && !bucket_in_pair_cooldown(&guard.pair_request_cooldowns, bucket, now)
     };
     if !allowed {
         return;
@@ -332,12 +362,15 @@ pub(super) async fn handle_incoming_pair_request(
     let session_id = Uuid::new_v4().to_string();
     let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
+    prune_pair_request_cooldowns(&mut guard.pair_request_cooldowns, now);
     if !guard.config.enabled
         || guard.clipboard.is_locked()
         || has_active_or_pending_pairing(&guard, now)
+        || bucket_in_pair_cooldown(&guard.pair_request_cooldowns, bucket, now)
     {
         return;
     }
+    record_pair_request_cooldown(&mut guard.pair_request_cooldowns, bucket, now);
     guard.pending_pair_request = Some(PendingPairRequest {
         session_id: session_id.clone(),
         peer_name: peer_label.clone(),

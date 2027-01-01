@@ -221,9 +221,16 @@ fn apply_mdns_response(
 ) {
     let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
     let local_id = guard.identity.device_id().to_owned();
-    let result = guard
-        .discovery
-        .apply_packet_from(&local_id, packet, source_ip, now);
+    let result = {
+        let ServiceInner {
+            discovery,
+            paired_cache,
+            ..
+        } = &mut *guard;
+        discovery.apply_packet_from_with_protected(&local_id, packet, source_ip, now, |id| {
+            paired_cache.contains_key(id)
+        })
+    };
     if result.changed {
         guard.emit(&ServiceEvent::DiscoveryChanged);
     }

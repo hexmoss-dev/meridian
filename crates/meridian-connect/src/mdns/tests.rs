@@ -166,3 +166,96 @@ fn apply_packet_from_prefers_udp_source_ip_over_virtual_bridge_records() {
     assert_eq!(loopback_peer.address, bridge_ip);
     assert_eq!(loopback_peer.addresses, vec![bridge_ip]);
 }
+
+#[test]
+fn forged_goodbye_from_unrelated_source_does_not_evict_peer() {
+    let local_id = "aa".repeat(32);
+    let peer_id = "bb".repeat(32);
+    let real_ip = Ipv4Addr::new(192, 168, 1, 55);
+    let attacker_ip = Ipv4Addr::new(192, 168, 1, 99);
+    let announcement = LocalAnnouncement {
+        device_id: peer_id.clone(),
+        device_name: "Tablet".to_owned(),
+        device_kind: DeviceKind::Tablet,
+        port: 47_992,
+        addresses: vec![real_ip],
+    };
+    let packet = build_announcement_packet(&announcement, RECORD_TTL_SECS);
+    let goodbye = build_announcement_packet(&announcement, 0);
+    let now = Instant::now();
+    let mut cache = DiscoveryCache::default();
+
+    assert!(
+        cache
+            .apply_packet_from(&local_id, &packet, Some(real_ip), now)
+            .changed
+    );
+    let spoofed = cache.apply_packet_from(&local_id, &goodbye, Some(attacker_ip), now);
+    assert!(
+        !spoofed.changed,
+        "forged goodbye from another IP must be ignored"
+    );
+    assert!(
+        cache.get(&peer_id, now).is_some(),
+        "peer entry must remain after forged goodbye"
+    );
+
+    let genuine = cache.apply_packet_from(&local_id, &goodbye, Some(real_ip), now);
+    assert!(
+        genuine.changed,
+        "goodbye from matching source IP must evict peer"
+    );
+    assert!(cache.get(&peer_id, now).is_none());
+}
+
+#[test]
+fn mdns_caps_addresses_per_peer_and_entries_per_source_ip() {
+    let local_id = "aa".repeat(32);
+    let now = Instant::now();
+    let source_ip = Ipv4Addr::new(192, 168, 1, 50);
+
+    // Advertise 10 LAN addresses in one packet; cache must keep at most 4 with source_ip first.
+    let many_addrs: Vec<Ipv4Addr> = (10..20)
+        .map(|oct| Ipv4Addr::new(192, 168, 1, oct))
+        .collect();
+    let big_id = "10".repeat(32);
+    let big_pkt = build_announcement_packet(
+        &LocalAnnouncement {
+            device_id: big_id.clone(),
+            device_name: "Flood".to_owned(),
+            device_kind: DeviceKind::Desktop,
+            port: 47_992,
+            addresses: many_addrs,
+        },
+        RECORD_TTL_SECS,
+    );
+    let mut cache = DiscoveryCache::default();
+    cache.apply_packet_from(&local_id, &big_pkt, Some(source_ip), now);
+    let peer = cache.get(&big_id, now).expect("peer cached");
+    assert_eq!(peer.address, source_ip);
+    assert_eq!(peer.addresses.len(), 4);
+    assert_eq!(peer.addresses[0], source_ip);
+
+    // Flood 32 distinct device IDs from one source IP; cache must cap entries per source IP
+    // well below MAX_DISCOVERED_PEERS so another host is never starved.
+    let mut flood_cache = DiscoveryCache::default();
+    for idx in 0..32_u8 {
+        let fake_id = format!("{idx:02x}").repeat(32);
+        let pkt = build_announcement_packet(
+            &LocalAnnouncement {
+                device_id: fake_id,
+                device_name: format!("Fake{idx}"),
+                device_kind: DeviceKind::Desktop,
+                port: 47_992,
+                addresses: vec![source_ip],
+            },
+            RECORD_TTL_SECS,
+        );
+        flood_cache.apply_packet_from(&local_id, &pkt, Some(source_ip), now);
+    }
+    assert!(
+        flood_cache.peers(now).len() < 16,
+        "one source IP must not fill many cache slots: got {}",
+        flood_cache.peers(now).len()
+    );
+}

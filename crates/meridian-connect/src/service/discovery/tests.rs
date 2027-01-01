@@ -201,3 +201,58 @@ fn stale_dial_and_auto_dial_guards_do_not_evict_newer_reservations() {
             .contains_key(&peer_device.id)
     );
 }
+
+#[test]
+fn paired_peer_announcement_evicts_unpaired_entry_when_cache_is_full() {
+    let (_root, _peer_root, inner, peer_device) = make_inner_with_peer();
+    let now = Instant::now();
+
+    // Fill all MAX_DISCOVERED_PEERS slots across 16 LAN sources with unpaired IDs.
+    let mut seq = 0_u16;
+    for host in 1..=16_u8 {
+        let src = Ipv4Addr::new(192, 168, 50, host);
+        for _ in 0..mdns::MAX_DISCOVERED_PEERS_PER_SOURCE {
+            seq += 1;
+            let fake_id = format!("{seq:04x}").repeat(16);
+            let pkt = mdns::build_announcement_packet(
+                &LocalAnnouncement {
+                    device_id: fake_id,
+                    device_name: format!("Unpaired-{seq}"),
+                    device_kind: DeviceKind::Desktop,
+                    port: 47_992,
+                    addresses: vec![src],
+                },
+                RECORD_TTL_SECS,
+            );
+            apply_mdns_response(&inner, &pkt, Some(src), now);
+        }
+    }
+    assert_eq!(
+        inner.lock().unwrap().discovery.peers(now).len(),
+        mdns::MAX_DISCOVERED_PEERS
+    );
+
+    let paired_pkt = mdns::build_announcement_packet(
+        &LocalAnnouncement {
+            device_id: peer_device.id.clone(),
+            device_name: "Workstation".to_owned(),
+            device_kind: DeviceKind::Desktop,
+            port: 47_992,
+            addresses: vec![Ipv4Addr::new(192, 168, 50, 99)],
+        },
+        RECORD_TTL_SECS,
+    );
+    apply_mdns_response(
+        &inner,
+        &paired_pkt,
+        Some(Ipv4Addr::new(192, 168, 50, 99)),
+        now,
+    );
+
+    let guard = inner.lock().unwrap();
+    assert!(
+        guard.discovery.get(&peer_device.id, now).is_some(),
+        "paired peer announcement must not be starved by unpaired discovery cache entries"
+    );
+    assert_eq!(guard.discovery.peers(now).len(), mdns::MAX_DISCOVERED_PEERS);
+}

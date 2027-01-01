@@ -56,8 +56,10 @@ const MAX_PAIR_HELLO_BYTES: usize = 1024;
 pub const MAX_PAIR_REQUEST_BYTES: usize = 512;
 /// Upper bound on any single handshake or pairing exchange.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
-/// Upper bound for reading the peer's initial SPAKE2 `msg_a` after `MODE_PAIR`.
-const PAIR_INIT_TIMEOUT: Duration = Duration::from_secs(5);
+// Bounds how long an accepted connection may stall after its mode byte before
+// sending the first protocol message, so half-open peers cannot pin slots for
+// the full HANDSHAKE_TIMEOUT.
+pub const FIRST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Logical frame header size: 1-byte kind + 4-byte big-endian payload length.
 const FRAME_HEADER_BYTES: usize = 5;
 
@@ -244,7 +246,7 @@ pub async fn send_pair_request(
 /// # Errors
 /// When the payload is invalid, oversized, or times out.
 pub async fn read_pair_request(mut stream: Async<TcpStream>) -> Result<PairRequest, CryptoError> {
-    with_timeout(HANDSHAKE_TIMEOUT, async {
+    with_timeout(FIRST_MESSAGE_TIMEOUT, async {
         let bytes = read_packet(&mut stream, MAX_PAIR_REQUEST_BYTES).await?;
         let mut req: PairRequest = serde_json::from_slice(&bytes)
             .map_err(|_| CryptoError::Protocol("invalid pair request"))?;
@@ -319,8 +321,13 @@ pub async fn accept_authenticated(
     lookup: impl FnOnce(&[u8; KEY_BYTES]) -> Option<PairedDevice>,
 ) -> Result<(EncryptedStream, PairedDevice), CryptoError> {
     with_timeout(HANDSHAKE_TIMEOUT, async {
-        // Read first message before allocating handshake state or buffers.
-        let msg1 = read_packet(&mut stream, MAX_SESSION_HANDSHAKE_BYTES).await?;
+        // Read first message under FIRST_MESSAGE_TIMEOUT before allocating
+        // handshake state or buffers.
+        let msg1 = with_timeout(
+            FIRST_MESSAGE_TIMEOUT,
+            read_packet(&mut stream, MAX_SESSION_HANDSHAKE_BYTES),
+        )
+        .await?;
         let mut noise =
             build_handshake(NOISE_SESSION_PATTERN, identity.private_key(), None, false)?;
         let mut out = vec![0_u8; MAX_SESSION_HANDSHAKE_BYTES];
@@ -488,7 +495,7 @@ pub async fn reject_pairing(mut stream: Async<TcpStream>, too_many: bool) {
 pub async fn read_pair_spake_msg(
     stream: &mut Async<TcpStream>,
 ) -> Result<[u8; SPAKE_MESSAGE_BYTES], CryptoError> {
-    with_timeout(PAIR_INIT_TIMEOUT, async {
+    with_timeout(FIRST_MESSAGE_TIMEOUT, async {
         let raw = read_packet(stream, SPAKE_MESSAGE_BYTES).await?;
         raw.try_into()
             .map_err(|_| CryptoError::Protocol("invalid SPAKE2 message length"))

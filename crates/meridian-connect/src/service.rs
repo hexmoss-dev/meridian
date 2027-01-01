@@ -25,8 +25,8 @@ pub use self::handle::{ServiceHandle, ThreadedService};
 use self::{
     discovery::PeerBackoff,
     net::{
-        InFlightDial, PendingHandshakes, dial_tcp, ensure_session, resolve_socket_addr_async,
-        start_network_tasks,
+        InFlightDial, PeerBucket, PendingHandshakes, dial_tcp, ensure_session,
+        resolve_socket_addr_async, start_network_tasks,
     },
     pairing::{
         ActivePairing, OutboundPairRequest, PendingPairRequest, accept_pairing_request_inner,
@@ -192,7 +192,7 @@ struct ServiceInner {
     active_pairing: Option<ActivePairing>,
     pending_pair_request: Option<PendingPairRequest>,
     outbound_pair_requests: HashMap<String, OutboundPairRequest>,
-    last_pair_request_at: Option<Instant>,
+    pair_request_cooldowns: HashMap<PeerBucket, Instant>,
     transfers: TransferRegistry,
     last_progress_emit: HashMap<String, Instant>,
     incoming_transfers: HashMap<String, IncomingTransfer>,
@@ -341,6 +341,7 @@ impl ServiceInner {
         self.active_pairing = None;
         self.pending_pair_request = None;
         self.outbound_pair_requests.clear();
+        self.pair_request_cooldowns.clear();
     }
 }
 
@@ -483,7 +484,7 @@ fn build_service_inner(options: ServiceOptions) -> Result<ServiceInner, ServiceE
         active_pairing: None,
         pending_pair_request: None,
         outbound_pair_requests: HashMap::new(),
-        last_pair_request_at: None,
+        pair_request_cooldowns: HashMap::new(),
         transfers: TransferRegistry::default(),
         last_progress_emit: HashMap::new(),
         incoming_transfers: HashMap::new(),

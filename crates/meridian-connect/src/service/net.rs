@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     io,
     net::{
-        IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpListener, TcpStream,
+        IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpListener, TcpStream,
         ToSocketAddrs,
     },
     sync::{Arc, Mutex, PoisonError},
@@ -16,7 +16,7 @@ use futures_util::{
     future::{Either, select},
     pin_mut,
 };
-use meridian_paired::parse_device_id;
+use meridian_paired::{is_tailscale_address, parse_device_id};
 use rustix::net::{
     AddressFamily, SocketAddrAny, SocketFlags, SocketType, bind, listen, socket_with,
     sockopt::{set_ipv6_v6only, set_socket_reuseaddr},
@@ -32,10 +32,16 @@ use crate::crypto::{
     self, DEFAULT_PORT, HANDSHAKE_TIMEOUT, MODE_PAIR, MODE_PAIR_REQUEST, MODE_SESSION,
 };
 
-/// Maximum simultaneous unauthenticated inbound handshakes/pairing attempts.
+/// Maximum simultaneous unauthenticated inbound handshakes from LAN/non-Tailscale peers.
 const MAX_PENDING_HANDSHAKES: usize = 16;
-/// Maximum simultaneous unauthenticated inbound handshakes per source IP.
-const MAX_PENDING_HANDSHAKES_PER_IP: usize = 4;
+// Dedicated inbound handshake pool for Tailscale peers so LAN floods cannot
+// starve authenticated reconnections over the tailnet.
+const MAX_PENDING_TAILSCALE_HANDSHAKES: usize = 8;
+// Caps concurrent unauthenticated MODE_PAIR and MODE_PAIR_REQUEST handshakes
+// so pairing traffic cannot exhaust MODE_SESSION capacity.
+const MAX_PENDING_PAIR_HANDSHAKES: usize = 4;
+// Maximum simultaneous inbound handshakes per IPv4 host or IPv6 /64 prefix.
+const MAX_PENDING_HANDSHAKES_PER_BUCKET: usize = 4;
 /// Upper bound for reading the 1-byte connection mode preamble.
 const MODE_BYTE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Outbound TCP dial timeout.
@@ -134,10 +140,52 @@ pub(super) fn start_network_tasks(inner: &Arc<Mutex<ServiceInner>>) -> Result<()
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum PeerBucket {
+    V4(Ipv4Addr),
+    V6Loopback,
+    V6Prefix([u8; 8]),
+}
+
+impl PeerBucket {
+    pub(super) fn from_ip(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(v4) => Self::V4(v4),
+            IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    Self::V4(v4)
+                } else if v6.is_loopback() {
+                    Self::V6Loopback
+                } else {
+                    let octets = v6.octets();
+                    Self::V6Prefix([
+                        octets[0], octets[1], octets[2], octets[3], octets[4], octets[5],
+                        octets[6], octets[7],
+                    ])
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_tailscale(self) -> bool {
+        match self {
+            Self::V4(v4) => is_tailscale_address(&v4.to_string()),
+            Self::V6Loopback => false,
+            Self::V6Prefix(prefix) => {
+                let mut octets = [0_u8; 16];
+                octets[..8].copy_from_slice(&prefix);
+                is_tailscale_address(&Ipv6Addr::from(octets).to_string())
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct PendingHandshakeCounts {
     total: usize,
-    per_ip: HashMap<IpAddr, usize>,
+    tailscale_total: usize,
+    pairing_total: usize,
+    per_bucket: HashMap<PeerBucket, usize>,
 }
 
 #[derive(Clone, Default)]
@@ -147,17 +195,41 @@ pub(super) struct PendingHandshakes {
 
 pub(super) struct PendingHandshakeGuard {
     counts: Arc<Mutex<PendingHandshakeCounts>>,
-    ip: IpAddr,
+    bucket: PeerBucket,
+    tailscale: bool,
+    pairing: bool,
+}
+
+impl PendingHandshakeGuard {
+    pub(super) fn enter_pairing(&mut self) -> bool {
+        if self.pairing {
+            return true;
+        }
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        if counts.pairing_total >= MAX_PENDING_PAIR_HANDSHAKES {
+            return false;
+        }
+        counts.pairing_total += 1;
+        self.pairing = true;
+        true
+    }
 }
 
 impl Drop for PendingHandshakeGuard {
     fn drop(&mut self) {
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        counts.total = counts.total.saturating_sub(1);
-        if let Some(entry) = counts.per_ip.get_mut(&self.ip) {
+        if self.tailscale {
+            counts.tailscale_total = counts.tailscale_total.saturating_sub(1);
+        } else {
+            counts.total = counts.total.saturating_sub(1);
+        }
+        if self.pairing {
+            counts.pairing_total = counts.pairing_total.saturating_sub(1);
+        }
+        if let Some(entry) = counts.per_bucket.get_mut(&self.bucket) {
             *entry = entry.saturating_sub(1);
             if *entry == 0 {
-                counts.per_ip.remove(&self.ip);
+                counts.per_bucket.remove(&self.bucket);
             }
         }
     }
@@ -165,16 +237,29 @@ impl Drop for PendingHandshakeGuard {
 
 impl PendingHandshakes {
     pub(super) fn try_acquire(&self, ip: IpAddr) -> Option<PendingHandshakeGuard> {
+        let bucket = PeerBucket::from_ip(ip);
+        let tailscale = bucket.is_tailscale();
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        let per_ip = counts.per_ip.get(&ip).copied().unwrap_or(0);
-        if counts.total >= MAX_PENDING_HANDSHAKES || per_ip >= MAX_PENDING_HANDSHAKES_PER_IP {
+        let per_bucket = counts.per_bucket.get(&bucket).copied().unwrap_or(0);
+        let pool_full = if tailscale {
+            counts.tailscale_total >= MAX_PENDING_TAILSCALE_HANDSHAKES
+        } else {
+            counts.total >= MAX_PENDING_HANDSHAKES
+        };
+        if pool_full || per_bucket >= MAX_PENDING_HANDSHAKES_PER_BUCKET {
             return None;
         }
-        counts.total += 1;
-        counts.per_ip.insert(ip, per_ip + 1);
+        if tailscale {
+            counts.tailscale_total += 1;
+        } else {
+            counts.total += 1;
+        }
+        counts.per_bucket.insert(bucket, per_bucket + 1);
         Some(PendingHandshakeGuard {
             counts: Arc::clone(&self.counts),
-            ip,
+            bucket,
+            tailscale,
+            pairing: false,
         })
     }
 }
@@ -204,8 +289,7 @@ async fn run_accept_loop(
                 };
                 let conn_inner = Arc::clone(&inner);
                 meridian_loop::spawn(async move {
-                    let _slot = slot;
-                    handle_incoming_connection(conn_inner, stream, peer_addr).await;
+                    handle_incoming_connection(conn_inner, stream, peer_addr, slot).await;
                 });
             }
             Either::Left((Err(error), _)) => {
@@ -230,8 +314,9 @@ async fn handle_incoming_connection(
     inner: Arc<Mutex<ServiceInner>>,
     stream: Async<TcpStream>,
     peer_addr: SocketAddr,
+    slot: PendingHandshakeGuard,
 ) {
-    let handshake = run_incoming_handshake(inner, stream, peer_addr);
+    let handshake = run_incoming_handshake(inner, stream, peer_addr, slot);
     let overall = Timer::after(HANDSHAKE_TIMEOUT);
     pin_mut!(handshake, overall);
     if matches!(select(handshake, overall).await, Either::Right(_)) {
@@ -243,6 +328,7 @@ async fn run_incoming_handshake(
     inner: Arc<Mutex<ServiceInner>>,
     mut stream: Async<TcpStream>,
     peer_addr: SocketAddr,
+    mut slot: PendingHandshakeGuard,
 ) {
     let mut mode = [0_u8; 1];
     let read_mode = async { stream.read_exact(&mut mode).await };
@@ -256,8 +342,12 @@ async fn run_incoming_handshake(
     }
     match mode[0] {
         MODE_SESSION => handle_incoming_session(inner, stream, peer_addr).await,
-        MODE_PAIR => handle_incoming_pairing(inner, stream, peer_addr).await,
-        MODE_PAIR_REQUEST => handle_incoming_pair_request(inner, stream, peer_addr).await,
+        MODE_PAIR if slot.enter_pairing() => {
+            handle_incoming_pairing(inner, stream, peer_addr).await;
+        }
+        MODE_PAIR_REQUEST if slot.enter_pairing() => {
+            handle_incoming_pair_request(inner, stream, peer_addr).await;
+        }
         _ => {}
     }
 }
@@ -473,14 +563,15 @@ fn collect_peer_targets(
         return Err(ServiceError::NotPaired(device_id.to_owned()));
     };
     let discovered = guard.discovery.get(device_id, Instant::now());
-    let port = discovered
-        .as_ref()
-        .map(|found| found.port)
-        .filter(|&p| p > 0)
-        .or_else(|| guard.known_ports.get(device_id).copied())
+    let saved_port = guard
+        .known_ports
+        .get(device_id)
+        .copied()
         .unwrap_or(DEFAULT_PORT);
     let mut direct = Vec::new();
-    if let Some(found) = discovered {
+    if let Some(found) = discovered
+        && found.port > 0
+    {
         for ip in found.addresses {
             let addr = SocketAddr::V4(SocketAddrV4::new(ip, found.port));
             if !direct.contains(&addr) {
@@ -494,7 +585,7 @@ fn collect_peer_targets(
         .iter()
         .chain(device.tailscale_addresses.iter())
     {
-        if let Some(addr) = parse_literal_socket_addr(address, port) {
+        if let Some(addr) = parse_literal_socket_addr(address, saved_port) {
             if !direct.contains(&addr) {
                 direct.push(addr);
             }
@@ -502,7 +593,7 @@ fn collect_peer_targets(
             hostnames.push(address.clone());
         }
     }
-    Ok((guard.identity.clone(), direct, hostnames, port))
+    Ok((guard.identity.clone(), direct, hostnames, saved_port))
 }
 
 fn parse_literal_socket_addr(address: &str, default_port: u16) -> Option<SocketAddr> {
