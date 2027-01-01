@@ -8,7 +8,7 @@
 %global __provides_exclude_from ^%{_libdir}/security/.*\\.so$
 
 Name:           meridian
-Version:        0.12.0
+Version:        0.12.1
 Release:        0
 Summary:        Wayland desktop environment and compositor
 
@@ -765,5 +765,12 @@ done
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Fri Jan 01 2027 sachesi <xsachesi@pm.me> - 0.12.1-0
+- Add programmatic toast dismissal (Sender::clear_toast and clear_toast_on) and above-modal toast layering (Sender::toast_above_modal* and Body::toast_above_modal) with AT-SPI scope exposure in meridian-toolkit
+- Add synchronous clipboard presence queries on Sender, Entry::on_paste and TextArea::on_paste callbacks with native paste fallback, video decoder trait and buffer re-exports from meridian_toolkit::video, and web-browser symbolic icon links in the Meridian icon theme
+- Attach xdg-desktop-portal-meridian lazily and via runtime-directory inotify watching when started before the Wayland compositor socket appears (consulting systemd's user environment on restarts), and drop removed D-Bus handlers outside the bus objects borrow on shutdown
+- Verify VA-API driver VLD profile support per render node on open and defer recording video decode errors until CPU fallback fails
+- Paint opaque theme-polarity fallback surfaces for unfrosted intra-window and compositor canvas glass panes, adapt check, radio, slider, and RichText highlight contrast on accent surfaces, fade overflowing SettingsDialog scroll edges, reserve top shadow room on the Connectivity Shelf, keep active Workspace Bars slabs aligned with inactive slabs, and bump zbus for RUSTSEC-2026-0752
+
 * Thu Dec 31 2026 sachesi <xsachesi@pm.me> - 0.12.0-0
 - Package Meridian 0.12.0 for openSUSE OBS with modular subpackages, offline vendored crate builds, unbundled libopus, and system font integration
