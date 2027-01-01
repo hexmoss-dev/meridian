@@ -1350,3 +1350,40 @@ fn assert_bottom_touch_controls_in_window(
         vec![StageWindowMsg::Video(VideoEvent::TogglePlay)]
     );
 }
+
+#[test]
+fn video_module_reexports_live_decoder_trait_and_buffer_types() {
+    use crate::video::{
+        ColorEncoding, DecodeBuffers, DecodeError, Decoder, Fed, LiveVideoDecoder, Planes,
+        ShmBuffer, VideoCodec, YuvMatrix,
+    };
+
+    fn inspect_decoder(dec: &dyn Decoder) -> usize {
+        match dec.buffers() {
+            DecodeBuffers::Dmabuf(planes) => {
+                let _: &[Planes] = planes;
+                planes
+                    .iter()
+                    .filter(|p| {
+                        let enc: ColorEncoding = p.encoding;
+                        let _: YuvMatrix = enc.matrix;
+                        p.width > 0
+                    })
+                    .count()
+            }
+            DecodeBuffers::Shm(buffers) => {
+                let _: &[ShmBuffer] = buffers;
+                buffers.len()
+            }
+        }
+    }
+
+    fn feed_once(dec: &mut dyn Decoder, pts: u64, data: &[u8]) -> Result<Fed, DecodeError> {
+        dec.feed(pts, data)
+    }
+
+    if let Ok(mut dec) = LiveVideoDecoder::open_hardware_first(VideoCodec::H264, 64, 64) {
+        let _ = inspect_decoder(dec.as_ref());
+        let _ = feed_once(dec.as_mut(), 0, &[]);
+    }
+}

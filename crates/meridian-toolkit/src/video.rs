@@ -48,6 +48,8 @@ pub use meridian_media::stream::http::{StreamHeaders, StreamSource};
 pub use meridian_media::{
     clock::{PLAYBACK_RATES, clamp_rate},
     container::VideoCodec,
+    decode::{DecodeBuffers, DecodeError, Decoder, Fed, ShmBuffer},
+    gpu::{ColorEncoding, Planes, YuvMatrix},
     live::{
         DecodedFrame, EncodedFrame, LiveCodecError, LiveEncoderConfig, LiveVideoDecoder,
         LiveVideoEncoder, supported_live_encoders,
