@@ -140,22 +140,11 @@ impl Readback {
             .0
             .iter()
             .map(|texel| {
-                let channel = |at: usize| half(u16::from_le_bytes([texel[at], texel[at + 1]]));
+                let channel =
+                    |at: usize| crate::half_to_f32(u16::from_le_bytes([texel[at], texel[at + 1]]));
                 [channel(0), channel(2), channel(4), channel(6)]
             })
             .collect())
-    }
-}
-
-fn half(bits: u16) -> f32 {
-    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
-    let exponent = i32::from((bits >> 10) & 0x1f);
-    let fraction = f32::from(bits & 0x3ff);
-    sign * match exponent {
-        0 => fraction * 2_f32.powi(-24),
-        0x1f if fraction == 0.0 => f32::INFINITY,
-        0x1f => f32::NAN,
-        _ => (1.0 + fraction / 1024.0) * 2_f32.powi(exponent - 15),
     }
 }
 
