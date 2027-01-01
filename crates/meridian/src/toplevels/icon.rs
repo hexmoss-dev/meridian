@@ -82,7 +82,7 @@ impl Binds<XdgToplevelIconManagerV1> for Icons {
 impl Requests<XdgToplevelIconManagerV1> for Icons {
     fn request(
         &self,
-        state: &mut State,
+        _state: &mut State,
         _client: &Client,
         _resource: &XdgToplevelIconManagerV1,
         request: xdg_toplevel_icon_manager_v1::Request,
@@ -99,7 +99,7 @@ impl Requests<XdgToplevelIconManagerV1> for Icons {
                         let Some(icon) = object.data::<Icon>() else {
                             return;
                         };
-                        let Ok(set) = icon.set(state, object) else {
+                        let Ok(set) = icon.set(object) else {
                             return;
                         };
                         set
@@ -136,11 +136,7 @@ struct Building {
 }
 
 impl Icon {
-    fn set(
-        &self,
-        state: &mut State,
-        object: &XdgToplevelIconV1,
-    ) -> Result<Option<Arc<ToplevelIcon>>, BufferGone> {
+    fn set(&self, object: &XdgToplevelIconV1) -> Result<Option<Arc<ToplevelIcon>>, BufferGone> {
         if let Some(set) = self.set.get() {
             return Ok(set.clone());
         }
@@ -157,7 +153,7 @@ impl Icon {
             .iter()
             .filter(|&&(_, _, side)| side <= MAX_ICON_SIDE)
             .max_by_key(|&&(_, _, side)| side)
-            .and_then(|(buffer, ..)| state.backend.gpu_mut().buffer_image(buffer))
+            .and_then(|(buffer, ..)| crate::backend::Gpu::buffer_image(buffer))
             .map(Arc::new);
         let set =
             (name.is_some() || picture.is_some()).then(|| Arc::new(ToplevelIcon { name, picture }));

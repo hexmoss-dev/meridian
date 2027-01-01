@@ -193,3 +193,39 @@ fn picture_from_snapshot_composes_behind_window_glass_panes() {
         "opaque page beside behind_window pane must stay intact, got {page:?}"
     );
 }
+
+#[test]
+fn shm_10bit_and_half_float_cpu_conversions_produce_expected_rgba() {
+    // A2R10G10B10: A=2 (170), R=1023 (255), G=512 (128), B=0 (0).
+    let ar30 = ((2_u32 << 30) | (1023_u32 << 20) | (512_u32 << 10)).to_le_bytes();
+    let mut swapped = ar30;
+    super::convert_10bit_in_place(&mut swapped, true, false);
+    assert_eq!(swapped, [255, 128, 0, 170]);
+
+    // X2B10G10R10: X=0 -> opaque 255, B=1023 (255), G=0 (0), R=512 (128).
+    let xb30 = ((1023_u32 << 20) | 512_u32).to_le_bytes();
+    let mut opaque = xb30;
+    super::convert_10bit_in_place(&mut opaque, false, true);
+    assert_eq!(opaque, [128, 0, 255, 255]);
+
+    // IEEE-754 half floats: R=1.0 (0x3c00), G=0.5 (0x3800), B=0.0 (0x0000), A=0.5 (0x3800).
+    let mut raw_half = Vec::new();
+    for bits in [0x3c00_u16, 0x3800, 0x0000, 0x3800] {
+        raw_half.extend_from_slice(&bits.to_le_bytes());
+    }
+    assert_eq!(
+        super::convert_half_rgba(&raw_half, false),
+        [255, 128, 0, 128]
+    );
+    assert_eq!(
+        super::convert_half_rgba(&raw_half, true),
+        [255, 128, 0, 255]
+    );
+
+    // Clamping: NaN -> 0, negative -> 0, >1.0 -> 255.
+    let mut clamped = Vec::new();
+    for bits in [0x7e00_u16, 0xbc00, 0x4000, 0x3c00] {
+        clamped.extend_from_slice(&bits.to_le_bytes());
+    }
+    assert_eq!(super::convert_half_rgba(&clamped, false), [0, 0, 255, 255]);
+}

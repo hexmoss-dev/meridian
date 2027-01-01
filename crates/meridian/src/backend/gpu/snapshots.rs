@@ -2,7 +2,7 @@ use anyhow::Context;
 use gbm::BufferObjectFlags;
 use meridian_kms::{Format, MOD_LINEAR, drm::buffer::DrmFourcc};
 use meridian_renderer::glass::pane::Contrast;
-use meridian_vulkan::{Readback, Region, Texture};
+use meridian_vulkan::{Pixels as _, Readback, Region, Row, Texture};
 use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
 
 use super::{Gpu, glass_surfaces, warn_gpu};
@@ -559,28 +559,18 @@ impl Gpu {
         Some((image, frame))
     }
 
-    /// The pixels of a client's shared memory buffer.
-    pub fn buffer_image(&mut self, buffer: &WlBuffer) -> Option<Image> {
+    /// The pixels of a client's shared memory buffer as packed RGBA bytes.
+    pub fn buffer_image(buffer: &WlBuffer) -> Option<Image> {
         let shm = crate::shm::buffer_of(buffer)?;
         let size = shm.size();
-        let texture = self
-            .renderer
-            .import_pixels(
-                &mut shm.pixels(),
-                shm.fourcc(),
-                (size.w.unsigned_abs(), size.h.unsigned_abs()),
-                shm.stride(),
-                false,
-            )
-            .inspect_err(|error| tracing::debug!("an unreadable buffer: {error}"))
-            .ok()?;
-        let (width, height) = texture.size();
-        renderer::read(
-            &mut self.renderer,
-            &texture,
-            Rectangle::from_size((width.cast_signed(), height.cast_signed()).into()),
-        )
-        .ok()
+        let width = u32::try_from(size.w).ok().filter(|&w| w > 0)?;
+        let height = u32::try_from(size.h).ok().filter(|&h| h > 0)?;
+        let pixels = read_shm_rgba(shm, width, height)?;
+        Some(Image {
+            width,
+            height,
+            pixels,
+        })
     }
 
     /// What a window's client drew, without what Meridian draws around it,
@@ -690,6 +680,130 @@ fn read_region(size: Size<i32, Logical>) -> Option<Region> {
         width,
         height,
     })
+}
+
+// Bounds client-controlled wl_shm pixel copies before CPU allocation (covers
+// up to a 4096x4096 RGBA8 buffer).
+const MAX_BUFFER_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+fn read_shm_rgba(shm: &crate::shm::ShmBuffer, width: u32, height: u32) -> Option<Vec<u8>> {
+    const AR24: u32 = u32::from_le_bytes(*b"AR24");
+    const XR24: u32 = u32::from_le_bytes(*b"XR24");
+    const AB24: u32 = u32::from_le_bytes(*b"AB24");
+    const XB24: u32 = u32::from_le_bytes(*b"XB24");
+    const AR30: u32 = u32::from_le_bytes(*b"AR30");
+    const XR30: u32 = u32::from_le_bytes(*b"XR30");
+    const AB30: u32 = u32::from_le_bytes(*b"AB30");
+    const XB30: u32 = u32::from_le_bytes(*b"XB30");
+    const AB4H: u32 = u32::from_le_bytes(*b"AB4H");
+    const XB4H: u32 = u32::from_le_bytes(*b"XB4H");
+
+    let fourcc = shm.fourcc();
+    let bpp = match fourcc {
+        AR24 | XR24 | AB24 | XB24 | AR30 | XR30 | AB30 | XB30 => 4,
+        AB4H | XB4H => 8,
+        _ => return None,
+    };
+    let mut raw = read_shm_packed(shm, width, height, bpp)?;
+    match fourcc {
+        AR24 => renderer::rgba_to_bgra_in_place(&mut raw, false),
+        XR24 => renderer::rgba_to_bgra_in_place(&mut raw, true),
+        AB24 => {}
+        XB24 => {
+            for pixel in raw.as_chunks_mut::<4>().0 {
+                pixel[3] = u8::MAX;
+            }
+        }
+        AR30 | XR30 | AB30 | XB30 => {
+            let swap_rb = matches!(fourcc, AR30 | XR30);
+            let opaque = matches!(fourcc, XR30 | XB30);
+            convert_10bit_in_place(&mut raw, swap_rb, opaque);
+        }
+        AB4H | XB4H => return Some(convert_half_rgba(&raw, fourcc == XB4H)),
+        _ => return None,
+    }
+    Some(raw)
+}
+
+fn read_shm_packed(
+    shm: &crate::shm::ShmBuffer,
+    width: u32,
+    height: u32,
+    bpp: usize,
+) -> Option<Vec<u8>> {
+    let row_bytes = usize::try_from(width).ok()?.checked_mul(bpp)?;
+    let height = usize::try_from(height).ok()?;
+    let stride = shm.stride();
+    if stride < row_bytes {
+        return None;
+    }
+    let total = row_bytes.checked_mul(height)?;
+    if total > MAX_BUFFER_IMAGE_BYTES {
+        return None;
+    }
+    let mut packed = vec![0_u8; total];
+    let mut rows = Vec::with_capacity(height);
+    for (line, bytes) in packed.chunks_exact_mut(row_bytes).enumerate() {
+        rows.push(Row {
+            offset: line.checked_mul(stride)?,
+            bytes,
+        });
+    }
+    shm.pixels()
+        .read(&mut rows)
+        .inspect_err(|error| tracing::debug!("an unreadable buffer: {error}"))
+        .ok()?;
+    Some(packed)
+}
+
+fn convert_10bit_in_place(pixels: &mut [u8], swap_rb: bool, opaque: bool) {
+    let scale10 = |value: u32| ((value * 255 + 511) / 1023) as u8;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let word = u32::from_le_bytes(*pixel);
+        let first = scale10(word & 0x3ff);
+        let green = scale10((word >> 10) & 0x3ff);
+        let third = scale10((word >> 20) & 0x3ff);
+        let alpha = if opaque {
+            u8::MAX
+        } else {
+            ((word >> 30) * 85) as u8
+        };
+        let (red, blue) = if swap_rb {
+            (third, first)
+        } else {
+            (first, third)
+        };
+        *pixel = [red, green, blue, alpha];
+    }
+}
+
+fn convert_half_rgba(raw: &[u8], opaque: bool) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(raw.len() / 2);
+    for texel in raw.as_chunks::<8>().0 {
+        let channel = |at: usize| {
+            let value = half_to_f32(u16::from_le_bytes([texel[at], texel[at + 1]]));
+            if value.is_nan() {
+                0
+            } else {
+                (value.clamp(0.0, 1.0) * 255.0).round() as u8
+            }
+        };
+        let alpha = if opaque { u8::MAX } else { channel(6) };
+        rgba.extend_from_slice(&[channel(0), channel(2), channel(4), alpha]);
+    }
+    rgba
+}
+
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    sign * match exponent {
+        0 => fraction * 2_f32.powi(-24),
+        0x1f if fraction == 0.0 => f32::INFINITY,
+        0x1f => f32::NAN,
+        _ => (1.0 + fraction / 1024.0) * 2_f32.powi(exponent - 15),
+    }
 }
 
 fn snapshot_frame_src(snapshot: &Snapshot) -> Option<Rectangle<f64, Buffer>> {
