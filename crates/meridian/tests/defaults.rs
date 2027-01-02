@@ -181,6 +181,8 @@ fn core_apps_open_media_and_text_types_in_a_meridian_session() {
         ("video/webm", REEL),
         ("video/quicktime", REEL),
         ("video/mp2t", REEL),
+        ("video/mpeg", REEL),
+        ("video/ogg", REEL),
         ("application/vnd.apple.mpegurl", REEL),
         ("application/x-mpegurl", REEL),
         ("text/plain", CHORD),
@@ -199,12 +201,7 @@ fn core_apps_open_media_and_text_types_in_a_meridian_session() {
 
 #[test]
 fn reel_is_not_assigned_unsupported_video_types() {
-    for mime in [
-        "video/x-ogm+ogg",
-        "video/ogg",
-        "video/x-theora+ogg",
-        "video/mpeg",
-    ] {
+    for mime in ["video/x-ogm+ogg", "video/x-theora+ogg"] {
         let desktop = Desktop::with_mime(mime, &[REEL, OTHER]);
         assert_eq!(desktop.default_for("meridian", mime), OTHER, "{mime}");
     }
