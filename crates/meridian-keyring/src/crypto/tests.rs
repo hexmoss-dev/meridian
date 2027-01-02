@@ -108,7 +108,66 @@ fn hmac_sha256_matches_rfc_4231() {
 fn memory_seals_round_trip() {
     let sealed = Sealed::new(b"in memory");
     assert_eq!(sealed.len(), 9);
+    assert!(!sealed.is_empty());
     assert_eq!(&*sealed.reveal(), b"in memory");
+    assert_eq!(format!("{sealed:?}"), "Sealed(9 bytes)");
+
+    let empty = Sealed::new(b"");
+    assert!(empty.is_empty());
+    assert_eq!(empty.len(), 0);
+    assert_eq!(&*empty.reveal(), b"");
+}
+
+#[test]
+fn kdf_default_bounds_weakness_and_empty_aead_plaintext() {
+    assert_eq!(Kdf::DEFAULT.memory_kib, 64 * 1024);
+    assert!(!Kdf::DEFAULT.is_weak());
+    assert!(
+        Kdf {
+            memory_kib: Kdf::DEFAULT.memory_kib - 1,
+            ..Kdf::DEFAULT
+        }
+        .is_weak()
+    );
+    assert!(
+        Kdf {
+            iterations: Kdf::DEFAULT.iterations - 1,
+            ..Kdf::DEFAULT
+        }
+        .is_weak()
+    );
+    assert!(
+        !Kdf {
+            memory_kib: Kdf::DEFAULT.memory_kib + 1024,
+            iterations: Kdf::DEFAULT.iterations + 1,
+            lanes: 1,
+        }
+        .is_weak()
+    );
+
+    assert!(
+        Kdf {
+            memory_kib: 16,
+            iterations: 1,
+            lanes: 4,
+        }
+        .check()
+        .is_err()
+    );
+    assert!(
+        Kdf {
+            memory_kib: 32,
+            iterations: 1,
+            lanes: 4,
+        }
+        .check()
+        .is_ok()
+    );
+
+    let key: [u8; KEY_LEN] = random();
+    let sealed_empty = seal(&key, b"", b"aad");
+    assert_eq!(sealed_empty.len(), SEAL_OVERHEAD);
+    assert_eq!(&*open(&key, &sealed_empty, b"aad").unwrap(), b"");
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

@@ -288,3 +288,141 @@ fn frame_interval_handles_extreme_and_choice_fractions() {
         Some(Duration::from_millis(20))
     );
 }
+
+fn find_prop(bytes: &[u8], key: u32) -> Option<Value> {
+    let Value::Object(obj) = parse(pod(bytes))? else {
+        return None;
+    };
+    obj.properties
+        .into_iter()
+        .find(|prop| prop.key == key)
+        .map(|prop| prop.value)
+}
+
+#[test]
+fn cursor_meta_size_and_buffer_and_meta_pods_encode_expected_properties() {
+    assert_eq!(
+        CURSOR_META_SIZE,
+        size_of::<sys::spa_meta_cursor>() + size_of::<sys::spa_meta_bitmap>() + 256 * 256 * 4
+    );
+
+    let gpu_plain = gpu_buffers(2, false);
+    assert_eq!(
+        find_prop(&gpu_plain, sys::SPA_PARAM_BUFFERS_blocks),
+        Some(Value::Int(2))
+    );
+    assert_eq!(
+        find_prop(&gpu_plain, sys::SPA_PARAM_BUFFERS_dataType),
+        Some(int_flags(1 << sys::SPA_DATA_DmaBuf))
+    );
+    assert_eq!(find_prop(&gpu_plain, sys::SPA_PARAM_BUFFERS_metaType), None);
+
+    let gpu_timeline = gpu_buffers(2, true);
+    assert_eq!(
+        find_prop(&gpu_timeline, sys::SPA_PARAM_BUFFERS_blocks),
+        Some(Value::Int(4))
+    );
+    assert_eq!(
+        find_prop(&gpu_timeline, sys::SPA_PARAM_BUFFERS_metaType),
+        Some(Value::Int(1 << sys::SPA_META_SyncTimeline))
+    );
+
+    let shm = shared_buffers(256, 65_536);
+    assert_eq!(
+        find_prop(&shm, sys::SPA_PARAM_BUFFERS_blocks),
+        Some(Value::Int(1))
+    );
+    assert_eq!(
+        find_prop(&shm, sys::SPA_PARAM_BUFFERS_stride),
+        Some(Value::Int(256))
+    );
+    assert_eq!(
+        find_prop(&shm, sys::SPA_PARAM_BUFFERS_size),
+        Some(Value::Int(65_536))
+    );
+    assert_eq!(
+        find_prop(&shm, sys::SPA_PARAM_BUFFERS_dataType),
+        Some(int_flags(1 << sys::SPA_DATA_MemFd))
+    );
+
+    let cursor_meta = meta(sys::SPA_META_Cursor, meta_size(CURSOR_META_SIZE));
+    assert_eq!(
+        find_prop(&cursor_meta, sys::SPA_PARAM_META_type),
+        Some(Value::Id(Id(sys::SPA_META_Cursor)))
+    );
+    assert_eq!(
+        find_prop(&cursor_meta, sys::SPA_PARAM_META_size),
+        Some(Value::Int(i32::try_from(CURSOR_META_SIZE).unwrap()))
+    );
+}
+
+#[test]
+fn negotiates_devices_requires_matching_key_and_positive_version() {
+    let peer_with_entry = |key: &str, value: &str| {
+        let dict = object(
+            sys::SPA_TYPE_OBJECT_ParamDict,
+            sys::SPA_PARAM_Capability,
+            vec![Property {
+                key: sys::SPA_PARAM_DICT_info,
+                flags: PropertyFlags::HINT_DICT,
+                value: Value::Struct(vec![
+                    Value::Int(1),
+                    Value::String(key.to_owned()),
+                    Value::String(value.to_owned()),
+                ]),
+            }],
+        );
+        let parsed = parse(pod(&dict)).expect("dict pod");
+        serialize(&Value::Object(Object {
+            type_: sys::SPA_TYPE_OBJECT_PeerParam,
+            id: sys::SPA_PARAM_PeerCapability,
+            properties: vec![Property::new(1, parsed)],
+        }))
+    };
+
+    assert!(!negotiates_devices(pod(&peer_with_entry(
+        DEVICE_ID_NEGOTIATION,
+        "0"
+    ))));
+    assert!(!negotiates_devices(pod(&peer_with_entry(
+        "pipewire.unrelated",
+        "1"
+    ))));
+    assert!(negotiates_devices(pod(&peer_with_entry(
+        DEVICE_ID_NEGOTIATION,
+        "1"
+    ))));
+}
+
+#[test]
+fn modifiers_distinguishes_fixated_and_unfixated_choices() {
+    let choice_pod = |flags: PropertyFlags, choice: ChoiceEnum<i64>| {
+        object(
+            sys::SPA_TYPE_OBJECT_Format,
+            sys::SPA_PARAM_Format,
+            vec![Property {
+                key: sys::SPA_FORMAT_VIDEO_modifier,
+                flags,
+                value: Value::Choice(ChoiceValue::Long(Choice(ChoiceFlags::empty(), choice))),
+            }],
+        )
+    };
+
+    let unfixated_none = choice_pod(
+        PropertyFlags::MANDATORY | PropertyFlags::DONT_FIXATE,
+        ChoiceEnum::None(9),
+    );
+    assert_eq!(modifiers(pod(&unfixated_none)), Modifiers::Choose(vec![9]));
+
+    let fixated_none = choice_pod(PropertyFlags::MANDATORY, ChoiceEnum::None(9));
+    assert_eq!(modifiers(pod(&fixated_none)), Modifiers::Fixed(9));
+
+    let fixated_enum = choice_pod(
+        PropertyFlags::MANDATORY,
+        ChoiceEnum::Enum {
+            default: 7,
+            alternatives: vec![7, 0],
+        },
+    );
+    assert_eq!(modifiers(pod(&fixated_enum)), Modifiers::Fixed(7));
+}

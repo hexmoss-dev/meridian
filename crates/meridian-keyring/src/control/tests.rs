@@ -146,3 +146,114 @@ fn allow_control_peer_accepts_root_login_and_unsandboxed_and_rejects_sandboxed()
     assert!(allow_control_peer(user_peer, false, |_| false));
     assert!(!allow_control_peer(user_peer, false, |_| true));
 }
+
+#[test]
+fn socket_path_login_uid_and_request_framing_round_trip_and_enforce_bounds() {
+    use std::path::Path;
+
+    use super::{
+        CHANGE, LOGIN, MAX_PASSWORD, Request, RequestError, START, UNLOCK, encode, login_uid,
+        read_request, socket_path,
+    };
+
+    assert_eq!(
+        socket_path(Path::new("/run/user/1000")),
+        Path::new("/run/user/1000/meridian/keyring/control")
+    );
+    if std::env::var_os(super::LOGIN_UID).is_none() {
+        assert_eq!(login_uid(), 0);
+    }
+
+    let exact_pw = vec![b'p'; MAX_PASSWORD];
+    let encoded_login = encode(LOGIN, &[&exact_pw]);
+    assert_eq!(encoded_login.capacity(), encoded_login.len());
+    let Ok(Request::Login(decoded)) = read_request(&mut encoded_login.as_slice()) else {
+        panic!("exact MAX_PASSWORD login must decode");
+    };
+    assert_eq!(&*decoded, exact_pw.as_slice());
+
+    let encoded_change = encode(CHANGE, &[b"old", b"new-pw"]);
+    assert_eq!(encoded_change.capacity(), encoded_change.len());
+    let Ok(Request::Change { old, new }) = read_request(&mut encoded_change.as_slice()) else {
+        panic!("change request must decode");
+    };
+    assert_eq!(&*old, b"old");
+    assert_eq!(&*new, b"new-pw");
+
+    let encoded_unlock = encode(UNLOCK, &[b"sec"]);
+    assert_eq!(encoded_unlock.capacity(), encoded_unlock.len());
+    assert!(matches!(
+        read_request(&mut encoded_unlock.as_slice()),
+        Ok(Request::Unlock(pw)) if &*pw == b"sec"
+    ));
+
+    let encoded_start = encode(START, &[]);
+    assert_eq!(encoded_start.capacity(), encoded_start.len());
+    assert!(matches!(
+        read_request(&mut encoded_start.as_slice()),
+        Ok(Request::Start)
+    ));
+
+    let mut bad_magic = encoded_start.to_vec();
+    bad_magic[0] = b'X';
+    assert!(matches!(
+        read_request(&mut bad_magic.as_slice()),
+        Err(RequestError::NotOne)
+    ));
+
+    let too_long = vec![b'a'; MAX_PASSWORD + 1];
+    let encoded_too_long = encode(UNLOCK, &[&too_long]);
+    assert!(matches!(
+        read_request(&mut encoded_too_long.as_slice()),
+        Err(RequestError::TooLong(n)) if n == MAX_PASSWORD + 1
+    ));
+}
+
+#[test]
+fn control_socket_refuses_non_login_login_request_and_answers_start() {
+    use super::{DONE, LOGIN, REFUSED, START, encode, listen};
+    use crate::{service::Daemon, store::Store};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(&dir.path().join("bus"));
+    let address = bus.address().to_owned();
+    let store_dir = dir.path().join("keyrings");
+    let sock_path = dir.path().join("control");
+
+    let mut main_loop = meridian_loop::Loop::new().expect("main loop");
+    meridian_loop::spawn(async move {
+        let connection = zbus::connection::Builder::address(address.as_str())
+            .build()
+            .await
+            .expect("connect");
+        let store = Store::open(&store_dir).expect("open store");
+        let daemon = Daemon::start(connection, store);
+        let _listener = listen(&sock_path, None, &daemon).expect("listen");
+
+        let send_op = |path: std::path::PathBuf, wire: Vec<u8>| async move {
+            meridian_loop::off_thread(move || {
+                let mut stream = UnixStream::connect(&path).expect("connect control");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .expect("timeout");
+                stream.write_all(&wire).expect("write wire");
+                let mut reply = [0_u8; 1];
+                stream.read_exact(&mut reply).expect("read reply");
+                reply[0]
+            })
+            .await
+            .expect("off_thread")
+        };
+
+        assert_eq!(
+            send_op(sock_path.clone(), encode(START, &[]).to_vec()).await,
+            DONE
+        );
+        if !rustix::process::getuid().is_root() && std::env::var_os(super::LOGIN_UID).is_none() {
+            let reply = send_op(sock_path.clone(), encode(LOGIN, &[b"pw"]).to_vec()).await;
+            assert_eq!(reply, REFUSED);
+        }
+        meridian_loop::quit();
+    });
+    main_loop.run().expect("run loop");
+}

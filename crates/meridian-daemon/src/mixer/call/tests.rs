@@ -550,3 +550,258 @@ fn hfp_autoswitch_race_before_source_link_is_not_marked_preexisting() {
         &monitor_lookup
     ));
 }
+
+#[test]
+fn call_client_label_formats_app_and_pid_variants() {
+    assert_eq!(
+        CallClient {
+            pid: Some(42),
+            sandboxed: Some("org.example.Box".to_owned()),
+            app_id: Some("ignored".to_owned()),
+        }
+        .label(),
+        "org.example.Box (pid 42)"
+    );
+    assert_eq!(
+        CallClient {
+            pid: None,
+            sandboxed: None,
+            app_id: Some("voice".to_owned()),
+        }
+        .label(),
+        "voice"
+    );
+    assert_eq!(
+        CallClient {
+            pid: Some(7),
+            sandboxed: None,
+            app_id: None,
+        }
+        .label(),
+        "pid 7"
+    );
+    assert_eq!(CallClient::default().label(), UNKNOWN_APP);
+}
+
+fn ignored_call_nodes() -> HashMap<u32, (NodeFacts, bool)> {
+    let internal = "Stream/Input/Audio/Internal".to_owned();
+    let comm = Some("Communication".to_owned());
+    HashMap::from([
+        (1, source_node(Some(10))),
+        (
+            2,
+            (
+                NodeFacts {
+                    media_class: internal.clone(),
+                    bluez5_loopback: true,
+                    client: Some(100),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        ),
+        (
+            3,
+            (
+                NodeFacts {
+                    media_class: internal.clone(),
+                    name: Some("bluez_capture_internal.10".to_owned()),
+                    client: Some(100),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        ),
+        (
+            4,
+            (
+                NodeFacts {
+                    media_class: RECORDING.to_owned(),
+                    media_role: comm.clone(),
+                    client: Some(101),
+                    ..NodeFacts::default()
+                },
+                false,
+            ),
+        ),
+        (
+            5,
+            (
+                NodeFacts {
+                    media_class: RECORDING.to_owned(),
+                    media_role: comm,
+                    client: Some(102),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        ),
+        (
+            6,
+            (
+                NodeFacts {
+                    media_class: internal,
+                    link_group: Some("chain".to_owned()),
+                    client: Some(103),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        ),
+        (
+            7,
+            (
+                NodeFacts {
+                    media_class: RECORDING.to_owned(),
+                    ..NodeFacts::default()
+                },
+                false,
+            ),
+        ),
+        (
+            8,
+            (
+                NodeFacts {
+                    media_class: SOURCE.to_owned(),
+                    link_group: Some("chain".to_owned()),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn bluez_internal_own_suspended_and_non_recording_nodes_are_ignored() {
+    let nodes = ignored_call_nodes();
+    let clients = HashMap::from([
+        (100_u32, native_client(500, "loopback")),
+        (101_u32, native_client(501, "paused-call")),
+        (102_u32, native_client(502, "own-daemon")),
+        (103_u32, native_client(503, "filter")),
+    ]);
+    let lookup = |id: u32| nodes.get(&id).map(|(f, r)| (f, *r));
+    let client_lookup = |id: u32| clients.get(&id).copied();
+    let hfp_now = HashSet::from([10_u32]);
+
+    let ids = [
+        (1, false),
+        (2, false),
+        (3, false),
+        (4, false),
+        (5, true),
+        (6, false),
+        (8, false),
+    ];
+    let links = [(1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (8, 5)];
+    assert!(hfp_devices_with_recording(&ids, &links, &lookup, &hfp_now).is_empty());
+    assert_eq!(
+        call_clients_in(
+            &ids,
+            &links,
+            &lookup,
+            client_lookup,
+            &hfp_now,
+            &HashSet::new()
+        ),
+        []
+    );
+    assert!(!has_recording_stream_in(
+        &[(2, false), (3, false)],
+        &[(1, 2), (1, 3)],
+        &lookup
+    ));
+    assert!(has_recording_stream_in(&[(7, false)], &[(1, 2)], &lookup));
+}
+
+#[test]
+fn hfp_tracker_clears_pending_on_recording_and_forgets_removed_device() {
+    let hfp_now = HashSet::from([10_u32]);
+
+    // Idle HFP past window promotes to preexisting; remove clears all tracking.
+    let mut tracker = HfpTracker::default();
+    tracker.update(&hfp_now, &HashSet::new(), false, at(1_000));
+    tracker.update(&hfp_now, &HashSet::new(), false, at(1_500));
+    tracker.update(
+        &hfp_now,
+        &HashSet::new(),
+        false,
+        at(1_000) + HFP_RELINK_WINDOW,
+    );
+    assert!(tracker.preexisting().contains(&10));
+    tracker.remove(10);
+    assert!(!tracker.preexisting().contains(&10));
+
+    // Unlinked recording stream alone clears pending_preexisting.
+    let mut unlinked = HfpTracker::default();
+    unlinked.update(&hfp_now, &HashSet::new(), false, at(1_000));
+    unlinked.update(&hfp_now, &HashSet::new(), true, at(1_500));
+    unlinked.update(
+        &hfp_now,
+        &HashSet::new(),
+        false,
+        at(1_000) + HFP_RELINK_WINDOW + Duration::from_secs(1),
+    );
+    assert!(!unlinked.preexisting().contains(&10));
+
+    // Device-linked recording alone clears pending_preexisting.
+    let mut linked = HfpTracker::default();
+    linked.update(&hfp_now, &HashSet::new(), false, at(1_000));
+    linked.update(&hfp_now, &hfp_now, false, at(1_500));
+    linked.update(
+        &hfp_now,
+        &HashSet::new(),
+        false,
+        at(1_000) + HFP_RELINK_WINDOW + Duration::from_secs(1),
+    );
+    assert!(!linked.preexisting().contains(&10));
+}
+
+#[test]
+fn effective_client_pid_preserves_unshared_sec_pid_for_native_and_sandboxed_clients() {
+    let comm_node = |client| {
+        (
+            NodeFacts {
+                media_class: PLAYING.to_owned(),
+                media_role: Some("Communication".to_owned()),
+                client: Some(client),
+                ..NodeFacts::default()
+            },
+            true,
+        )
+    };
+    let nodes = HashMap::from([(2_u32, comm_node(201)), (3_u32, comm_node(202))]);
+    let clients = HashMap::from([
+        (
+            201_u32,
+            ClientFacts {
+                sec_pid: Some(555),
+                app_id: Some("native-no-app-pid"),
+                ..ClientFacts::default()
+            },
+        ),
+        (
+            202_u32,
+            ClientFacts {
+                sec_pid: Some(777),
+                app_pid: Some(2),
+                sandboxed: Some("org.example.BoxCall"),
+                app_id: Some("org.example.BoxCall"),
+                ..ClientFacts::default()
+            },
+        ),
+    ]);
+    let lookup = |id: u32| nodes.get(&id).map(|(f, r)| (f, *r));
+    let found = call_clients_in(
+        &[(2, false), (3, false)],
+        &[],
+        &lookup,
+        |id| clients.get(&id).copied(),
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].pid, Some(555));
+    assert_eq!(found[1].pid, Some(777));
+}
