@@ -369,3 +369,27 @@ fn retiring_screens_complete_on_matching_serial_and_drain_only_replugged_crtc() 
     assert_eq!(waited, vec!["HDMI-1"]);
     assert_eq!(retiring, vec![((crtc_c, "eDP-1"), 300)]);
 }
+
+#[test]
+fn edid_without_serial_leaves_serial_number_empty() {
+    use super::physical_properties;
+
+    let missing_edid = physical_properties(None, Some((600, 340)), Subpixel::Unknown);
+    assert_eq!(missing_edid.make, "Unknown");
+    assert_eq!(missing_edid.model, "Unknown");
+    assert!(
+        missing_edid.serial_number.is_empty(),
+        "missing EDID must leave serial_number empty, got {:?}",
+        missing_edid.serial_number
+    );
+
+    let edid = edid_14_with_depth(2);
+    let parsed = Info::parse_edid(&edid).expect("valid EDID");
+    assert!(parsed.serial().is_none());
+    let from_edid = physical_properties(Some(&parsed), Some((600, 340)), Subpixel::Unknown);
+    assert!(
+        from_edid.serial_number.is_empty(),
+        "EDID without serial must leave serial_number empty, got {:?}",
+        from_edid.serial_number
+    );
+}

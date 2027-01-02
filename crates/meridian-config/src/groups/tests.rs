@@ -1,4 +1,4 @@
-use super::{Connectivity, EdgeStyle, LidClose, Panel, Power};
+use super::{Connectivity, DisplayIdentity, Displays, EdgeStyle, LidClose, Panel, Power};
 use crate::{Device, read_table};
 
 #[test]
@@ -96,4 +96,39 @@ fn connectivity_defaults_and_bounds_match_spec() {
     assert_eq!(rejected.faults.len(), 2);
     assert_eq!(rejected.value.clipboard_max_mib, 16);
     assert_eq!(rejected.value.shelf_dwell_ms, 250);
+}
+
+#[test]
+fn display_identity_treats_empty_and_unknown_serial_as_missing() {
+    let id = |connector: &str, serial: &str| DisplayIdentity {
+        connector: connector.to_owned(),
+        make: "Acme".to_owned(),
+        model: "Monitor 27".to_owned(),
+        serial: serial.to_owned(),
+    };
+    let legacy_dp1 = id("DP-1", "Unknown");
+    let legacy_dp2 = id("DP-2", "Unknown");
+    let empty_dp1 = id("DP-1", "");
+    let empty_dp2 = id("DP-2", "");
+    let real_dp1 = id("DP-1", "SN42");
+    let real_dp2 = id("DP-2", "SN42");
+
+    assert!(!legacy_dp1.same_as(&legacy_dp2));
+    assert!(!empty_dp1.same_as(&empty_dp2));
+    assert!(legacy_dp1.same_as(&empty_dp1));
+    assert!(empty_dp1.same_as(&legacy_dp1));
+    assert!(!legacy_dp1.same_as(&empty_dp2));
+    assert!(real_dp1.same_as(&real_dp2));
+    assert!(!real_dp1.same_as(&empty_dp1));
+    assert!(!real_dp1.same_as(&legacy_dp1));
+
+    let mut displays = Displays::default();
+    displays.set_hdr_peak(&legacy_dp1, Some(400.0));
+    displays.set_hdr_peak(&empty_dp2, Some(600.0));
+    displays.set_hdr_peak(&empty_dp1, Some(450.0));
+    assert_eq!(displays.hdr_peak.len(), 2);
+    assert_eq!(displays.hdr_peak[0].identity, empty_dp2);
+    assert_eq!(displays.hdr_peak[0].peak, 600.0);
+    assert_eq!(displays.hdr_peak[1].identity, empty_dp1);
+    assert_eq!(displays.hdr_peak[1].peak, 450.0);
 }

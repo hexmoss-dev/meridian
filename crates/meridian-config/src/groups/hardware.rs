@@ -516,13 +516,18 @@ pub struct DisplayIdentity {
 }
 
 impl DisplayIdentity {
+    fn known_serial(&self) -> Option<&str> {
+        (!self.serial.is_empty() && self.serial != "Unknown").then_some(self.serial.as_str())
+    }
+
     /// Displays of one model tell apart by serial number, or else by where
     /// they are plugged in.
     pub fn same_as(&self, other: &Self) -> bool {
+        let own_serial = self.known_serial();
         self.make == other.make
             && self.model == other.model
-            && self.serial == other.serial
-            && (!self.serial.is_empty() || self.connector == other.connector)
+            && own_serial == other.known_serial()
+            && (own_serial.is_some() || self.connector == other.connector)
     }
 }
 
