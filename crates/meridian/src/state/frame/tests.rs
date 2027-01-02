@@ -201,3 +201,49 @@ fn timed_not_before_survives_uncommitted_render_and_clears_when_queued_or_due() 
     prune_timed_not_before(&mut entries, until, &[], |_| false);
     assert_eq!(entries.len(), 0);
 }
+
+#[test]
+fn pass_summary_formats_shaders_and_sizes_without_uploads() {
+    use meridian_vulkan::{Pass, UPLOADS};
+
+    let passes = [
+        (
+            Pass {
+                size: (1800, 2880),
+                what: "scene",
+            },
+            Duration::from_micros(2560),
+        ),
+        (
+            Pass {
+                size: (256, 256),
+                what: "blur_down",
+            },
+            Duration::from_micros(200),
+        ),
+        (
+            Pass {
+                size: (256, 256),
+                what: "blur_down",
+            },
+            Duration::from_micros(300),
+        ),
+        (
+            Pass {
+                size: (0, 0),
+                what: UPLOADS,
+            },
+            Duration::from_micros(400),
+        ),
+    ];
+    assert_eq!(
+        PassSummary::shaders(&passes).to_string(),
+        "scene:2.56/1,blur_down:0.50/2,uploads:0.40/1"
+    );
+    assert_eq!(
+        PassSummary::sizes(&passes).to_string(),
+        "1800x2880:2.56/1,256x256:0.50/2"
+    );
+    assert_eq!(PassSummary::shaders(&[]).to_string(), "");
+    assert_eq!(PassSummary::sizes(&[]).to_string(), "");
+}
