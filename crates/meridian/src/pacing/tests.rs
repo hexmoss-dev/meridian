@@ -794,7 +794,14 @@ fn send_pacing_cmd(
     cmd: FifoClientCmd,
 ) {
     tx.send(cmd).expect("send cmd");
-    turn_until(event_loop, state, rx);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rx.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "timed out waiting for client");
+        event_loop
+            .dispatch(Some(Duration::from_millis(5)), state)
+            .expect("dispatch");
+        state.flush();
+    }
 }
 
 fn join_pacing_client(
