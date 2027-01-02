@@ -6185,9 +6185,17 @@ fn a_window_is_as_round_as_it_says() {
             }
         }
         // Halfway down, past where a continuous corner of 40 bends into
-        // the sides.
-        assert_eq!(shot.pixel(100, 200), [0, 0xFF, 0]);
-        assert_eq!(shot.pixel(399, 200), [0, 0xFF, 0]);
+        // the sides: the outer 1 px carries the compositor's inner specular
+        // rim over green, and 1 px inside is pure green.
+        for edge_x in [100, 399] {
+            let [r, g, b] = shot.pixel(edge_x, 200);
+            assert!(
+                g == 0xFF && r > 0 && r.abs_diff(b) <= 1,
+                "expected inner specular rim over green at ({edge_x}, 200), got [{r}, {g}, {b}]"
+            );
+        }
+        assert_eq!(shot.pixel(101, 200), [0, 0xFF, 0]);
+        assert_eq!(shot.pixel(398, 200), [0, 0xFF, 0]);
     })
     .unwrap();
 }
