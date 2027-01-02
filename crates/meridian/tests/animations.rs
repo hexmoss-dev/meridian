@@ -531,10 +531,11 @@ fn a_menu_fades_out_where_it_is() {
             let middle = image.pixel(menu.0 + 60, menu.1 + 40);
             if middle != MENU && !close_to(middle, RED) {
                 fading += 1;
-                // Its last rows fade as its middle does, and nothing of it
-                // shows past its first.
-                let last = image.pixel(menu.0 + 60, menu.1 + 78);
-                assert!(close_to(last, middle), "{last:02x?} under {middle:02x?}");
+                // Under DepthPeel a closing menu scales to 0.96 around its
+                // center (~1.6 px inset at top and bottom); sample inside the
+                // scaled lower band and verify nothing leaks above the top.
+                let lower = image.pixel(menu.0 + 60, menu.1 + 74);
+                assert!(close_to(lower, middle), "{lower:02x?} under {middle:02x?}");
                 assert_color(&image, (menu.0 + 60, menu.1 - 3), RED);
             }
             close_to(middle, RED)
