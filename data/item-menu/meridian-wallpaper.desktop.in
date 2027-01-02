@@ -1,8 +1,17 @@
 [Desktop Entry]
 Type=Application
 Name=Set as Wallpaper
-Name[uk]=Встановити як шпалери
+Name[de]=Als Hintergrundbild festlegen
+Name[es]=Establecer como fondo de pantalla
+Name[fr]=Définir comme fond d’écran
+Name[it]=Imposta come sfondo
+Name[ja]=壁紙に設定
+Name[ko]=배경화면으로 설정
+Name[pl]=Ustaw jako tapetę
+Name[pt_BR]=Definir como papel de parede
 Name[ru]=Установить как обои
+Name[uk]=Встановити як шпалери
+Name[zh_CN]=设为壁纸
 Icon=preferences-desktop-wallpaper
 Exec=@bindir@/meridian-settings --set-wallpaper %f
 TryExec=@bindir@/meridian-settings

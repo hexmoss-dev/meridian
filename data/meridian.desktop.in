@@ -2,8 +2,17 @@
 Type=Application
 Name=Meridian
 Comment=The Meridian desktop
+Comment[de]=Der Meridian-Desktop
+Comment[es]=El escritorio Meridian
+Comment[fr]=Le bureau Meridian
+Comment[it]=La scrivania Meridian
+Comment[ja]=Meridianデスクトップ
+Comment[ko]=Meridian 데스크톱
+Comment[pl]=Pulpit Meridian
+Comment[pt_BR]=A área de trabalho Meridian
 Comment[ru]=Рабочий стол Meridian
 Comment[uk]=Стільниця Meridian
+Comment[zh_CN]=Meridian 桌面
 Icon=meridian
 Exec=@bindir@/meridian --session
 TryExec=@bindir@/meridian

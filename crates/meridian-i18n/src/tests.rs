@@ -118,3 +118,26 @@ fn ftl_reader_rejects_fifo_and_oversized_files() {
     std::fs::write(&big, "a".repeat(super::MAX_FTL_BYTES as usize + 1)).expect("write big");
     assert!(super::read_ftl_file(&big).is_err());
 }
+
+#[test]
+fn region_qualified_locales_resolve_on_disk_and_in_builtins() {
+    let data = tempfile::tempdir().expect("temp dir");
+    let pt_dir = data.path().join("locale/pt-BR");
+    std::fs::create_dir_all(&pt_dir).expect("pt-BR dir");
+    std::fs::write(pt_dir.join("test.ftl"), "quit = Sair\n").expect("write pt-BR");
+
+    let disk_catalog = Catalog::new("test", ENGLISH);
+    let chosen = languages(Some("pt_BR.UTF-8"), None);
+    let loaded = disk_catalog.load(&chosen, &[PathBuf::from(data.path())]);
+    assert!(disk_catalog.bundles.set(loaded).is_ok());
+    assert_eq!(crate::tr!(@ disk_catalog, "quit"), "Sair");
+
+    let builtins: &[(&str, &str)] = &[("pt-BR", "quit = Sair\n"), ("zh-CN", "quit = 退出\n")];
+    for (posix, expected) in [("pt_BR.UTF-8", "Sair"), ("zh_CN.UTF-8", "退出")] {
+        let builtin_catalog = Catalog::with_builtins("test", ENGLISH, builtins);
+        let chosen = languages(Some(posix), None);
+        let loaded = builtin_catalog.load(&chosen, &[]);
+        assert!(builtin_catalog.bundles.set(loaded).is_ok());
+        assert_eq!(crate::tr!(@ builtin_catalog, "quit"), expected);
+    }
+}

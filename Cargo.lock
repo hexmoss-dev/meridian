@@ -3270,8 +3270,10 @@ dependencies = [
 name = "meridian-locale"
 version = "0.12.1"
 dependencies = [
+ "fluent-bundle",
  "fluent-syntax",
  "meridian-i18n",
+ "unic-langid",
 ]
 
 [[package]]

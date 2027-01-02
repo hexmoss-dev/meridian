@@ -20,7 +20,8 @@ Before a change goes in:
   (`tr!("applet-stopped-working", applet = name)`) and given its English in
   `locale/en-US/meridian.ftl`, or in
   `crates/meridian-toolkit/locale/en-US/meridian-toolkit.ftl` for the toolkit,
-  alongside the translations in `uk` and `ru`. The catalog tests in
+  alongside the sibling translations under `locale/` and
+  `crates/meridian-toolkit/locale/`. The catalog tests in
   `crates/meridian-locale` fail on a missing or unused message, and check key
   and placeholder parity across translations.
 
@@ -108,7 +109,7 @@ Before a change goes in:
     crates/meridian-toolkit-book/ example programs printed in docs/toolkit-book
     data/                         desktop entries, services, PAM files, icons, cursors, sounds, fonts
     docs/                         user and contributor guides, docs/hig and docs/toolkit-book mdBooks
-    locale/                       en-US, uk, and ru Fluent catalogs for the session
+    locale/                       Fluent catalogs for the session (en-US and translations)
     packaging/fedora/             RPM spec and systemd presets
 
 ## Running

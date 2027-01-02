@@ -7,7 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use fluent_bundle::{FluentArgs, FluentResource, FluentValue, concurrent::FluentBundle};
 use fluent_syntax::ast::{Entry, Expression, InlineExpression, Pattern, PatternElement};
+use unic_langid::LanguageIdentifier;
 
 const CRATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 const MERIDIAN: &str = concat!(
@@ -18,6 +20,21 @@ const TOOLKIT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../meridian-toolkit/locale/en-US/meridian-toolkit.ftl"
 );
+const EXPECTED_LOCALES: &[&str] = &[
+    "de", "en-US", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "uk", "zh-CN",
+];
+const PLURAL_SAMPLES: &[Option<usize>] = &[
+    Some(0),
+    Some(1),
+    Some(2),
+    Some(3),
+    Some(4),
+    Some(5),
+    Some(11),
+    Some(21),
+    Some(22),
+    Some(100),
+];
 
 struct Asked {
     at: String,
@@ -46,6 +63,12 @@ fn the_toolkit_catalogue_has_every_message_asked_for_and_no_other() {
 fn sibling_locale_catalogues_match_english_keys_and_variables() {
     check_siblings(Path::new(MERIDIAN));
     check_siblings(Path::new(TOOLKIT));
+}
+
+#[test]
+fn all_locale_catalogues_parse_and_format_plurals_with_fluent_bundle() {
+    check_bundles(Path::new(MERIDIAN));
+    check_bundles(Path::new(TOOLKIT));
 }
 
 // Dynamic tr!() sites backed by tr_noop! tables; counts catch new untracked calls.
@@ -128,33 +151,226 @@ fn check_siblings(english_path: &Path) {
         .and_then(Path::parent)
         .expect("locale folder");
     let mut problems = Vec::new();
+    let mut found_locales = BTreeSet::new();
     for entry in fs::read_dir(locale_root).expect("locale root").flatten() {
         let lang_dir = entry.path();
-        if !lang_dir.is_dir() || entry.file_name() == "en-US" {
+        if !lang_dir.is_dir() {
             continue;
         }
+        let lang = entry.file_name().to_string_lossy().into_owned();
         let sibling_path = lang_dir.join(file_name);
         if !sibling_path.is_file() {
+            problems.push(format!(
+                "{}: missing {}",
+                lang_dir.display(),
+                file_name.to_string_lossy()
+            ));
             continue;
         }
-        let sibling = messages(sibling_path.to_str().expect("UTF-8 path"));
-        let label = sibling_path.display();
-        for (id, expected) in &english {
-            match sibling.get(id) {
-                None => problems.push(format!("{label}: missing message {id}")),
-                Some(found) if found != expected => problems.push(format!(
-                    "{label}: {id} takes {expected:?} in en-US, found {found:?}"
-                )),
-                Some(_) => {}
-            }
+        found_locales.insert(lang.clone());
+        if lang != "en-US" {
+            compare_sibling_messages(&sibling_path, &english, &mut problems);
         }
-        for id in sibling.keys() {
-            if !english.contains_key(id) {
-                problems.push(format!("{label}: unknown message {id}"));
+    }
+    let expected_locales: BTreeSet<String> =
+        EXPECTED_LOCALES.iter().map(|&tag| tag.to_owned()).collect();
+    assert_eq!(
+        found_locales,
+        expected_locales,
+        "{} locales must match EXPECTED_LOCALES",
+        locale_root.display()
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+fn compare_sibling_messages(
+    sibling_path: &Path,
+    english: &BTreeMap<String, BTreeSet<String>>,
+    problems: &mut Vec<String>,
+) {
+    let sibling = messages(sibling_path.to_str().expect("UTF-8 path"));
+    let label = sibling_path.display();
+    for (id, expected) in english {
+        match sibling.get(id) {
+            None => problems.push(format!("{label}: missing message {id}")),
+            Some(found) if found != expected => problems.push(format!(
+                "{label}: {id} takes {expected:?} in en-US, found {found:?}"
+            )),
+            Some(_) => {}
+        }
+    }
+    for id in sibling.keys() {
+        if !english.contains_key(id) {
+            problems.push(format!("{label}: unknown message {id}"));
+        }
+    }
+}
+
+fn check_bundles(english_path: &Path) {
+    let english = message_shapes(english_path);
+    let file_name = english_path.file_name().expect("catalog file name");
+    let locale_root = english_path
+        .parent()
+        .and_then(Path::parent)
+        .expect("locale folder");
+    let mut problems = Vec::new();
+    for &lang in EXPECTED_LOCALES {
+        let path = locale_root.join(lang).join(file_name);
+        check_bundle_file(lang, &path, &english, &mut problems);
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+fn check_bundle_file(
+    lang: &str,
+    path: &Path,
+    english: &BTreeMap<String, MessageShape>,
+    problems: &mut Vec<String>,
+) {
+    let label = path.display();
+    let lang_id: LanguageIdentifier = lang.parse().expect("valid language identifier");
+    let text = fs::read_to_string(path).expect("locale file readable");
+    let resource = match FluentResource::try_new(text) {
+        Ok(resource) => resource,
+        Err((_, errors)) => {
+            problems.push(format!("{label}: Fluent parse errors: {errors:?}"));
+            return;
+        }
+    };
+    let mut bundle = FluentBundle::new_concurrent(vec![lang_id]);
+    bundle.set_use_isolating(false);
+    if let Err(errors) = bundle.add_resource(resource) {
+        problems.push(format!("{label}: bundle add_resource errors: {errors:?}"));
+        return;
+    }
+    for (id, shape) in english {
+        let Some(pattern) = bundle.get_message(id).and_then(|msg| msg.value()) else {
+            problems.push(format!("{label}: missing message {id}"));
+            continue;
+        };
+        let samples: &[Option<usize>] = if shape.selectors.is_empty() {
+            &[None]
+        } else {
+            PLURAL_SAMPLES
+        };
+        for &count in samples {
+            format_and_check(&bundle, &label, id, pattern, shape, count, problems);
+        }
+    }
+}
+
+fn format_and_check(
+    bundle: &FluentBundle<FluentResource>,
+    label: &std::path::Display<'_>,
+    id: &str,
+    pattern: &Pattern<&str>,
+    shape: &MessageShape,
+    count: Option<usize>,
+    problems: &mut Vec<String>,
+) {
+    let mut args = FluentArgs::with_capacity(shape.variables.len());
+    for var in &shape.variables {
+        if let Some(count) = count
+            && shape.selectors.contains(var)
+        {
+            args.set(var.as_str(), FluentValue::from(count));
+        } else {
+            args.set(var.as_str(), FluentValue::from("sample"));
+        }
+    }
+    let mut errors = Vec::new();
+    let formatted = bundle.format_pattern(pattern, Some(&args), &mut errors);
+    if !errors.is_empty() {
+        problems.push(format!(
+            "{label}: {id} ({count:?}) format errors: {errors:?}"
+        ));
+    }
+    if formatted.trim().is_empty() {
+        problems.push(format!(
+            "{label}: {id} ({count:?}) formatted to empty string"
+        ));
+    }
+}
+
+struct MessageShape {
+    variables: BTreeSet<String>,
+    selectors: BTreeSet<String>,
+}
+
+fn message_shapes(path: &Path) -> BTreeMap<String, MessageShape> {
+    let text = fs::read_to_string(path).expect("the catalogue");
+    let resource = fluent_syntax::parser::parse(text.as_str()).expect("a catalogue that parses");
+    let mut shapes = BTreeMap::new();
+    for entry in resource.body {
+        if let Entry::Message(message) = entry {
+            let mut variables = BTreeSet::new();
+            let mut selectors = BTreeSet::new();
+            if let Some(pattern) = &message.value {
+                collect_pattern_vars(pattern, &mut variables, &mut selectors);
+            }
+            assert!(
+                shapes
+                    .insert(
+                        message.id.name.to_owned(),
+                        MessageShape {
+                            variables,
+                            selectors,
+                        },
+                    )
+                    .is_none(),
+                "{} is there twice",
+                message.id.name
+            );
+        }
+    }
+    shapes
+}
+
+fn collect_pattern_vars(
+    pattern: &Pattern<&str>,
+    variables: &mut BTreeSet<String>,
+    selectors: &mut BTreeSet<String>,
+) {
+    for element in &pattern.elements {
+        if let PatternElement::Placeable { expression } = element {
+            collect_expr_vars(expression, variables, selectors);
+        }
+    }
+}
+
+fn collect_expr_vars(
+    expression: &Expression<&str>,
+    variables: &mut BTreeSet<String>,
+    selectors: &mut BTreeSet<String>,
+) {
+    match expression {
+        Expression::Inline(inline) => collect_inline_vars(inline, variables, selectors),
+        Expression::Select { selector, variants } => {
+            if let InlineExpression::VariableReference { id } = selector {
+                selectors.insert(id.name.to_owned());
+            }
+            collect_inline_vars(selector, variables, selectors);
+            for variant in variants {
+                collect_pattern_vars(&variant.value, variables, selectors);
             }
         }
     }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+fn collect_inline_vars(
+    inline: &InlineExpression<&str>,
+    variables: &mut BTreeSet<String>,
+    selectors: &mut BTreeSet<String>,
+) {
+    match inline {
+        InlineExpression::VariableReference { id } => {
+            variables.insert(id.name.to_owned());
+        }
+        InlineExpression::Placeable { expression } => {
+            collect_expr_vars(expression, variables, selectors);
+        }
+        _ => {}
+    }
 }
 
 fn check(catalogue: &str, sources: Vec<PathBuf>) {
@@ -211,55 +427,10 @@ fn rust_files(folder: &Path) -> Vec<PathBuf> {
 }
 
 fn messages(path: &str) -> BTreeMap<String, BTreeSet<String>> {
-    let text = fs::read_to_string(path).expect("the catalogue");
-    let resource = fluent_syntax::parser::parse(text.as_str()).expect("a catalogue that parses");
-    let mut messages = BTreeMap::new();
-    for entry in resource.body {
-        if let Entry::Message(message) = entry {
-            let mut variables = BTreeSet::new();
-            if let Some(pattern) = &message.value {
-                variables_in(pattern, &mut variables);
-            }
-            assert!(
-                messages
-                    .insert(message.id.name.to_owned(), variables)
-                    .is_none(),
-                "{} is there twice",
-                message.id.name
-            );
-        }
-    }
-    messages
-}
-
-fn variables_in(pattern: &Pattern<&str>, variables: &mut BTreeSet<String>) {
-    for element in &pattern.elements {
-        if let PatternElement::Placeable { expression } = element {
-            expression_variables(expression, variables);
-        }
-    }
-}
-
-fn expression_variables(expression: &Expression<&str>, variables: &mut BTreeSet<String>) {
-    match expression {
-        Expression::Inline(inline) => inline_variables(inline, variables),
-        Expression::Select { selector, variants } => {
-            inline_variables(selector, variables);
-            for variant in variants {
-                variables_in(&variant.value, variables);
-            }
-        }
-    }
-}
-
-fn inline_variables(inline: &InlineExpression<&str>, variables: &mut BTreeSet<String>) {
-    match inline {
-        InlineExpression::VariableReference { id } => {
-            variables.insert(id.name.to_owned());
-        }
-        InlineExpression::Placeable { expression } => expression_variables(expression, variables),
-        _ => {}
-    }
+    message_shapes(Path::new(path))
+        .into_iter()
+        .map(|(id, shape)| (id, shape.variables))
+        .collect()
 }
 
 fn asked_in(path: &Path, text: &str) -> Vec<Asked> {

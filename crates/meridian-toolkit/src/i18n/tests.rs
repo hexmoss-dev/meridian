@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 
-use super::{EN_US, RU, UK};
+use super::{BUILTINS, EN_US};
+
+const EXPECTED_TAGS: &[&str] = &[
+    "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "uk", "zh-CN",
+];
 
 fn keys(source: &str) -> BTreeSet<&str> {
     source
@@ -15,6 +19,9 @@ fn keys(source: &str) -> BTreeSet<&str> {
 fn bundled_translations_cover_all_english_keys() {
     let english = keys(EN_US);
     assert_ne!(english, BTreeSet::default());
-    assert_eq!(keys(RU), english, "ru keys match en-US");
-    assert_eq!(keys(UK), english, "uk keys match en-US");
+    let bundled_tags: Vec<&str> = BUILTINS.iter().map(|&(tag, _)| tag).collect();
+    assert_eq!(bundled_tags, EXPECTED_TAGS);
+    for &(tag, source) in BUILTINS {
+        assert_eq!(keys(source), english, "{tag} keys match en-US");
+    }
 }
