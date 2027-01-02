@@ -3,6 +3,7 @@
 //! for, which the GLES renderer they come from gave them.
 
 mod downsample;
+mod elements;
 mod rotated;
 
 use glam::{Affine2, Mat3, Vec2, Vec3};
@@ -10,9 +11,12 @@ use meridian_vulkan::{
     self as vulkan, Ended, Params, Renderer, Shader, Standard, Texture, VulkanError,
 };
 
+#[cfg(test)]
+use self::elements::fill_local_quads;
 use self::{
     downsample::draw_frame,
-    rotated::{FrameClip, draw_rotated_element},
+    elements::{DrawScratch, element_into},
+    rotated::FrameClip,
 };
 use super::{Draw, Drawn, Element, Image, Input, Rotation, Sampled, Tracker};
 use crate::{
@@ -193,9 +197,10 @@ pub fn draw_view(
         Some(view) => base_projection * view.camera_matrix(),
         None => base_projection,
     };
-    let cleared = instances(&drawn.clear, size, (0, 0));
-    if !cleared.is_empty() {
-        frame.solid(affine(projection), &cleared, clear, false);
+    let mut scratch = DrawScratch::default();
+    fill_instances(&mut scratch.inner.quads, &drawn.clear, size, (0, 0));
+    if !scratch.inner.quads.is_empty() {
+        frame.solid(affine(projection), &scratch.inner.quads, clear, false);
     }
     let clip = FrameClip {
         size,
@@ -203,7 +208,15 @@ pub fn draw_view(
         view,
     };
     for (element, rects) in &drawn.draws {
-        element_into(frame, projection, clip, element, rects, &drawn.damage)?;
+        element_into(
+            frame,
+            projection,
+            clip,
+            element,
+            rects,
+            &drawn.damage,
+            &mut scratch,
+        )?;
     }
     for held in &drawn.held {
         frame.hand_back(held.clone());
@@ -353,17 +366,33 @@ fn pass_with<P: Params>(
             Transform::Normal,
         ),
     };
-    let quads = instances(rects, size, (0, 0));
+    let mut single_quad = [[0.0_f32; 4]; 1];
+    let mut quad_vec = Vec::new();
+    let quads: &[[f32; 4]] = if let [only] = rects {
+        match only.intersection(whole) {
+            Some(inside) if !inside.is_empty() => {
+                single_quad[0] = [
+                    inside.loc.x as f32,
+                    inside.loc.y as f32,
+                    inside.size.w as f32,
+                    inside.size.h as f32,
+                ];
+                &single_quad
+            }
+            _ => &[],
+        }
+    } else {
+        fill_instances(&mut quad_vec, rects, size, (0, 0));
+        &quad_vec
+    };
     let std_params = standard(projection(size, Transform::Normal), tex_matrix, 1.0);
     let mut frame = renderer.frame(target, (width, height))?;
     within_drawn(&mut frame, rects, size, Transform::Normal);
     match (from, second) {
         (Some(primary), Some(secondary)) => {
-            frame.effect_dual(
-                shader, params, primary, secondary, std_params, &quads, false,
-            )?;
+            frame.effect_dual(shader, params, primary, secondary, std_params, quads, false)?;
         }
-        _ => frame.effect(shader, params, from, std_params, &quads, false)?,
+        _ => frame.effect(shader, params, from, std_params, quads, false)?,
     }
     frame.record()
 }
@@ -415,7 +444,9 @@ fn within_drawn(
     let Some(bounds) = rects.iter().copied().reduce(Rectangle::merge) else {
         return;
     };
-    let covered = Rectangle::subtract_rects_many([bounds], rects.iter().copied()).is_empty();
+    let covered = rects.len() == 1
+        || rects.contains(&bounds)
+        || Rectangle::subtract_rects_many([bounds], rects.iter().copied()).is_empty();
     let buffer = transform.invert().transform_size(size);
     let area = transform.invert().transform_rect_in(bounds, &size);
     let (fw, fh) = frame.size();
@@ -434,247 +465,9 @@ fn within_drawn(
     );
 }
 
-fn element_into(
-    frame: &mut vulkan::Frame<'_>,
-    projection: Mat3,
-    clip: FrameClip,
-    element: &Element<Texture>,
-    rects: &[Rectangle<i32, Physical>],
-    damage: &[Rectangle<i32, Physical>],
-) -> Result<(), VulkanError> {
-    if let Some(rotation) = element.rotation {
-        return draw_rotated_element(frame, projection, clip, element, rotation, (rects, damage));
-    }
-    let size = clip.size;
-    let dst = element.geometry;
-    let whole = (element.alpha - 1.0).abs() < f32::EPSILON;
-    // Blending only where what is under the element may show.
-    let (opaque, translucent) = if whole && !element.opaque.is_empty() {
-        let translucent =
-            Rectangle::subtract_rects_many(rects.iter().copied(), element.opaque.iter().copied());
-        let opaque =
-            Rectangle::subtract_rects_many(rects.iter().copied(), translucent.iter().copied());
-        (opaque, translucent)
-    } else {
-        (Vec::new(), rects.to_vec())
-    };
-    for (rects, blend) in [(translucent, true), (opaque, false)] {
-        if rects.is_empty() {
-            continue;
-        }
-        if let Some((color, blend_solid)) = solid_color(&element.draw, element.alpha, blend) {
-            let quads = instances(&rects, size, (0, 0));
-            frame.solid(affine(projection), &quads, color, blend_solid);
-            continue;
-        }
-        let target = DrawTarget {
-            projection,
-            matrix: projection
-                * Mat3::from_translation(Vec2::new(dst.loc.x as f32, dst.loc.y as f32)),
-            size,
-            dst,
-            alpha: element.alpha,
-        };
-        draw_textured_or_effect(frame, target, &element.draw, &rects, blend)?;
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-struct DrawTarget {
-    projection: Mat3,
-    matrix: Mat3,
-    size: Size<i32, Physical>,
-    dst: Rectangle<i32, Physical>,
-    alpha: f32,
-}
-
-fn solid_color(draw: &Draw<Texture>, alpha: f32, blend: bool) -> Option<([f32; 4], bool)> {
-    match draw {
-        Draw::Solid(color) => {
-            let color = color.map(|channel| channel * alpha);
-            Some((color, blend && color[3] < 1.0))
-        }
-        Draw::Effect {
-            shader,
-            params,
-            input: Input::Space { .. },
-        } if !blend => {
-            let color = solid_rounded_rect(shader, params)?.map(|channel| channel * alpha);
-            Some((color, false))
-        }
-        _ => None,
-    }
-}
-
-fn local_quads(rects: &[Rectangle<i32, Physical>], dst: Rectangle<i32, Physical>) -> Vec<[f32; 4]> {
-    let local: Vec<_> = rects
-        .iter()
-        .map(|rect| Rectangle::new(rect.loc - dst.loc, rect.size))
-        .collect();
-    instances(&local, dst.size, (0, 0))
-}
-
-fn draw_plain_texture(
-    frame: &mut vulkan::Frame<'_>,
-    target: DrawTarget,
-    sampled: &Sampled<Texture>,
-    rects: &[Rectangle<i32, Physical>],
-    blend: bool,
-) -> Result<(), VulkanError> {
-    let quads = local_quads(rects, target.dst);
-    if !quads.is_empty() {
-        let standard = standard(
-            target.matrix,
-            sampling_matrix(sampled, target.dst.size),
-            target.alpha,
-        );
-        frame.texture(&sampled.image, standard, &quads, blend)?;
-    }
-    Ok(())
-}
-
-fn draw_effect(
-    frame: &mut vulkan::Frame<'_>,
-    target: DrawTarget,
-    (shader, params, input): (&'static Shader, &[u8], &Input<Texture>),
-    rects: &[Rectangle<i32, Physical>],
-    blend: bool,
-) -> Result<(), VulkanError> {
-    if !blend
-        && let Input::Texture(sampled) = input
-        && plain_rounded_texture(shader, params)
-    {
-        return draw_plain_texture(frame, target, sampled, rects, false);
-    }
-    if blend
-        && let Input::Texture(sampled) = input
-        && let Some(uncut) = rounded_texture_uncut(shader, params, sampled, target.dst)
-    {
-        return draw_split_rounded_texture(frame, target, shader, params, sampled, rects, uncut);
-    }
-    if blend
-        && let Input::Space { src, size: space } = input
-        && let Some(split) = rounded_rect_uncut(shader, params, *src, *space, target.dst)
-    {
-        return draw_split_rounded_rect(
-            frame,
-            target,
-            split,
-            (shader, params),
-            (*src, *space),
-            rects,
-        );
-    }
-    let quads = local_quads(rects, target.dst);
-    if quads.is_empty() {
-        return Ok(());
-    }
-    let (texture, second, tex_matrix) = match input {
-        Input::Texture(sampled) => (
-            Some(&sampled.image),
-            None,
-            sampling_matrix(sampled, target.dst.size),
-        ),
-        Input::DualTexture { primary, secondary } => (
-            Some(&primary.image),
-            Some(&secondary.image),
-            sampling_matrix(primary, target.dst.size),
-        ),
-        Input::Space { src, size } => (
-            None,
-            None,
-            texture_matrix(*src, target.dst, *size, Transform::Normal),
-        ),
-    };
-    let standard = standard(target.matrix, tex_matrix, target.alpha);
-    match (texture, second) {
-        (Some(primary), Some(secondary)) => {
-            frame.effect_dual_block(shader, params, primary, secondary, standard, &quads, blend)
-        }
-        _ => frame.effect_block(shader, params, texture, standard, &quads, blend),
-    }
-}
-
-fn draw_textured_or_effect(
-    frame: &mut vulkan::Frame<'_>,
-    target: DrawTarget,
-    draw: &Draw<Texture>,
-    rects: &[Rectangle<i32, Physical>],
-    blend: bool,
-) -> Result<(), VulkanError> {
-    match draw {
-        Draw::Solid(_) => unreachable!("drawn above"),
-        Draw::Texture(sampled) => draw_plain_texture(frame, target, sampled, rects, blend),
-        Draw::Effect {
-            shader,
-            params,
-            input,
-        } => draw_effect(frame, target, (shader, params, input), rects, blend),
-    }
-}
-
-fn draw_split_rounded_texture(
-    frame: &mut vulkan::Frame<'_>,
-    target: DrawTarget,
-    shader: &'static Shader,
-    params: &[u8],
-    sampled: &Sampled<Texture>,
-    rects: &[Rectangle<i32, Physical>],
-    uncut: Vec<Rectangle<i32, Physical>>,
-) -> Result<(), VulkanError> {
-    let shaped = Rectangle::subtract_rects_many(rects.iter().copied(), uncut);
-    let plain = Rectangle::subtract_rects_many(rects.iter().copied(), shaped.iter().copied());
-    let standard = standard(
-        target.matrix,
-        sampling_matrix(sampled, target.dst.size),
-        target.alpha,
-    );
-    let plain_quads = local_quads(&plain, target.dst);
-    if !plain_quads.is_empty() {
-        frame.texture(&sampled.image, standard, &plain_quads, true)?;
-    }
-    let shaped_quads = local_quads(&shaped, target.dst);
-    if !shaped_quads.is_empty() {
-        frame.effect_block(
-            shader,
-            params,
-            Some(&sampled.image),
-            standard,
-            &shaped_quads,
-            true,
-        )?;
-    }
-    Ok(())
-}
-
 pub(super) struct SolidSplit {
     pub(super) color: [f32; 4],
     pub(super) uncut: Vec<Rectangle<i32, Physical>>,
-}
-
-fn draw_split_rounded_rect(
-    frame: &mut vulkan::Frame<'_>,
-    target: DrawTarget,
-    split: SolidSplit,
-    (shader, params): (&'static Shader, &[u8]),
-    (src, space): (Rectangle<f64, Buffer>, Size<i32, Buffer>),
-    rects: &[Rectangle<i32, Physical>],
-) -> Result<(), VulkanError> {
-    let shaped = Rectangle::subtract_rects_many(rects.iter().copied(), split.uncut);
-    let plain = Rectangle::subtract_rects_many(rects.iter().copied(), shaped.iter().copied());
-    if !plain.is_empty() {
-        let color = split.color.map(|channel| channel * target.alpha);
-        let quads = instances(&plain, target.size, (0, 0));
-        frame.solid(affine(target.projection), &quads, color, color[3] < 1.0);
-    }
-    let shaped_quads = local_quads(&shaped, target.dst);
-    if !shaped_quads.is_empty() {
-        let tex_matrix = texture_matrix(src, target.dst, space, Transform::Normal);
-        let standard = standard(target.matrix, tex_matrix, target.alpha);
-        frame.effect_block(shader, params, None, standard, &shaped_quads, true)?;
-    }
-    Ok(())
 }
 
 fn read_f32(block: &[u8], offset: usize) -> f32 {
@@ -901,6 +694,28 @@ pub fn affine(matrix: Mat3) -> vulkan::Affine {
     ]
 }
 
+fn fill_instances(
+    out: &mut Vec<[f32; 4]>,
+    damage: &[Rectangle<i32, Physical>],
+    size: Size<i32, Physical>,
+    origin: (i32, i32),
+) {
+    out.clear();
+    let bounds = Rectangle::from_size(size);
+    for rect in damage {
+        if let Some(inside) = rect.intersection(bounds)
+            && !inside.is_empty()
+        {
+            out.push([
+                (origin.0 + inside.loc.x) as f32,
+                (origin.1 + inside.loc.y) as f32,
+                inside.size.w as f32,
+                inside.size.h as f32,
+            ]);
+        }
+    }
+}
+
 /// The damage inside a rectangle `size` large, each piece as a rectangle
 /// of the quad's instances, offset by `origin`.
 pub fn instances(
@@ -908,20 +723,9 @@ pub fn instances(
     size: Size<i32, Physical>,
     origin: (i32, i32),
 ) -> Vec<[f32; 4]> {
-    damage
-        .iter()
-        .filter_map(|rect| {
-            let inside = rect.intersection(Rectangle::from_size(size))?;
-            (!inside.is_empty()).then(|| {
-                [
-                    (origin.0 + inside.loc.x) as f32,
-                    (origin.1 + inside.loc.y) as f32,
-                    inside.size.w as f32,
-                    inside.size.h as f32,
-                ]
-            })
-        })
-        .collect()
+    let mut out = Vec::with_capacity(damage.len());
+    fill_instances(&mut out, damage, size, origin);
+    out
 }
 
 #[cfg(test)]

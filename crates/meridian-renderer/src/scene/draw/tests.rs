@@ -486,7 +486,8 @@ fn translucent_rounded_texture_split_matches_shader() {
     let bg_quad = instances(&[rect(0, 0, SIZE.0, SIZE.1)], Size::from(SIZE), (0, 0));
     frame.solid(affine(proj), &bg_quad, [0.1, 0.2, 0.3, 1.0], false);
     let matrix = proj * Mat3::from_translation(Vec2::new(dst.loc.x as f32, dst.loc.y as f32));
-    let full_quad = local_quads(&[dst], dst);
+    let mut full_quad = Vec::new();
+    fill_local_quads(&mut full_quad, &[dst], dst);
     let std_params = standard(matrix, sampling_matrix(&sampled, dst.size), elem.alpha);
     frame
         .effect_block(
@@ -554,15 +555,10 @@ fn translucent_rounded_rect_split_matches_shader() {
         texture_matrix(*src, rdst, *space, Transform::Normal),
         rect_elem.alpha,
     );
+    let mut rquads = Vec::new();
+    fill_local_quads(&mut rquads, &[rdst], rdst);
     frame
-        .effect_block(
-            rect_shader,
-            rect_params,
-            None,
-            rstd,
-            &local_quads(&[rdst], rdst),
-            true,
-        )
+        .effect_block(rect_shader, rect_params, None, rstd, &rquads, true)
         .expect("rect ref effect");
     frame.finish().expect("rect ref finish");
     let ref_rect = gpu.pixels();
@@ -1512,4 +1508,26 @@ fn large_downscale_uses_linear_filtering_and_restores_renderer_downscale_setting
         "progressive halving must average even when renderer.downscale is Nearest, got {:?}",
         &pixels[mid..mid + 4]
     );
+}
+
+#[test]
+fn fill_local_quads_clips_offsets_and_reuses_scratch_capacity() {
+    let dst = rect(100, 50, 40, 30);
+    let rects = [
+        rect(90, 40, 25, 20),
+        rect(130, 70, 30, 20),
+        rect(200, 200, 5, 5),
+    ];
+    let mut quads = Vec::with_capacity(8);
+    let cap = quads.capacity();
+    fill_local_quads(&mut quads, &rects, dst);
+    assert_eq!(
+        quads,
+        vec![[0.0, 0.0, 15.0, 10.0], [30.0, 20.0, 10.0, 10.0]]
+    );
+    assert_eq!(quads.capacity(), cap);
+
+    fill_local_quads(&mut quads, &[rect(105, 55, 10, 10)], dst);
+    assert_eq!(quads, vec![[5.0, 5.0, 10.0, 10.0]]);
+    assert_eq!(quads.capacity(), cap);
 }
