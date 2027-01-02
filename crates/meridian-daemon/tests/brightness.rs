@@ -601,3 +601,32 @@ expect_denied('StepDisplayBrightness', GLib.Variant('(sd)', ('eDP-1', 0.1)))
         !logind.calls_to("SetBrightness").is_empty()
     });
 }
+
+#[test]
+fn duplicate_instance_and_missing_bus_exit_with_status_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let bus = Bus::start(&root.join("bus"));
+    let _owner = Service::builder(NAME).start(bus.address());
+    let conn = bus.connect();
+    wait_until("owner holds daemon bus name", || bus.has_owner(&conn, NAME));
+
+    let duplicate = Daemon::command(root, bus.address(), DAEMON)
+        .status()
+        .expect("duplicate daemon exits");
+    assert_eq!(
+        duplicate.code(),
+        Some(1),
+        "duplicate daemon on taken name must exit 1 to satisfy RestartPreventExitStatus=1"
+    );
+
+    let missing_bus = format!("unix:path={}", root.join("missing.sock").display());
+    let unreachable = Daemon::command(root, &missing_bus, DAEMON)
+        .status()
+        .expect("daemon exits without session bus");
+    assert_eq!(
+        unreachable.code(),
+        Some(1),
+        "daemon failing to connect to session bus must exit 1"
+    );
+}
