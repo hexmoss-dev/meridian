@@ -14,7 +14,6 @@ mod panes;
 
 use std::{cell::RefCell, time::Instant};
 
-use foldhash::HashSet;
 use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::pane::{Optics, pane_params};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
@@ -444,28 +443,39 @@ fn glaze_scene(
     mark_intra_overlaps_behind_window(&mut prepared);
     let prepared = cull_occluded_prepared(prepared, elements, frame.whole);
     let clusters = build_clusters(prepared, elements, panes);
-    let active_panes: HashSet<Id> = clusters
-        .iter()
-        .flat_map(|cluster| cluster.members.iter().map(|member| member.key))
-        .collect();
-    let active_backdrops: HashSet<Id> = clusters.iter().map(|cluster| cluster.anchor).collect();
+    panes.active_panes.clear();
+    panes.active_panes.extend(
+        clusters
+            .iter()
+            .flat_map(|cluster| cluster.members.iter().map(|member| member.key)),
+    );
+    panes.active_backdrops.clear();
+    panes
+        .active_backdrops
+        .extend(clusters.iter().map(|cluster| cluster.anchor));
 
     let now = Instant::now();
-    let gone: Vec<Id> = panes
-        .surfaces
-        .keys()
-        .filter(|key| !active_backdrops.contains(key))
-        .copied()
-        .collect();
-    for key in gone {
+    panes.gone.clear();
+    panes.gone.extend(
+        panes
+            .surfaces
+            .keys()
+            .filter(|key| !panes.active_backdrops.contains(key))
+            .copied(),
+    );
+    let gone = std::mem::take(&mut panes.gone);
+    for &key in &gone {
         if let Some(glazed) = panes.surfaces.remove(&key) {
             panes.keep(glazed.backdrop, now);
         }
     }
+    panes.gone = gone;
     panes
         .atlas_surfaces
-        .retain(|key, _| active_backdrops.contains(key));
-    panes.slots.retain(|key, _| active_panes.contains(key));
+        .retain(|key, _| panes.active_backdrops.contains(key));
+    panes
+        .slots
+        .retain(|key, _| panes.active_panes.contains(key));
     panes.let_go_of_spare(now);
     let visible_source = frame
         .loupe_view
