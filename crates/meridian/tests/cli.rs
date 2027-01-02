@@ -456,7 +456,9 @@ fn a_screenshot_being_written_holds_nothing_up() {
             .expect("meridian runs"),
     );
     wait_for(&control);
-    let picture = directory.path().join("shot.png");
+    let shots = directory.path().join("shots");
+    std::fs::create_dir(&shots).unwrap();
+    let picture = shots.join("shot.png");
     let mut shooting = UnixStream::connect(&control).unwrap();
     writeln!(shooting, "screenshot\x1f{}", picture.display()).unwrap();
     let shot = std::thread::spawn(move || {
@@ -464,8 +466,14 @@ fn a_screenshot_being_written_holds_nothing_up() {
         BufReader::new(shooting).read_line(&mut line).unwrap();
         (Instant::now(), line)
     });
-    // Being written from here on.
-    wait_for(&picture);
+    // Image::write_png encodes into a private NamedTempFile in `shots` before
+    // atomically persisting `picture`; wait for that staging file so we query
+    // the control socket while PNG encoding is in flight.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_dir(&shots).unwrap().next().is_none() {
+        assert!(Instant::now() < deadline, "screenshot write never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let outputs = ask(&control, &["output"]);
     let answered = Instant::now();
     assert_eq!(outputs["ok"], true);
