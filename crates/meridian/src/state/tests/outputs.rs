@@ -697,6 +697,50 @@ fn backend_idle_cleanup_drains_released_dmabufs_and_expired_sdr_capture_panes() 
         0,
         "expired sdr_capture_panes must be released at idle"
     );
+
+    // Expired GPU spares during active rendering wait for the 50 ms idle boundary
+    // instead of freeing synchronously before the next frame or returning a past timer.
+    let active_t = t0 + Duration::from_secs(40);
+    let spare_baseline = state.backend.gpu().renderer.gpu_memory().1;
+    let large = state
+        .backend
+        .gpu_mut()
+        .renderer
+        .create_texture(
+            u32::from_le_bytes(*b"AB24"),
+            (1024, 1024),
+            "active-spare-test",
+        )
+        .expect("large texture");
+    drop(large);
+    let spare_before = state.backend.gpu().renderer.gpu_memory().1;
+    assert!(spare_before > spare_baseline);
+    let expired_t = active_t + Duration::from_secs(40);
+    state.backend.gpu_mut().note_frame(expired_t);
+    let active_due = state
+        .backend
+        .kept_until_at(expired_t + Duration::from_millis(10))
+        .expect("active spare deadline");
+    assert!(
+        active_due >= expired_t + Duration::from_millis(50),
+        "expired spare during active frames must clamp idle wakeup to 50 ms boundary"
+    );
+    state
+        .backend
+        .let_go_of_kept(expired_t + Duration::from_millis(10));
+    assert_eq!(
+        state.backend.gpu().renderer.gpu_memory().1,
+        spare_before,
+        "let_go_of_kept must not synchronously free expired spares during active pacing"
+    );
+    state
+        .backend
+        .let_go_of_kept(expired_t + Duration::from_millis(60));
+    assert_eq!(
+        state.backend.gpu().renderer.gpu_memory().1,
+        spare_baseline,
+        "let_go_of_kept must free expired spares once the 50 ms idle window elapses"
+    );
 }
 
 #[test]

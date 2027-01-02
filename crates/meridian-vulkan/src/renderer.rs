@@ -191,19 +191,23 @@ impl Renderer {
         !self.device.is_lost() && self.runs.iter().any(|run| run.commands.ticket().is_some())
     }
 
-    /// Whether dropped dmabufs or their kept file descriptors are waiting to be
-    /// freed.
+    /// Whether dropped dmabufs, heap blocks, or staging buffers are waiting to
+    /// be freed.
     pub fn has_released(&self) -> bool {
         self.released.has_pending()
+            || self.heap.has_pending_free()
+            || self.staging.has_pending_free()
     }
 
     /// Lets go of finished runs and, when no GPU work is in flight or recorded,
-    /// frees all queued dmabufs and closes their kept file descriptors without
-    /// waiting for another frame to be submitted.
+    /// frees all queued dmabufs, deferred heap/staging memory, and kept file
+    /// descriptors without waiting for another frame to be submitted.
     pub fn flush_idle(&mut self) {
         self.cleanup();
         if self.device.is_lost() {
             self.released.free_all();
+            self.heap.drain_pending();
+            self.staging.drain_pending();
             return;
         }
         if self.open.is_some() || self.running() {
@@ -211,6 +215,8 @@ impl Renderer {
             return;
         }
         self.released.free_idle(&self.timeline);
+        self.heap.drain_pending();
+        self.staging.drain_pending();
     }
 
     /// When the first buffer or memory kept for reuse is let go of, for

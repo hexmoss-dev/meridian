@@ -397,7 +397,6 @@ impl Renderer {
             }
             None => oldest.unwrap_or(0),
         };
-        self.let_go_of_spares(Instant::now());
         // A run reused before its time was taken is counted all the same.
         self.runs[run].commands.wait(None)?;
         self.count_gpu_time(run);
@@ -567,6 +566,8 @@ impl Renderer {
                 self.abandon(recording);
             }
             self.released.free_all();
+            self.heap.drain_pending();
+            self.staging.drain_pending();
             return Err(VulkanError::Call(
                 "running commands",
                 vk::Result::ERROR_DEVICE_LOST,
@@ -576,8 +577,22 @@ impl Renderer {
             Some(recording) => self.submit(recording, false).map(drop),
             None => Ok(()),
         };
-        self.released.free(&self.timeline);
+        let freed_dmabuf = self.released.free(&self.timeline);
+        self.free_spares_after_submit(Instant::now(), freed_dmabuf);
         submitted
+    }
+
+    fn free_spares_after_submit(&self, now: Instant, freed_dmabuf: bool) {
+        if freed_dmabuf {
+            self.heap.drain_excess_pending();
+            self.staging.drain_excess_pending();
+            return;
+        }
+        if self.heap.free_one(now) {
+            self.staging.drain_excess_pending();
+        } else {
+            self.staging.free_one(now);
+        }
     }
 
     fn wait_on_shared(&mut self, recording: &mut Recording) -> Result<(), VulkanError> {

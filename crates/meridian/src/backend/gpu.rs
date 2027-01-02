@@ -259,18 +259,22 @@ impl Gpu {
     /// Earliest deadline for expiring capture glass caches, Vulkan spares,
     /// or draining in-flight GPU runs and released dmabufs at idle.
     pub(crate) fn kept_until(&self, now: Instant) -> Option<Instant> {
-        let gpu_idle = (self.renderer.running() || self.renderer.has_released()).then(|| {
-            self.last_frame
-                .map(|last| last + IDLE_DRAIN_AFTER)
-                .filter(|&due| due > now)
-                .unwrap_or(now + IDLE_DRAIN_AFTER)
-        });
+        let idle_at = self
+            .last_frame
+            .map(|last| last + IDLE_DRAIN_AFTER)
+            .filter(|&due| due > now);
+        let gpu_idle = (self.renderer.running() || self.renderer.has_released())
+            .then(|| idle_at.unwrap_or(now + IDLE_DRAIN_AFTER));
+        let spares_due = self
+            .renderer
+            .spares_until()
+            .map(|due| idle_at.map_or(due, |idle| due.max(idle)));
         [
             self.sdr_capture_panes.kept_until(),
             self.blackout_capture_panes.kept_until(),
             self.capture_targets.until(),
             gpu_idle,
-            self.renderer.spares_until(),
+            spares_due,
         ]
         .into_iter()
         .flatten()

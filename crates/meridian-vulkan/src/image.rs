@@ -31,15 +31,14 @@ use crate::commands::Timeline;
 
 #[cfg(test)]
 pub(crate) use self::dmabuf::test_released_placeholder;
-pub(crate) use self::dmabuf::{Released, features_for, makes, optimal_features};
+pub(crate) use self::dmabuf::{
+    MAX_RELEASED, Released, features_for, freed_now, makes, optimal_features,
+};
+#[cfg(test)]
+use self::mapped::atoms;
 pub use self::{
     dmabuf::{Exported, Imported, importable, modifiers},
     mapped::{Host, Mapped},
-};
-#[cfg(test)]
-use self::{
-    dmabuf::{MAX_RELEASED, freed_now},
-    mapped::atoms,
 };
 
 /// One plane of a dmabuf, as its exporter describes it.
@@ -369,10 +368,24 @@ pub(crate) trait Spare {
     fn bytes(&self) -> usize;
 }
 
+struct SparesState<T> {
+    kept: VecDeque<(T, Instant)>,
+    pending_free: VecDeque<T>,
+}
+
+impl<T> Default for SparesState<T> {
+    fn default() -> Self {
+        Self {
+            kept: VecDeque::new(),
+            pending_free: VecDeque::new(),
+        }
+    }
+}
+
 /// Buffers let go of, kept a while so that one made and dropped frame after
 /// frame, as the staging for a surface's every commit is, is not made anew
 /// each time. Each comes back once the last run using it ended.
-pub(crate) struct Spares<T>(Mutex<VecDeque<(T, Instant)>>);
+pub(crate) struct Spares<T>(Mutex<SparesState<T>>);
 
 impl<T> Default for Spares<T> {
     fn default() -> Self {
@@ -382,58 +395,132 @@ impl<T> Default for Spares<T> {
 
 impl<T: Spare> Spares<T> {
     fn keep(&self, spare: T) {
-        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.push_back((spare, Instant::now()));
-        let mut total: usize = kept.iter().map(|(spare, _)| spare.bytes()).sum();
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.kept.push_back((spare, Instant::now()));
+        let mut total: usize = state.kept.iter().map(|(spare, _)| spare.bytes()).sum();
         while total > MAX_SPARE_BYTES {
-            let Some((dropped, _)) = kept.pop_front() else {
+            let Some((dropped, _)) = state.kept.pop_front() else {
                 break;
             };
             total -= dropped.bytes();
+            state.pending_free.push_back(dropped);
         }
     }
 
     pub(crate) fn take(&self, fits: impl Fn(&T) -> bool) -> Option<T> {
-        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (at, _) = kept
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, _) = state
+            .kept
             .iter()
             .enumerate()
             .rev()
             .filter(|(_, (spare, _))| fits(spare))
             .min_by_key(|(_, (spare, _))| spare.bytes())?;
-        kept.remove(at).map(|(spare, _)| spare)
+        state.kept.remove(at).map(|(spare, _)| spare)
     }
 
     pub(crate) fn until(&self) -> Option<Instant> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .kept
             .iter()
             .map(|&(_, since)| since + SPARE_FOR)
             .min()
     }
 
-    pub(crate) fn let_go(&self, now: Instant) {
-        self.0
+    pub(crate) fn has_pending_free(&self) -> bool {
+        !self
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|&(_, since)| now.saturating_duration_since(since) < SPARE_FOR);
+            .pending_free
+            .is_empty()
+    }
+
+    pub(crate) fn drain_pending(&self) {
+        let to_drop: Vec<T> = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending_free
+            .drain(..)
+            .collect();
+        drop(to_drop);
+    }
+
+    pub(crate) fn drain_excess_pending(&self) {
+        let to_drop: Vec<T> = {
+            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let excess = state.pending_free.len().saturating_sub(MAX_RELEASED);
+            state.pending_free.drain(..excess).collect()
+        };
+        drop(to_drop);
+    }
+
+    pub(crate) fn free_one(&self, now: Instant) -> bool {
+        let to_drop: Vec<T> = {
+            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.pending_free.is_empty() {
+                let oldest = state
+                    .kept
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, since))| now.saturating_duration_since(*since) >= SPARE_FOR)
+                    .min_by_key(|(_, (_, since))| *since)
+                    .map(|(at, _)| at);
+                oldest
+                    .and_then(|at| state.kept.remove(at))
+                    .map(|(spare, _)| spare)
+                    .into_iter()
+                    .collect()
+            } else {
+                let count = freed_now(state.pending_free.len());
+                state.pending_free.drain(..count).collect()
+            }
+        };
+        let freed = !to_drop.is_empty();
+        drop(to_drop);
+        freed
+    }
+
+    pub(crate) fn let_go(&self, now: Instant) {
+        let to_drop = {
+            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut to_drop: Vec<T> = state.pending_free.drain(..).collect();
+            let mut remaining = VecDeque::with_capacity(state.kept.len());
+            for (spare, since) in state.kept.drain(..) {
+                if now.saturating_duration_since(since) < SPARE_FOR {
+                    remaining.push_back((spare, since));
+                } else {
+                    to_drop.push(spare);
+                }
+            }
+            state.kept = remaining;
+            to_drop
+        };
+        drop(to_drop);
     }
 
     pub(crate) fn bytes(&self) -> u64 {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .kept
             .iter()
             .map(|(spare, _)| spare.bytes() as u64)
             .sum()
     }
 
     pub(crate) fn let_go_of_all(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        let (kept, pending) = {
+            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                std::mem::take(&mut state.kept),
+                std::mem::take(&mut state.pending_free),
+            )
+        };
+        drop((kept, pending));
     }
 }
 

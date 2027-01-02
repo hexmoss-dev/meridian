@@ -795,7 +795,7 @@ impl Imported {
     }
 }
 
-pub(super) const MAX_RELEASED: usize = 8;
+pub(crate) const MAX_RELEASED: usize = 8;
 
 /// Dmabufs let go of, freed once a frame's runs are all submitted, the
 /// oldest one a frame. Whoever lets go of a buffer last frees its pages,
@@ -844,13 +844,14 @@ impl Released {
         }
     }
 
-    pub(crate) fn free(&self, timeline: &Timeline) {
+    pub(crate) fn free(&self, timeline: &Timeline) -> bool {
         self.close_reached(timeline);
         let freed: Vec<Imported> = {
             let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
             let count = freed_now(waiting.len());
             waiting.drain(..count).collect()
         };
+        let freed_any = !freed.is_empty();
         let after = timeline.upcoming();
         for mut imported in freed {
             let files = std::mem::take(&mut imported.files);
@@ -862,6 +863,7 @@ impl Released {
                     .push((after, files));
             }
         }
+        freed_any
     }
 
     pub(crate) fn free_idle(&self, timeline: &Timeline) {
@@ -921,7 +923,7 @@ impl Released {
     }
 }
 
-pub(super) fn freed_now(waiting: usize) -> usize {
+pub(crate) fn freed_now(waiting: usize) -> usize {
     waiting.saturating_sub(MAX_RELEASED).max(1).min(waiting)
 }
 
