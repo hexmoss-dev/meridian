@@ -234,7 +234,7 @@ impl State {
         let locked = self.active_locked_hit();
         let is_locked = locked.is_some();
         let under = locked.or_else(|| self.surface_under(self.shell.pointer));
-        self.pointer_relative_motion(under.as_ref(), delta, unaccelerated, time);
+        self.pointer_relative_motion(delta, unaccelerated, time);
         let hold = if is_locked {
             under.as_ref().map(|hit| (hit, Hold::Locked))
         } else {
@@ -278,6 +278,11 @@ impl State {
         if self.protocols.input_capture.taken() {
             self.seat_used();
             self.capture_motion(location - self.shell.pointer, time);
+            return;
+        }
+        if self.active_locked_hit().is_some() {
+            self.seat_used();
+            self.pointer_frame();
             return;
         }
         let under = self.surface_under(self.shell.pointer);

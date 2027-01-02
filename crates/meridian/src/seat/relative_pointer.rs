@@ -7,11 +7,10 @@ use wayland_protocols::wp::relative_pointer::zv1::server::{
 };
 use wayland_server::{Client, DataInit, DisplayHandle, New, Resource, backend::ClientId};
 
-use super::{events::InputTime, pointer::PointerGrab};
+use super::events::InputTime;
 use crate::{
     dispatch::{Binds, Requests},
     geometry::{Logical, Point},
-    render::SurfaceHit,
     state::State,
 };
 
@@ -24,17 +23,11 @@ pub fn create_global(display: &DisplayHandle) {
 impl State {
     pub(crate) fn pointer_relative_motion(
         &self,
-        under: Option<&SurfaceHit>,
         delta: Point<f64, Logical>,
         unaccelerated: Point<f64, Logical>,
         time: InputTime,
     ) {
-        let to = match self.seat.pointer.grab() {
-            Some(PointerGrab::Pick(_)) => None,
-            Some(PointerGrab::Drag(grab)) => grab.keep.as_ref(),
-            _ => under,
-        };
-        let Some((surface, _)) = to else {
+        let Some(surface) = self.seat.pointer.current_focus() else {
             return;
         };
         let scale = crate::compositor::client_scale_of(surface);
