@@ -1545,24 +1545,24 @@ fn connect_client_reads_devices_and_transfers_and_ignores_pairing_requests() {
 }
 
 #[test]
-fn connectivity_shelf_fluent_keys_have_en_ru_uk_parity() {
+fn connectivity_shelf_fluent_keys_have_all_locale_parity() {
+    const LOCALES: &[&str] = &[
+        "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "uk", "zh-CN",
+    ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locale");
     let en = parse_connectivity_keys(&root.join("en-US/meridian.ftl"));
-    let ru = parse_connectivity_keys(&root.join("ru/meridian.ftl"));
-    let uk = parse_connectivity_keys(&root.join("uk/meridian.ftl"));
     assert!(
         en.len() >= 45,
         "expected Connectivity Shelf keys in en-US catalog, found {}",
         en.len()
     );
-    assert_eq!(
-        en, ru,
-        "ru catalog must match en-US connectivity-shelf keys and variables"
-    );
-    assert_eq!(
-        en, uk,
-        "uk catalog must match en-US connectivity-shelf keys and variables"
-    );
+    for locale in LOCALES {
+        let translated = parse_connectivity_keys(&root.join(format!("{locale}/meridian.ftl")));
+        assert_eq!(
+            en, translated,
+            "{locale} catalog must match en-US connectivity-shelf keys and variables"
+        );
+    }
 }
 
 #[derive(Clone)]

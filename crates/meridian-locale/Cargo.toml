@@ -13,7 +13,9 @@ publish = false
 meridian-i18n.workspace = true
 
 [dev-dependencies]
+fluent-bundle.workspace = true
 fluent-syntax.workspace = true
+unic-langid.workspace = true
 
 [lints]
 workspace = true

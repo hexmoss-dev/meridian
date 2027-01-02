@@ -482,9 +482,13 @@ render_template data/org.freedesktop.impl.portal.desktop.meridian.service.in \
 for catalog in locale/*/meridian.ftl crates/meridian-toolkit/locale/*/meridian-toolkit.ftl; do
   lang=$(basename "$(dirname "$catalog")")
   [ "$lang" = "en-US" ] && continue
+  rpm_lang="${lang//-/_}"
   filename=$(basename "$catalog")
   install -Dpm 0644 "$catalog" "%{buildroot}%{_datadir}/locale/${lang}/${filename}"
-  echo "%%lang(${lang}) %{_datadir}/locale/${lang}/${filename}" >> meridian-data.lang
+  if [ "${rpm_lang}" != "${lang}" ]; then
+    echo "%%lang(${rpm_lang}) %%dir %{_datadir}/locale/${lang}" >> meridian-data.lang
+  fi
+  echo "%%lang(${rpm_lang}) %{_datadir}/locale/${lang}/${filename}" >> meridian-data.lang
 done
 sort -u -o meridian-data.lang meridian-data.lang
 # Clear inherited setgid or default ACL bits on staged directories outside /var/lib.
