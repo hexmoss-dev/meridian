@@ -71,10 +71,13 @@ impl State {
     }
 
     pub(crate) fn take_hold(&mut self) {
+        if !matches!(self.seat.pointer.grab(), None | Some(PointerGrab::Click(_))) {
+            return;
+        }
         let Some((surface, origin)) = self.surface_under(self.shell.pointer) else {
             return;
         };
-        if !self.in_use(&surface) {
+        if self.seat.pointer.current_focus() != Some(&surface) || !self.in_use(&surface) {
             return;
         }
         let at = (self.shell.pointer - origin).to_i32_round();
