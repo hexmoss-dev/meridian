@@ -740,15 +740,15 @@ fn swipe_down(probe: &Probe) {
     probe.up(1);
 }
 
-fn opened_control_center(with: &WithShell) -> bool {
-    with.told().iter().any(|told| told == "control-center")
+fn opened_connectivity_shelf(with: &WithShell) -> bool {
+    with.told().iter().any(|told| told == "connectivity-shelf")
 }
 
 #[test]
-fn a_finger_down_from_the_top_opens_the_control_center() {
+fn a_finger_down_from_the_top_opens_the_connectivity_shelf() {
     let with = WithShell::start();
     swipe_down(&with.probe);
-    with.wait_told("control-center");
+    with.wait_told("connectivity-shelf");
 }
 
 /// A finger down from the top edge closes a menu holding the input, which
@@ -805,11 +805,11 @@ fn over_a_fullscreen_window_a_finger_from_the_top_brings_the_bar_in_first() {
     swipe_down(&with.probe);
     wait_until(bar_shown, "the bar brought in");
     assert!(
-        !opened_control_center(&with),
-        "the Control Center opened with the bar hidden"
+        !opened_connectivity_shelf(&with),
+        "the Connectivity Shelf opened with the bar hidden"
     );
     swipe_down(&with.probe);
-    with.wait_told("control-center");
+    with.wait_told("connectivity-shelf");
     // Let alone, it goes back up.
     wait_until(|| !bar_shown(), "the bar gone back up");
 }
@@ -2151,10 +2151,10 @@ fn edge_gestures_pulse_edge_haptics_when_crossing_thresholds() {
     wait_until(|| !overview_active(&probe.session), "overview closed");
     let _ = drain_felt();
     swipe_down(probe);
-    with.wait_told("control-center");
+    with.wait_told("connectivity-shelf");
     assert!(
         drain_felt().iter().any(|feel| feel == "edge"),
-        "top-edge Control Center swipe did not pulse edge haptics"
+        "top-edge Connectivity Shelf swipe did not pulse edge haptics"
     );
 }
 
