@@ -8,7 +8,7 @@
 %global __provides_exclude_from ^%{_libdir}/security/.*\\.so$
 
 Name:           meridian
-Version:        0.12.1
+Version:        0.13.0
 Release:        0
 Summary:        Wayland desktop environment and compositor
 
@@ -773,6 +773,13 @@ done
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Sat Jan 02 2027 sachesi <xsachesi@pm.me> - 0.13.0-0
+- Add session and toolkit Fluent catalogs plus localized desktop entries for de, es, fr, it, ja, ko, pl, pt-BR, and zh-CN alongside en-US, ru, and uk, and make Workspace Squares the default top-panel workspace indicator
+- Add GlobalShortcuts portal integration, pointer lock and relative pointer motion, RGBA bitmap cursors, Sender::export_window and export_window_on, FrameSink transforms with triple-buffered SHM, visibility-paced periodic subscriptions, SettingsDialog::into_body and into_extra_window, and Page::action_pill_clearance in meridian-toolkit, and handle --help and --version before connecting to Wayland or D-Bus
+- Defer Vulkan heap and staging frees past queue submit, skip inactive blur pyramid downsamples, cache privacy-blackout capture glass panes, reuse scene and glass draw scratch buffers, batch native-density window thumbnails with multi-step downsampling, prefetch HLS segments in the background, and move window screenshots, wl_shm readbacks, KMS display power-off, and Xcursor loading off the main thread
+- Enforce lock-screen isolation by covering abandoned locks immediately and blocking EIS input, data-control clipboard, and remote-desktop clipboard while locked; detect sandboxed Wayland peers via SO_PEERCRED, verify Flatpak host instance identity, isolate keyring D-Bus signals per sandbox, enforce PAM account checks with PIN mutation throttling, cap control-socket idle time and command turns, and bound LAN pairing handshakes
+- Apply lowered hdr-peak overrides to HDR_OUTPUT_METADATA, match monitors missing an EDID serial by connector, retain recent key-press serials for rapid popup grabs, scale outgoing DepthPeel clip rectangles with workspace travel, paint solid fallback fills on suppressed window snapshots, suppress inhibited idle notifications, honor negotiated PipeWire maxFramerate, and exit meridian-daemon with status 1 when its bus name is taken
+
 * Fri Jan 01 2027 sachesi <xsachesi@pm.me> - 0.12.1-0
 - Add programmatic toast dismissal (Sender::clear_toast and clear_toast_on) and above-modal toast layering (Sender::toast_above_modal* and Body::toast_above_modal) with AT-SPI scope exposure in meridian-toolkit
 - Add synchronous clipboard presence queries on Sender, Entry::on_paste and TextArea::on_paste callbacks with native paste fallback, video decoder trait and buffer re-exports from meridian_toolkit::video, and web-browser symbolic icon links in the Meridian icon theme
