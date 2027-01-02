@@ -789,3 +789,373 @@ fn brief_hfp_before_non_hfp_call_does_not_adopt_paused_player() {
         "a prior ended HFP transition must not adopt a paused player for a later non-HFP call"
     );
 }
+
+#[test]
+fn expired_pauses_prune_and_player_maps_enforce_max_tracked_players() {
+    let mut focus = CallFocus::default();
+    let playing_64: Vec<PlayerSnapshot> = (0..MAX_TRACKED_PLAYERS)
+        .map(|i| {
+            player(
+                &format!("org.mpris.MediaPlayer2.p{i}"),
+                PlaybackStatus::Playing,
+            )
+        })
+        .collect();
+    let paused_64: Vec<PlayerSnapshot> = (0..MAX_TRACKED_PLAYERS)
+        .map(|i| {
+            player(
+                &format!("org.mpris.MediaPlayer2.p{i}"),
+                PlaybackStatus::Paused,
+            )
+        })
+        .collect();
+
+    focus.on_players(&playing_64, at(1_000));
+    focus.on_players(&paused_64, at(1_100));
+    assert_eq!(focus.recently_paused.len(), MAX_TRACKED_PLAYERS);
+
+    // After RECENT_PLAY_WINDOW expires, prune_expired clears stale recently_paused entries.
+    let t_after = at(1_100) + RECENT_PLAY_WINDOW + Duration::from_millis(200);
+    focus.on_players(&paused_64, t_after);
+    assert_eq!(focus.recently_paused.len(), 0);
+}
+
+#[test]
+fn pause_active_last_status_and_adopt_hfp_cap_at_max_tracked_players() {
+    let mut focus = CallFocus::default();
+    let playing_65: Vec<PlayerSnapshot> = (0..=MAX_TRACKED_PLAYERS)
+        .map(|i| {
+            player(
+                &format!("org.mpris.MediaPlayer2.p{i}"),
+                PlaybackStatus::Playing,
+            )
+        })
+        .collect();
+    let fx = focus.on_pipewire(&desktop_snapshot(true), &playing_65, at(1_000));
+    assert_eq!(fx.pause.len(), MAX_TRACKED_PLAYERS);
+
+    // last_status caps at MAX_TRACKED_PLAYERS, so the 65th player has no tracked Playing->Paused transition.
+    let mut focus_last = CallFocus::default();
+    focus_last.on_players(&playing_65, at(1_000));
+    let last_paused: Vec<PlayerSnapshot> = playing_65
+        .iter()
+        .enumerate()
+        .map(|(i, p)| PlayerSnapshot {
+            status: if i == MAX_TRACKED_PLAYERS {
+                PlaybackStatus::Paused
+            } else {
+                PlaybackStatus::Stopped
+            },
+            ..p.clone()
+        })
+        .collect();
+    focus_last.on_players(&last_paused, at(1_100));
+    focus_last.on_pipewire(
+        &bt_snapshot(true, BtMode::Hfp, true),
+        &last_paused,
+        at(1_150),
+    );
+    focus_last.on_pipewire(
+        &bt_snapshot(false, BtMode::Hfp, true),
+        &last_paused,
+        at(2_000),
+    );
+    focus_last.on_pipewire(
+        &bt_snapshot(false, BtMode::A2dp, true),
+        &last_paused,
+        at(2_500),
+    );
+    let fx = focus_last.on_timer(
+        &bt_snapshot(false, BtMode::A2dp, true),
+        &last_paused,
+        at(2_500) + POST_A2DP_SETTLE,
+    );
+    assert_eq!(fx.play, Vec::<String>::new());
+
+    // When paused_by_us is already full from 64 playing players, HFP adoption does not exceed the cap.
+    let mut focus_adopt = CallFocus::default();
+    let hfp_player = player("org.mpris.MediaPlayer2.hfp", PlaybackStatus::Playing);
+    focus_adopt.on_players(std::slice::from_ref(&hfp_player), at(1_000));
+    let hfp_paused = player("org.mpris.MediaPlayer2.hfp", PlaybackStatus::Paused);
+    focus_adopt.on_players(std::slice::from_ref(&hfp_paused), at(1_100));
+    let mut combined: Vec<PlayerSnapshot> = (0..MAX_TRACKED_PLAYERS)
+        .map(|i| {
+            player(
+                &format!("org.mpris.MediaPlayer2.p{i}"),
+                PlaybackStatus::Playing,
+            )
+        })
+        .collect();
+    combined.push(hfp_paused);
+    focus_adopt.on_pipewire(&bt_snapshot(true, BtMode::Hfp, true), &combined, at(1_150));
+    let all_paused: Vec<PlayerSnapshot> = combined
+        .into_iter()
+        .map(|mut p| {
+            p.status = PlaybackStatus::Paused;
+            p
+        })
+        .collect();
+    focus_adopt.on_players(&all_paused, at(1_200));
+    focus_adopt.on_pipewire(
+        &bt_snapshot(false, BtMode::Hfp, true),
+        &all_paused,
+        at(2_000),
+    );
+    focus_adopt.on_pipewire(
+        &bt_snapshot(false, BtMode::A2dp, true),
+        &all_paused,
+        at(2_500),
+    );
+    let fx = focus_adopt.on_timer(
+        &bt_snapshot(false, BtMode::A2dp, true),
+        &all_paused,
+        at(2_500) + POST_A2DP_SETTLE,
+    );
+    assert_eq!(fx.play.len(), MAX_TRACKED_PLAYERS);
+    assert!(!fx.play.iter().any(|p| p == "org.mpris.MediaPlayer2.hfp"));
+}
+
+#[test]
+fn waiting_hfp_timeout_preserves_existing_active_avrcp_guard() {
+    let mut focus = CallFocus::default();
+    let paused = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Paused,
+    )];
+    let dual_hfp = CallSnapshot {
+        call_clients: vec![call_client()],
+        bluez_hfp_devices: vec![10, 11],
+        bluez_devices: vec![10, 11],
+        default_output_device: Some(10),
+        default_output_ready: true,
+    };
+    focus.on_pipewire(&dual_hfp, &paused, at(1_000));
+
+    let settling_both = CallSnapshot {
+        call_clients: Vec::new(),
+        ..dual_hfp.clone()
+    };
+    focus.on_pipewire(&settling_both, &paused, at(5_000));
+
+    // Device 11 exits HFP to A2DP 1 s before device 10's HFP timeout, arming AVRCP_GUARD.
+    let guard_armed_at = (at(5_000) + HFP_RESTORE_TIMEOUT)
+        .checked_sub(Duration::from_secs(1))
+        .unwrap();
+    let one_hfp = CallSnapshot {
+        call_clients: Vec::new(),
+        bluez_hfp_devices: vec![10],
+        bluez_devices: vec![10, 11],
+        default_output_device: Some(10),
+        default_output_ready: true,
+    };
+    focus.on_pipewire(&one_hfp, &paused, guard_armed_at);
+
+    let timeout_at = at(5_000) + HFP_RESTORE_TIMEOUT;
+    let fx = focus.on_timer(&one_hfp, &paused, timeout_at);
+    assert!(fx.suppress_avrcp_play);
+    assert_eq!(
+        fx.next_deadline,
+        Some(guard_armed_at + AVRCP_GUARD),
+        "timeout must not extend an already active AVRCP guard"
+    );
+}
+
+#[test]
+fn browser_apps_in_includes_distinct_program_basename_and_skips_generic_stems() {
+    let entries = vec![
+        desktop_entry(
+            "org.example.App.desktop",
+            "[Desktop Entry]\nType=Application\nName=Surf\nExec=/usr/bin/surf-bin %u\n\
+             Categories=Network;WebBrowser;\n",
+        ),
+        desktop_entry(
+            "org.example.Generic.desktop",
+            "[Desktop Entry]\nType=Application\nName=Generic\nExec=/usr/bin/browser %u\n\
+             Categories=Network;WebBrowser;\n",
+        ),
+    ];
+    let browsers = browser_apps_in(&entries);
+    assert!(browsers.contains("surf-bin"));
+    assert!(!browsers.contains("browser"));
+}
+
+#[test]
+fn browser_matching_checks_isolated_identifiers_and_pauses_flatpak_music() {
+    let mut focus = CallFocus::default();
+    focus.set_browser_apps(HashSet::from([
+        "org.example.app".to_owned(),
+        "surf-bin".to_owned(),
+    ]));
+    let snapshot = CallSnapshot {
+        call_clients: vec![
+            CallClient {
+                pid: Some(5000),
+                sandboxed: None,
+                app_id: Some("surf-bin".to_owned()),
+            },
+            CallClient {
+                pid: Some(5100),
+                sandboxed: Some("org.example.App".to_owned()),
+                app_id: Some("org.example.App".to_owned()),
+            },
+        ],
+        default_output_device: Some(1),
+        default_output_ready: true,
+        ..CallSnapshot::default()
+    };
+    let desktop_only = PlayerSnapshot {
+        pid: Some(5000),
+        flatpak_id: None,
+        desktop_entry: "org.example.App".to_owned(),
+        ..player(
+            "org.mpris.MediaPlayer2.unmatched_a",
+            PlaybackStatus::Playing,
+        )
+    };
+    let flatpak_only = PlayerSnapshot {
+        pid: Some(5101),
+        flatpak_id: Some("org.example.App".to_owned()),
+        desktop_entry: String::new(),
+        ..player(
+            "org.mpris.MediaPlayer2.unmatched_b",
+            PlaybackStatus::Playing,
+        )
+    };
+    let flatpak_music = PlayerSnapshot {
+        pid: Some(5200),
+        flatpak_id: Some("org.example.Music".to_owned()),
+        desktop_entry: "org.example.Music".to_owned(),
+        ..player("org.mpris.MediaPlayer2.music", PlaybackStatus::Playing)
+    };
+    let fx = focus.on_pipewire(
+        &snapshot,
+        &[desktop_only, flatpak_only, flatpak_music],
+        at(1_000),
+    );
+    assert_eq!(
+        fx.pause,
+        vec![
+            "org.mpris.MediaPlayer2.unmatched_a",
+            "org.mpris.MediaPlayer2.unmatched_b",
+            "org.mpris.MediaPlayer2.music",
+        ]
+    );
+}
+
+#[test]
+fn avrcp_guard_arms_when_call_switches_to_bt_output_or_uses_bt_hfp_mic() {
+    let paused = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Paused,
+    )];
+
+    // Starts on speakers, switches default output to BT A2DP before settling.
+    let mut focus_out = CallFocus::default();
+    focus_out.on_pipewire(&desktop_snapshot(true), &paused, at(1_000));
+    let bt_end = CallSnapshot {
+        call_clients: Vec::new(),
+        bluez_hfp_devices: Vec::new(),
+        bluez_devices: vec![10],
+        default_output_device: Some(10),
+        default_output_ready: true,
+    };
+    focus_out.on_pipewire(&bt_end, &paused, at(2_000));
+    let fx = focus_out.on_timer(&bt_end, &paused, at(2_000) + CALL_END_DEBOUNCE);
+    assert!(fx.suppress_avrcp_play);
+
+    // Starts on speakers with BT HFP mic while speakers remain default output.
+    let mut focus_hfp = CallFocus::default();
+    let hfp_mic = CallSnapshot {
+        call_clients: vec![call_client()],
+        bluez_hfp_devices: vec![10],
+        bluez_devices: vec![10],
+        default_output_device: Some(1),
+        default_output_ready: true,
+    };
+    focus_hfp.on_pipewire(&hfp_mic, &paused, at(1_000));
+    let hfp_end = CallSnapshot {
+        call_clients: Vec::new(),
+        ..hfp_mic
+    };
+    focus_hfp.on_pipewire(&hfp_end, &paused, at(2_000));
+    let fx = focus_hfp.on_timer(&hfp_end, &paused, at(2_000) + HFP_RESTORE_TIMEOUT);
+    assert!(fx.suppress_avrcp_play);
+}
+
+#[test]
+fn reconcile_pause_grace_and_resume_respect_status_and_can_play() {
+    let playing = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Playing,
+    )];
+    let paused = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Paused,
+    )];
+
+    // Still Playing inside PAUSE_CONFIRM_GRACE, then confirms Paused -> resumes.
+    let mut within = CallFocus::default();
+    within.on_pipewire(&desktop_snapshot(true), &playing, at(1_000));
+    within.on_players(
+        &playing,
+        (at(1_000) + PAUSE_CONFIRM_GRACE)
+            .checked_sub(Duration::from_millis(100))
+            .unwrap(),
+    );
+    within.on_players(&paused, at(1_000) + PAUSE_CONFIRM_GRACE);
+    within.on_pipewire(&desktop_snapshot(false), &paused, at(3_000));
+    let fx = within.on_timer(
+        &desktop_snapshot(false),
+        &paused,
+        at(3_000) + CALL_END_DEBOUNCE,
+    );
+    assert_eq!(fx.play, vec!["org.mpris.MediaPlayer2.music"]);
+
+    // Still Playing at exact PAUSE_CONFIRM_GRACE -> dropped and never resumed.
+    let mut expired = CallFocus::default();
+    expired.on_pipewire(&desktop_snapshot(true), &playing, at(1_000));
+    expired.on_players(&playing, at(1_000) + PAUSE_CONFIRM_GRACE);
+    expired.on_players(
+        &paused,
+        at(1_000) + PAUSE_CONFIRM_GRACE + Duration::from_millis(100),
+    );
+    expired.on_pipewire(&desktop_snapshot(false), &paused, at(3_000));
+    let fx = expired.on_timer(
+        &desktop_snapshot(false),
+        &paused,
+        at(3_000) + CALL_END_DEBOUNCE,
+    );
+    assert_eq!(fx.play, Vec::<String>::new());
+
+    // Cannot resume when can_play becomes false.
+    let mut no_play = CallFocus::default();
+    no_play.on_pipewire(&desktop_snapshot(true), &playing, at(1_000));
+    let unplayable = vec![PlayerSnapshot {
+        can_play: false,
+        ..player("org.mpris.MediaPlayer2.music", PlaybackStatus::Paused)
+    }];
+    no_play.on_players(&unplayable, at(1_100));
+    no_play.on_pipewire(&desktop_snapshot(false), &unplayable, at(2_000));
+    let fx = no_play.on_timer(
+        &desktop_snapshot(false),
+        &unplayable,
+        at(2_000) + CALL_END_DEBOUNCE,
+    );
+    assert_eq!(fx.play, Vec::<String>::new());
+
+    // If our player is still Playing within grace when settling finishes alongside
+    // another paused player, do not emit play for our still-playing player.
+    let mut quick = CallFocus::default();
+    let pair = vec![
+        player("org.mpris.MediaPlayer2.music", PlaybackStatus::Playing),
+        player("org.mpris.MediaPlayer2.other", PlaybackStatus::Paused),
+    ];
+    quick.on_pipewire(&desktop_snapshot(true), &pair, at(1_000));
+    quick.on_pipewire(&desktop_snapshot(false), &pair, at(1_050));
+    let fx = quick.on_timer(
+        &desktop_snapshot(false),
+        &pair,
+        at(1_050) + CALL_END_DEBOUNCE,
+    );
+    assert_eq!(fx.play, Vec::<String>::new());
+}

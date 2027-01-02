@@ -62,3 +62,48 @@ fn pending_calls_caps_non_desktop_while_reserving_desktop_headroom() {
     pending.total = MAX_IN_FLIGHT_CALLS;
     assert!(!pending.admit(":1.desktop", true));
 }
+
+#[test]
+fn refusals_property_names_and_version_match_dbus_contract() {
+    assert_eq!(
+        super::denied("not allowed"),
+        (error::ACCESS_DENIED, "not allowed".to_owned())
+    );
+    assert_eq!(
+        super::failed("broken"),
+        (error::FAILED, "broken".to_owned())
+    );
+    assert_eq!(
+        super::unknown_method("Open"),
+        (error::UNKNOWN_METHOD, "no method Open".to_owned())
+    );
+
+    let xml = r#"<node>
+      <interface name="org.example.One">
+        <property name="alpha" type="u" access="read"/>
+        <property name="beta" type="s" access="read"/>
+      </interface>
+      <interface name="org.example.Two">
+        <property name="gamma" type="b" access="read"/>
+      </interface>
+    </node>"#;
+    assert_eq!(
+        super::property_names(xml, "org.example.One"),
+        vec!["alpha".to_owned(), "beta".to_owned()]
+    );
+    assert_eq!(
+        super::property_names(xml, "org.example.Two"),
+        vec!["gamma".to_owned()]
+    );
+    assert_eq!(
+        super::property_names(xml, "org.example.Missing"),
+        Vec::<String>::new()
+    );
+
+    let get_version = super::version(3);
+    assert_eq!(
+        get_version("version").and_then(|v| u32::try_from(v).ok()),
+        Some(3)
+    );
+    assert!(get_version("other").is_none());
+}

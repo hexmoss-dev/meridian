@@ -61,3 +61,37 @@ fn access_dialog_rejects_oversized_text_and_choices() {
     };
     assert_eq!(kind, error::INVALID_ARGS);
 }
+
+#[test]
+fn access_dialog_accepts_exact_choice_and_option_bounds() {
+    let max_choices: Vec<RawChoice> = (0..MAX_CHOICES)
+        .map(|i| {
+            (
+                format!("c{i}"),
+                "label".to_owned(),
+                Vec::new(),
+                String::new(),
+            )
+        })
+        .collect();
+    let options: Properties = HashMap::from([("choices".to_owned(), owned(max_choices))]);
+    assert_eq!(
+        parse_choices(&options).expect("exact MAX_CHOICES").len(),
+        MAX_CHOICES
+    );
+
+    let max_options: Vec<(String, String)> = (0..MAX_CHOICE_OPTIONS)
+        .map(|i| (format!("o{i}"), "opt".to_owned()))
+        .collect();
+    let options: Properties = HashMap::from([(
+        "choices".to_owned(),
+        owned(vec![(
+            "c0".to_owned(),
+            "label".to_owned(),
+            max_options,
+            String::new(),
+        )]),
+    )]);
+    let parsed = parse_choices(&options).expect("exact MAX_CHOICE_OPTIONS");
+    assert_eq!(parsed[0].options.len(), MAX_CHOICE_OPTIONS);
+}

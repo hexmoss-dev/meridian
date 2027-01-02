@@ -145,6 +145,19 @@ fn fixed_refresh_releases_when_drawn_for_reaches_due() {
     ));
     let due = clock + Duration::from_millis(10);
     assert!(is_due(due, clock, now, target));
+
+    // Fixed refresh must not release early based on lead_ahead before shown reaches due.
+    let early_fixed = Some(fixed_target(
+        now + Duration::from_millis(1),
+        Duration::from_millis(5),
+        Duration::from_millis(2),
+    ));
+    assert!(!is_due(
+        clock + Duration::from_millis(3),
+        clock,
+        now,
+        early_fixed
+    ));
 }
 
 #[test]
@@ -273,6 +286,7 @@ macro_rules! ignore_fifo_dispatch {
 }
 
 ignore_fifo_dispatch!(
+    wayland_client::protocol::wl_callback::WlCallback,
     wayland_client::protocol::wl_compositor::WlCompositor,
     wayland_client::protocol::wl_shm::WlShm,
     wayland_client::protocol::wl_shm_pool::WlShmPool,
@@ -281,6 +295,10 @@ ignore_fifo_dispatch!(
     wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
     wayland_protocols::wp::fifo::v1::client::wp_fifo_manager_v1::WpFifoManagerV1,
     wayland_protocols::wp::fifo::v1::client::wp_fifo_v1::WpFifoV1,
+    wayland_protocols::wp::commit_timing::v1::client::wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+    wayland_protocols::wp::commit_timing::v1::client::wp_commit_timer_v1::WpCommitTimerV1,
+    wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation,
+    wayland_protocols::wp::presentation_time::client::wp_presentation_feedback::WpPresentationFeedback,
 );
 
 impl
@@ -337,8 +355,13 @@ impl wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_surface
     }
 }
 
+#[derive(Clone, Copy)]
 enum FifoClientCmd {
     QueuePair(usize),
+    SetBarrierOnly(usize),
+    RequestFrame(usize),
+    RequestPresentation(usize),
+    QueueTimed { index: usize, due: Duration },
     Quit,
 }
 
@@ -360,7 +383,11 @@ fn spawn_fifo_client(
         },
     };
     use wayland_protocols::{
-        wp::fifo::v1::client::wp_fifo_manager_v1::WpFifoManagerV1,
+        wp::{
+            commit_timing::v1::client::wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+            fifo::v1::client::wp_fifo_manager_v1::WpFifoManagerV1,
+            presentation_time::client::wp_presentation::WpPresentation,
+        },
         xdg::shell::client::xdg_wm_base::XdgWmBase,
     };
 
@@ -372,12 +399,17 @@ fn spawn_fifo_client(
         let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
         let wm: XdgWmBase = globals.bind(&qh, 1..=7, ()).expect("xdg_wm_base");
         let fifo_mgr: WpFifoManagerV1 = globals.bind(&qh, 1..=1, ()).expect("wp_fifo_manager_v1");
+        let timing_mgr: WpCommitTimingManagerV1 = globals
+            .bind(&qh, 1..=1, ())
+            .expect("wp_commit_timing_manager_v1");
+        let presentation: WpPresentation = globals.bind(&qh, 1..=2, ()).expect("wp_presentation");
 
         let mut client = FifoTestClient {
             configured: vec![false; window_count],
         };
         let mut surfaces = Vec::with_capacity(window_count);
         let mut fifos = Vec::with_capacity(window_count);
+        let mut timers = Vec::with_capacity(window_count);
         let mut held = Vec::with_capacity(window_count);
 
         for index in 0..window_count {
@@ -402,29 +434,80 @@ fn spawn_fifo_client(
             surface.commit();
             queue.roundtrip(&mut client).expect("mapped");
             let fifo = fifo_mgr.get_fifo(&surface, &qh, ());
+            let timer = timing_mgr.get_timer(&surface, &qh, ());
             surfaces.push(surface);
             fifos.push(fifo);
+            timers.push(timer);
             held.push((xdg_surface, toplevel, pool, buffer, file));
         }
         mapped_tx.send(()).expect("mapped");
 
         for cmd in cmd_rx {
-            match cmd {
-                FifoClientCmd::QueuePair(index) => {
-                    for _ in 0..2 {
-                        fifos[index].wait_barrier();
-                        fifos[index].set_barrier();
-                        surfaces[index].commit();
-                    }
-                    queue.roundtrip(&mut client).expect("queued");
-                    queued_tx.send(()).expect("queued reply");
-                }
-                FifoClientCmd::Quit => break,
+            if !run_fifo_client_cmd(
+                cmd,
+                &surfaces,
+                &fifos,
+                &timers,
+                &presentation,
+                &qh,
+                &mut queue,
+                &mut client,
+                &queued_tx,
+            ) {
+                break;
             }
         }
+        drop(timers);
         drop(fifos);
         drop(held);
     })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test client thread dispatch helper"
+)]
+fn run_fifo_client_cmd(
+    cmd: FifoClientCmd,
+    surfaces: &[wayland_client::protocol::wl_surface::WlSurface],
+    fifos: &[wayland_protocols::wp::fifo::v1::client::wp_fifo_v1::WpFifoV1],
+    timers: &[wayland_protocols::wp::commit_timing::v1::client::wp_commit_timer_v1::WpCommitTimerV1],
+    presentation: &wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation,
+    qh: &wayland_client::QueueHandle<FifoTestClient>,
+    queue: &mut wayland_client::EventQueue<FifoTestClient>,
+    client: &mut FifoTestClient,
+    queued_tx: &std::sync::mpsc::Sender<()>,
+) -> bool {
+    match cmd {
+        FifoClientCmd::QueuePair(index) => {
+            for _ in 0..2 {
+                fifos[index].wait_barrier();
+                fifos[index].set_barrier();
+                surfaces[index].commit();
+            }
+        }
+        FifoClientCmd::SetBarrierOnly(index) => {
+            fifos[index].set_barrier();
+            surfaces[index].commit();
+        }
+        FifoClientCmd::RequestFrame(index) => {
+            let _cb = surfaces[index].frame(qh, ());
+            surfaces[index].commit();
+        }
+        FifoClientCmd::RequestPresentation(index) => {
+            let _fb = presentation.feedback(&surfaces[index], qh, ());
+            surfaces[index].commit();
+        }
+        FifoClientCmd::QueueTimed { index, due } => {
+            let secs = due.as_secs();
+            timers[index].set_timestamp((secs >> 32) as u32, secs as u32, due.subsec_nanos());
+            surfaces[index].commit();
+        }
+        FifoClientCmd::Quit => return false,
+    }
+    queue.roundtrip(client).expect("command roundtrip");
+    queued_tx.send(()).expect("command reply");
+    true
 }
 
 struct FifoHarness {
@@ -567,6 +650,14 @@ fn hidden_minimized_fifo_window_paces_at_hidden_pace_while_visible_lowers_each_f
         with_states(&hidden_surface, fifo::raised),
         "minimized FIFO barrier must remain raised before HIDDEN_PACE"
     );
+    let next_hidden_wake = harness
+        .state
+        .tell_hidden(&[hidden_id])
+        .expect("hidden FIFO surface schedules next HIDDEN_PACE wake");
+    assert!(
+        next_hidden_wake > Instant::now(),
+        "tell_hidden must schedule wake in the future"
+    );
 
     harness.state.hidden_told = Instant::now()
         .checked_sub(HIDDEN_PACE + Duration::from_millis(10))
@@ -616,6 +707,14 @@ fn unseen_session_paces_fifo_updates_at_hidden_pace() {
         "switched-away session must not lower FIFO barriers before HIDDEN_PACE"
     );
     assert!(with_states(&win_surface, fifo::raised));
+    let next_unseen_wake = harness
+        .state
+        .tell_unseen()
+        .expect("unseen FIFO surface schedules next HIDDEN_PACE wake");
+    assert!(
+        next_unseen_wake > Instant::now(),
+        "tell_unseen must schedule wake in the future"
+    );
 
     harness.state.hidden_told = Instant::now()
         .checked_sub(HIDDEN_PACE + Duration::from_millis(10))
@@ -664,4 +763,271 @@ fn arm_timed_wake_records_immediate_due_wake_for_same_tick_release() {
     let earlier = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
     state.arm_timed_wake(Some(earlier));
     assert_eq!(state.timed_wake, Some(earlier));
+}
+
+fn attach_pacing_client(
+    event_loop: &mut calloop::EventLoop<'static, State>,
+    state: &mut State,
+    window_count: usize,
+) -> (
+    std::sync::mpsc::Sender<FifoClientCmd>,
+    std::sync::mpsc::Receiver<()>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::{os::unix::net::UnixStream, sync::mpsc};
+
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (mapped_tx, mapped_rx) = mpsc::channel();
+    let (queued_tx, queued_rx) = mpsc::channel();
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let thread = spawn_fifo_client(client_end, window_count, mapped_tx, queued_tx, cmd_rx);
+    turn_until(event_loop, state, &mapped_rx);
+    (cmd_tx, queued_rx, thread)
+}
+
+fn send_pacing_cmd(
+    event_loop: &mut calloop::EventLoop<'static, State>,
+    state: &mut State,
+    tx: &std::sync::mpsc::Sender<FifoClientCmd>,
+    rx: &std::sync::mpsc::Receiver<()>,
+    cmd: FifoClientCmd,
+) {
+    tx.send(cmd).expect("send cmd");
+    turn_until(event_loop, state, rx);
+}
+
+fn join_pacing_client(
+    event_loop: &mut calloop::EventLoop<'static, State>,
+    state: &mut State,
+    tx: std::sync::mpsc::Sender<FifoClientCmd>,
+    thread: std::thread::JoinHandle<()>,
+) {
+    let _ = tx.send(FifoClientCmd::Quit);
+    drop(tx);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !thread.is_finished() {
+        assert!(Instant::now() < deadline, "timed out joining client");
+        state
+            .turn(event_loop, Some(Duration::from_millis(5)))
+            .expect("turn");
+    }
+    thread.join().expect("client thread");
+}
+
+fn headless_state(outputs: usize) -> (calloop::EventLoop<'static, State>, State) {
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+    };
+
+    let mut event_loop = calloop::EventLoop::try_new().expect("event loop");
+    let mut config = Config {
+        backend: BackendKind::Headless { outputs },
+        output_size: Some(Size::from((640, 480))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    config.desktop.animations.enabled = false;
+    let state = State::new(&config, &mut event_loop, false).expect("headless state");
+    (event_loop, state)
+}
+
+#[test]
+fn timed_wake_callback_time_and_multi_output_not_before_behave_as_scheduled() {
+    let (_event_loop, mut state) = headless_state(2);
+    let out0 = state.shell.outputs[0].clone();
+    let out1 = state.shell.outputs[1].clone();
+
+    let now = Instant::now();
+    let future = now + Duration::from_secs(10);
+    state.set_timed_wake(Some(future));
+    assert_eq!(state.timed_wake, Some(future));
+    state.set_timed_wake(None);
+    assert_eq!(state.timed_wake, None);
+
+    state.clear_scheduled_frame();
+    let past = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
+    state.come_back_for_timed(Some(past));
+    assert_eq!(state.timed_wake, None);
+    assert!(state.frame_queued());
+
+    let clock_before = clock::now();
+    let cb = state.callback_time(&out0);
+    assert!(cb >= clock_before && !cb.is_zero());
+
+    let mut entries = Vec::new();
+    let (t1, t2, t3) = (
+        now + Duration::from_millis(10),
+        now + Duration::from_millis(20),
+        now + Duration::from_millis(30),
+    );
+    merge_not_before(&mut entries, out0.clone(), t1);
+    merge_not_before(&mut entries, out1.clone(), t2);
+    assert_eq!(entries, vec![(out0.clone(), t1), (out1.clone(), t2)]);
+    merge_not_before(&mut entries, out0.clone(), t3);
+    assert_eq!(entries, vec![(out0, t3), (out1, t2)]);
+}
+
+#[test]
+fn awaits_frame_and_surface_output_distinguish_each_wait_source_and_output() {
+    let (mut event_loop, mut state) = headless_state(2);
+    let (out0, out1) = (
+        state.shell.outputs[0].clone(),
+        state.shell.outputs[1].clone(),
+    );
+
+    let (tx, rx, thread) = attach_pacing_client(&mut event_loop, &mut state, 3);
+    if let crate::backend::Backend::Headless(headless) = &mut state.backend {
+        headless.set_away(true);
+    }
+    state.hidden_told = Instant::now();
+    let s0 = state.shell.windows[0].wl_surface().clone();
+    let s1 = state.shell.windows[1].wl_surface().clone();
+    let s2 = state.shell.windows[2].wl_surface().clone();
+    assert!(!awaits_frame(&s0));
+
+    send_pacing_cmd(
+        &mut event_loop,
+        &mut state,
+        &tx,
+        &rx,
+        FifoClientCmd::RequestFrame(0),
+    );
+    assert!(awaits_frame(&s0) && !awaits_frame(&s1));
+    send_pacing_cmd(
+        &mut event_loop,
+        &mut state,
+        &tx,
+        &rx,
+        FifoClientCmd::RequestPresentation(1),
+    );
+    assert!(awaits_frame(&s1) && !awaits_frame(&s2));
+    send_pacing_cmd(
+        &mut event_loop,
+        &mut state,
+        &tx,
+        &rx,
+        FifoClientCmd::SetBarrierOnly(2),
+    );
+    assert!(awaits_frame(&s2));
+
+    let roots = vec![
+        (s0.clone(), Some(out0.clone())),
+        (s1.clone(), Some(out1.clone())),
+    ];
+    assert_eq!(surface_output(&s1, &roots, Some(&out0)), Some(out1));
+    assert_eq!(surface_output(&s0, &roots, Some(&out0)), Some(out0));
+    join_pacing_client(&mut event_loop, &mut state, tx, thread);
+}
+
+#[test]
+fn lower_fifo_roots_and_release_due_updates_handle_multiple_clients_and_empty_unfinished() {
+    let (mut event_loop, mut state) = headless_state(1);
+    let output = state.shell.outputs[0].clone();
+    let (tx_a, rx_a, thread_a) = attach_pacing_client(&mut event_loop, &mut state, 1);
+    let (tx_b, rx_b, thread_b) = attach_pacing_client(&mut event_loop, &mut state, 1);
+    let (win_a, win_b) = (state.shell.windows[0].id, state.shell.windows[1].id);
+    let surf_a = state.shell.windows[0].wl_surface().clone();
+
+    send_pacing_cmd(
+        &mut event_loop,
+        &mut state,
+        &tx_a,
+        &rx_a,
+        FifoClientCmd::SetBarrierOnly(0),
+    );
+    state.unfinished.clear();
+    let release = state.lower_fifo_roots(std::slice::from_ref(&surf_a));
+    assert!(release.signalled && !release.applied);
+    send_pacing_cmd(
+        &mut event_loop,
+        &mut state,
+        &tx_a,
+        &rx_a,
+        FifoClientCmd::SetBarrierOnly(0),
+    );
+    assert!(!state.release_due_updates(std::slice::from_ref(&output)));
+
+    let before_a = state.shell.window(win_a).unwrap().commits;
+    let before_b = state.shell.window(win_b).unwrap().commits;
+    send_pacing_cmd(
+        &mut event_loop,
+        &mut state,
+        &tx_a,
+        &rx_a,
+        FifoClientCmd::QueuePair(0),
+    );
+    send_pacing_cmd(
+        &mut event_loop,
+        &mut state,
+        &tx_b,
+        &rx_b,
+        FifoClientCmd::QueuePair(0),
+    );
+    state.unfinished.clear();
+    assert!(state.release_due_updates(std::slice::from_ref(&output)));
+    assert_eq!(state.shell.window(win_a).unwrap().commits, before_a + 2);
+    assert_eq!(state.shell.window(win_b).unwrap().commits, before_b + 2);
+
+    join_pacing_client(&mut event_loop, &mut state, tx_a, thread_a);
+    join_pacing_client(&mut event_loop, &mut state, tx_b, thread_b);
+}
+
+#[test]
+fn commit_timing_queues_caps_per_surface_and_releases_multiple_clients_when_due() {
+    let (mut event_loop, mut state) = headless_state(1);
+    let (tx_a, rx_a, thread_a) = attach_pacing_client(&mut event_loop, &mut state, 1);
+    let (tx_b, rx_b, thread_b) = attach_pacing_client(&mut event_loop, &mut state, 1);
+    let (win_a, win_b) = (state.shell.windows[0].id, state.shell.windows[1].id);
+    let surf_a = state.shell.windows[0].wl_surface().clone();
+    let (before_a, before_b) = (
+        state.shell.window(win_a).unwrap().commits,
+        state.shell.window(win_b).unwrap().commits,
+    );
+
+    let due = clock::now() + Duration::from_secs(10);
+    send_pacing_cmd(
+        &mut event_loop,
+        &mut state,
+        &tx_a,
+        &rx_a,
+        FifoClientCmd::QueueTimed { index: 0, due },
+    );
+    send_pacing_cmd(
+        &mut event_loop,
+        &mut state,
+        &tx_b,
+        &rx_b,
+        FifoClientCmd::QueueTimed { index: 0, due },
+    );
+    assert_eq!(state.timed.len(), 2);
+    assert_eq!(pending_counter(&surf_a).load(Ordering::Relaxed), 1);
+
+    let early = state.release_timed_updates(Instant::now());
+    assert!(!early.signalled && !early.applied && early.wake.is_some());
+    assert_eq!(state.timed.len(), 2);
+
+    for extra in 1..=MAX_TIMED_PER_SURFACE {
+        let cmd = FifoClientCmd::QueueTimed {
+            index: 0,
+            due: due + Duration::from_millis(u64::try_from(extra).unwrap()),
+        };
+        send_pacing_cmd(&mut event_loop, &mut state, &tx_a, &rx_a, cmd);
+    }
+    assert_eq!(
+        pending_counter(&surf_a).load(Ordering::Relaxed),
+        MAX_TIMED_PER_SURFACE
+    );
+
+    for entry in &mut state.timed {
+        entry.due = Duration::ZERO;
+    }
+    let released = state.release_timed_updates(Instant::now());
+    assert!(released.signalled && released.applied && state.timed.is_empty());
+    assert!(state.shell.window(win_a).unwrap().commits > before_a);
+    assert_eq!(state.shell.window(win_b).unwrap().commits, before_b + 1);
+
+    join_pacing_client(&mut event_loop, &mut state, tx_a, thread_a);
+    join_pacing_client(&mut event_loop, &mut state, tx_b, thread_b);
 }

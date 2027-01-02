@@ -49,3 +49,27 @@ fn a_line_of_something_else_is_refused() {
         io::ErrorKind::InvalidData
     );
 }
+
+#[test]
+fn receive_accepts_exact_line_limit_and_rejects_oversized_line() {
+    let prefix = b"\"users\"";
+    let mut exact = prefix.to_vec();
+    exact.resize(MAX_LINE_BYTES - 1, b' ');
+    exact.push(b'\n');
+    assert_eq!(exact.len(), MAX_LINE_BYTES);
+    let mut reader = BufReader::new(exact.as_slice());
+    assert_eq!(
+        receive::<Request>(&mut reader).unwrap(),
+        Some(Request::Users)
+    );
+
+    let mut over = prefix.to_vec();
+    over.resize(MAX_LINE_BYTES, b' ');
+    over.push(b'\n');
+    assert_eq!(over.len(), MAX_LINE_BYTES + 1);
+    let mut reader = BufReader::new(over.as_slice());
+    assert_eq!(
+        receive::<Request>(&mut reader).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}

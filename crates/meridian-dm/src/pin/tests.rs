@@ -811,3 +811,152 @@ fn password_verifying_operations_serialize_per_uid_without_blocking_state() {
     assert_eq!(second.join().expect("second joins"), Reply::Done);
     assert_eq!(max_seen.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn stored_pin_keeps_owasp_argon2_memory_cost_and_enforces_exact_file_size_bound() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let store = directory.path().join("pins");
+    let pins = Pins::new(&store);
+    assert_eq!(set(&pins, "4711"), Reply::Done);
+
+    let file = store.join(UID.to_string());
+    let raw = fs::read(&file).expect("read pin file");
+    let kept: Kept = serde_json::from_slice(&raw).expect("parse kept");
+    assert_eq!(kept.memory_kib, 19 * 1024);
+    assert_eq!(MAX_PIN_FILE_BYTES, 4 * 1024);
+
+    let max_bytes = usize::try_from(MAX_PIN_FILE_BYTES).expect("fits usize");
+    let mut exact = vec![b' '; max_bytes - raw.len()];
+    exact.extend_from_slice(&raw);
+    assert_eq!(exact.len(), max_bytes);
+    fs::write(&file, &exact).expect("write exact-limit pin");
+    assert_eq!(
+        ask(&pins, Request::State),
+        Reply::State {
+            length: Some(4),
+            left: TRIES,
+        }
+    );
+    assert_eq!(check(&pins, "4711"), Reply::Right);
+
+    let mut over = vec![b' '; max_bytes + 1 - raw.len()];
+    over.extend_from_slice(&raw);
+    fs::write(&file, &over).expect("write over-limit pin");
+    assert_eq!(
+        ask(&pins, Request::State),
+        Reply::State {
+            length: None,
+            left: 0,
+        }
+    );
+}
+
+#[test]
+fn pin_verification_rejects_hash_with_canceling_xor_differences() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let store = directory.path().join("pins");
+    let pins = Pins::new(&store);
+    assert_eq!(set(&pins, "4711"), Reply::Done);
+
+    let file = store.join(UID.to_string());
+    let mut kept: Kept = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    kept.hash[0] ^= 0x01;
+    kept.hash[1] ^= 0x01;
+    fs::write(&file, serde_json::to_vec(&kept).unwrap()).expect("write tampered hash");
+
+    assert_eq!(
+        check(&pins, "4711"),
+        Reply::Wrong { left: TRIES - 1 },
+        "two bytes with canceling XOR delta must still fail comparison"
+    );
+}
+
+#[test]
+fn remove_ignores_missing_pin_and_propagates_storage_errors() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let store = directory.path().join("pins");
+    let pins = Pins::new(&store);
+    assert_eq!(
+        ask(
+            &pins,
+            Request::Remove {
+                password: secret("hunter2"),
+            }
+        ),
+        Reply::Done
+    );
+
+    if !rustix::process::geteuid().is_root() {
+        assert_eq!(set(&pins, "4711"), Reply::Done);
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o500)).expect("make read-only");
+        let reply = ask(
+            &pins,
+            Request::Remove {
+                password: secret("hunter2"),
+            },
+        );
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).expect("restore perms");
+        assert!(
+            matches!(reply, Reply::Failed { .. }),
+            "non-NotFound unlink error must fail, got {reply:?}"
+        );
+    }
+}
+
+#[test]
+fn slots_enforce_global_limit_and_keep_per_uid_count_on_partial_drop() {
+    let slots = Arc::new(Mutex::new(Slots::default()));
+    let mut held = Vec::new();
+    let uids_needed = MAX_CONCURRENT_REQUESTS / MAX_REQUESTS_PER_UID;
+    for uid in 0..u32::try_from(uids_needed).unwrap() {
+        for _ in 0..MAX_REQUESTS_PER_UID {
+            held.push(Slots::acquire(&slots, uid).expect("slot available"));
+        }
+    }
+    assert!(
+        Slots::acquire(&slots, 999).is_none(),
+        "global concurrent slot cap must reject new UIDs when full"
+    );
+    held.pop();
+    let freed = Slots::acquire(&slots, 999).expect("freed global slot");
+    drop(freed);
+    drop(held);
+
+    let first = Slots::acquire(&slots, 42).expect("first");
+    let second = Slots::acquire(&slots, 42).expect("second");
+    drop(second);
+    let mut more = Vec::new();
+    for _ in 1..MAX_REQUESTS_PER_UID {
+        more.push(Slots::acquire(&slots, 42).expect("remaining per-uid slot"));
+    }
+    assert!(
+        Slots::acquire(&slots, 42).is_none(),
+        "dropping one of two slots must not clear the UID's active count"
+    );
+    drop(more);
+    drop(first);
+    assert!(slots.lock().unwrap().per_uid.is_empty());
+}
+
+#[test]
+fn password_right_waits_for_helper_and_verify_rejects_bad_arity() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let helper = directory.path().join("check-pw.sh");
+    fs::write(
+        &helper,
+        "#!/bin/sh\nsleep 0.05\nread pw\n[ \"$1\" = \"--verify\" ] && [ \"$2\" = \"ada\" ] && [ \"$pw\" = \"hunter2\" ]\n",
+    )
+    .expect("write helper");
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).expect("chmod helper");
+
+    assert!(password_right(&helper, "ada", "hunter2"));
+    assert!(!password_right(&helper, "ada", "wrong"));
+    assert!(!password_right(&helper, "bob", "hunter2"));
+
+    let expected_fail = format!("{:?}", ExitCode::FAILURE);
+    assert_eq!(format!("{:?}", verify(&[])), expected_fail);
+    assert_eq!(
+        format!("{:?}", verify(&["a".to_owned(), "b".to_owned()])),
+        expected_fail
+    );
+}

@@ -1652,3 +1652,138 @@ fn written_path_by_propagates_non_not_found_metadata_errors() {
         "ELOOP must propagate, got {eloop:?}"
     );
 }
+
+#[test]
+fn portal_namespace_kind_metadata_and_store_defaulted_reflect_device_and_system() {
+    assert_eq!(
+        crate::portal_namespace("appearance"),
+        "org.hexmoss.meridian.appearance"
+    );
+
+    let dock_kind = crate::group("dock").expect("dock group");
+    let mobile_kind = crate::group("mobile-network").expect("mobile-network group");
+    assert!(!dock_kind.is_private());
+    assert!(mobile_kind.is_private());
+    assert!(!crate::is_private_group("dock"));
+    assert!(crate::is_private_group("mobile-network"));
+    assert_eq!(Kind::of::<Dock>().keys(), Dock::keys());
+
+    let (root, store) = store();
+    let tablet = store.clone().on(super::Device::Tablet);
+    assert_eq!(
+        Kind::of::<Panel>().defaults(&tablet).get("height"),
+        Some(&toml::Value::Integer(40))
+    );
+    assert_eq!(
+        Kind::of::<Panel>().defaults(&store).get("height"),
+        Some(&toml::Value::Integer(32))
+    );
+
+    write(&root.path().join("system/dock.toml"), "icon-size = 32\n");
+    write(&store.file("dock"), "icon-size = 64\n");
+    assert_eq!(store.defaulted::<Dock>().icon_size, 32);
+    assert_eq!(tablet.defaulted::<Panel>().height, 40);
+}
+
+#[test]
+fn store_restore_document_and_read_enforce_size_bounds_and_io_errors() {
+    let (root, store) = store();
+
+    let valid_large = format!("# {}\nicon-size = 64\n", "a".repeat(4096));
+    write(&store.file("dock"), &valid_large);
+    let read = store.read::<Dock>();
+    assert!(read.faults.is_empty(), "{:?}", read.faults);
+    assert_eq!(read.value.icon_size, 64);
+
+    let oversized = format!("# {}\nicon-size = 64\n", "b".repeat(1024 * 1024 + 64));
+    write(&store.file("dock"), &oversized);
+    let update_err = store
+        .update::<Dock>(|dock| dock.icon_size = 32)
+        .expect_err("oversized config must fail update instead of overwriting");
+    assert!(matches!(update_err, Error::Io { .. }), "{update_err:?}");
+    assert_eq!(fs::read_to_string(store.file("dock")).unwrap(), oversized);
+
+    let earlier_dir = root.path().join("state/dock.toml");
+    fs::create_dir_all(&earlier_dir).expect("create directory at earlier path");
+    let restore_err = store
+        .restore("dock")
+        .expect_err("directory at earlier path must return Io, not NoEarlier");
+    assert!(matches!(restore_err, Error::Io { .. }), "{restore_err:?}");
+}
+
+#[test]
+fn private_noop_update_tightens_regular_files_without_touching_symlinks_or_readonly_modes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::groups::MobileNetwork;
+
+    let (root, cfg_store) = store();
+    cfg_store
+        .update::<MobileNetwork>(|_| {})
+        .expect("missing private files allow no-op update");
+
+    let outside = root.path().join("outside.toml");
+    write(&outside, "outside\n");
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o644)).expect("set 0644");
+    let backup = root.path().join("state/mobile-network.toml");
+    fs::create_dir_all(backup.parent().expect("state dir")).expect("create state dir");
+    std::os::unix::fs::symlink(&outside, &backup).expect("symlink backup");
+
+    write(&cfg_store.file("mobile-network"), "");
+    fs::set_permissions(
+        cfg_store.file("mobile-network"),
+        fs::Permissions::from_mode(0o400),
+    )
+    .expect("set 0400");
+
+    cfg_store
+        .update::<MobileNetwork>(|_| {})
+        .expect("no-op update skips symlink backup and preserves 0400");
+    assert_eq!(
+        fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+        0o644,
+        "symlink target permissions must not be changed"
+    );
+    assert_eq!(
+        fs::metadata(cfg_store.file("mobile-network"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400,
+        "already owner-only 0400 file must not be widened to 0600"
+    );
+
+    let (bad_root, bad_store) = store();
+    fs::write(bad_root.path().join("state"), "not a dir").expect("blocker file");
+    let err = bad_store
+        .update::<MobileNetwork>(|_| {})
+        .expect_err("ENOTDIR on private backup must propagate");
+    assert!(matches!(err, Error::Io { .. }), "{err:?}");
+}
+
+#[test]
+fn written_path_by_allows_root_ancestor_symlink_but_refuses_root_leaf_symlink() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let candidate = std::path::Path::new("/var/run");
+    let Ok(meta) = fs::symlink_metadata(candidate) else {
+        return;
+    };
+    if !meta.file_type().is_symlink() || meta.uid() != 0 {
+        return;
+    }
+    let non_root_writer = 1000_u32;
+    let ancestor_path = candidate.join("meridian-nonexistent-config-check/dock.toml");
+    assert!(
+        crate::written_path_by(&ancestor_path, non_root_writer).is_ok(),
+        "root-owned ancestor symlink must be allowed"
+    );
+    assert!(
+        matches!(
+            crate::written_path_by(candidate, non_root_writer),
+            Err(Error::ForeignLink { .. })
+        ),
+        "root-owned leaf symlink must be refused for non-root writer"
+    );
+}

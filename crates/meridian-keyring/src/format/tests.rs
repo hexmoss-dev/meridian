@@ -198,3 +198,49 @@ fn read_contents_rejects_duplicate_item_ids_and_handles_large_keyrings() {
         Err(FormatError::Malformed(_))
     ));
 }
+
+#[test]
+fn wrap_aad_binds_header_params_and_bounds_and_item_len_hold() {
+    let (header, master, contents) = keyring();
+    let kek = QUICK.derive(b"password", &header.salt).unwrap();
+    let mut expected_aad = Vec::new();
+    expected_aad.extend_from_slice(MAGIC);
+    expected_aad.extend_from_slice(&VERSION.to_le_bytes());
+    expected_aad.extend_from_slice(&QUICK.memory_kib.to_le_bytes());
+    expected_aad.extend_from_slice(&QUICK.iterations.to_le_bytes());
+    expected_aad.extend_from_slice(&QUICK.lanes.to_le_bytes());
+    expected_aad.extend_from_slice(&header.salt);
+    assert_eq!(
+        &*crypto::open(&kek, &header.wrapped, &expected_aad).unwrap(),
+        &*master
+    );
+    assert!(crypto::open(&kek, &header.wrapped, b"").is_err());
+
+    let empty = Contents {
+        next_id: 1,
+        items: Vec::new(),
+    };
+    assert_eq!(
+        item_len(&contents.items[0]),
+        file_len(&header.label, &contents) - file_len(&header.label, &empty)
+    );
+
+    let mut max_label_header = header;
+    max_label_header.label = "a".repeat(MAX_STRING);
+    let max_label_file = write(&max_label_header, &master, &empty);
+    let (read, _) = read_header(&max_label_file).unwrap();
+    assert_eq!(read.label.len(), MAX_STRING);
+
+    let mut buf = vec![0_u8; 14];
+    buf[10..14].copy_from_slice(&5_u32.to_le_bytes());
+    let mut reader = Reader {
+        bytes: &buf,
+        at: 10,
+    };
+    assert_eq!(reader.count(MAX_ITEMS).unwrap_err(), FormatError::Truncated);
+
+    let at_limit = vec![0_u8; MAX_FILE];
+    assert_eq!(read_header(&at_limit).unwrap_err(), FormatError::NotKeyring);
+    let over_limit = vec![0_u8; MAX_FILE + 1];
+    assert_eq!(read_header(&over_limit).unwrap_err(), FormatError::TooLarge);
+}
