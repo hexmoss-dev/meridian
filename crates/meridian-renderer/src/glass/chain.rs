@@ -210,7 +210,12 @@ impl Chain {
         let down = (1..=levels)
             .map(|level| {
                 let dims = halved(base_size, level);
-                gpu::texture_of(renderer, "blur", DrmFourcc::Abgr16161616f, (dims.w, dims.h))
+                gpu::texture_of(
+                    renderer,
+                    "gauge backdrop",
+                    DrmFourcc::Abgr16161616f,
+                    (dims.w, dims.h),
+                )
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {

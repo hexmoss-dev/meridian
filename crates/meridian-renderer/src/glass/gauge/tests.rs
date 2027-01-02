@@ -530,3 +530,22 @@ fn light_gauge_emits_immediately_when_crossing_polarity_threshold_within_step() 
     assert_eq!(crossed_down, 136);
     assert_eq!(gauge.due(), None);
 }
+
+#[test]
+fn gauge_tags_reduction_textures_under_gauge_backdrop_not_blur() {
+    let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+    let area = Rectangle::from_size((256, 64).into());
+    let _light = Gauge::new(&mut gpu.renderer, area, Measure::Light).expect("light gauge");
+    let _tint = Gauge::new(&mut gpu.renderer, area, Measure::Tint).expect("tint gauge");
+
+    let (held, _) = gpu.renderer.gpu_memory();
+    assert!(
+        held.iter().all(|bucket| bucket.what != "blur"),
+        "gauge reduction textures must not be accounted under blur: {held:?}"
+    );
+    assert!(
+        held.iter()
+            .any(|bucket| bucket.what == "gauge backdrop" && bucket.textures > 2),
+        "expected gauge input and reduction textures under gauge backdrop: {held:?}"
+    );
+}
