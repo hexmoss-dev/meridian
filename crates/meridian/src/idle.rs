@@ -103,9 +103,8 @@ impl State {
         self.frame_early(true);
     }
 
-    pub(crate) fn tell_idle(&mut self) {
-        let now = Instant::now();
-        if !self.protocols.idle.global_inhibitors.is_empty()
+    fn idle_inhibited(&self) -> bool {
+        !self.protocols.idle.global_inhibitors.is_empty()
             || self
                 .protocols
                 .idle
@@ -117,7 +116,12 @@ impl State {
                         .and_then(|inhibitor| inhibitor.0.as_ref())
                 })
                 .any(|surface| surface.is_alive() && self.on_screen(surface))
-        {
+    }
+
+    pub(crate) fn tell_idle(&mut self) {
+        let now = Instant::now();
+        let inhibited = self.idle_inhibited();
+        if inhibited {
             self.protocols.idle.held = Some(now);
         }
         let Idle { used, held, .. } = self.protocols.idle;
@@ -125,12 +129,16 @@ impl State {
             let Some(watch) = notification.data::<Watch>() else {
                 continue;
             };
-            let since = match held {
-                Some(held) if !watch.input_only => used.max(held),
-                _ => used,
-            }
-            .max(watch.asked);
-            let idle = now.duration_since(since) >= watch.timeout;
+            let idle = if inhibited && !watch.input_only {
+                false
+            } else {
+                let since = match held {
+                    Some(held) if !watch.input_only => used.max(held),
+                    _ => used,
+                }
+                .max(watch.asked);
+                now.duration_since(since) >= watch.timeout
+            };
             if watch.idle.swap(idle, Ordering::Relaxed) != idle {
                 if idle {
                     notification.idled();
@@ -142,6 +150,7 @@ impl State {
     }
 
     pub(crate) fn next_idle(&self) -> Option<Instant> {
+        let inhibited = self.idle_inhibited();
         let Idle { used, held, .. } = self.protocols.idle;
         self.protocols
             .idle
@@ -149,6 +158,7 @@ impl State {
             .iter()
             .filter_map(|notification| notification.data::<Watch>())
             .filter(|watch| !watch.idle.load(Ordering::Relaxed))
+            .filter(|watch| !inhibited || watch.input_only)
             .map(|watch| {
                 let since = match held {
                     Some(held) if !watch.input_only => used.max(held),

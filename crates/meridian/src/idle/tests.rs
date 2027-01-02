@@ -20,7 +20,8 @@ use wayland_client::{
 };
 use wayland_protocols::{
     ext::idle_notify::v1::client::{
-        ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1,
+        ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+        ext_idle_notifier_v1::ExtIdleNotifierV1,
     },
     wp::idle_inhibit::zv1::client::{
         zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
@@ -36,7 +37,11 @@ const GLOBAL_INHIBITORS: usize = 64;
 const NOTIFICATIONS: usize = 64;
 
 #[derive(Default)]
-struct IdleClientData;
+struct IdleClientData {
+    standard_idled: usize,
+    standard_resumed: usize,
+    input_only_idled: usize,
+}
 
 impl Dispatch<WlRegistry, GlobalListContents> for IdleClientData {
     fn event(
@@ -77,8 +82,37 @@ noop_idle_dispatch!(
     MeridianIdleInhibitV1,
     MeridianIdleInhibitorV1,
     ExtIdleNotifierV1,
-    ExtIdleNotificationV1,
 );
+
+impl Dispatch<ExtIdleNotificationV1, ()> for IdleClientData {
+    fn event(
+        _: &mut Self,
+        _: &ExtIdleNotificationV1,
+        _: ext_idle_notification_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtIdleNotificationV1, bool> for IdleClientData {
+    fn event(
+        data: &mut Self,
+        _: &ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        &input_only: &bool,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match (input_only, event) {
+            (false, ext_idle_notification_v1::Event::Idled) => data.standard_idled += 1,
+            (false, ext_idle_notification_v1::Event::Resumed) => data.standard_resumed += 1,
+            (true, ext_idle_notification_v1::Event::Idled) => data.input_only_idled += 1,
+            _ => {}
+        }
+    }
+}
 
 fn recv_turn<T>(
     state: &mut State,
@@ -127,7 +161,7 @@ impl SurfaceInhibitPeer {
             .expect("zwp_idle_inhibit_manager_v1");
         Self {
             queue,
-            data: IdleClientData,
+            data: IdleClientData::default(),
             _compositor: compositor,
             surface,
             manager,
@@ -227,7 +261,7 @@ fn global_inhibitors_are_capped_and_inert_destroy_does_not_extend_idle() {
         let conn = Connection::from_socket(stream).expect("connection");
         let (globals, mut queue) = registry_queue_init::<IdleClientData>(&conn).expect("registry");
         let qh = queue.handle();
-        let mut data = IdleClientData;
+        let mut data = IdleClientData::default();
         let manager: MeridianIdleInhibitV1 = globals
             .bind(&qh, 1..=1, ())
             .expect("meridian_idle_inhibit_v1");
@@ -301,7 +335,7 @@ fn idle_notifications_are_capped() {
         let conn = Connection::from_socket(stream).expect("connection");
         let (globals, mut queue) = registry_queue_init::<IdleClientData>(&conn).expect("registry");
         let qh = queue.handle();
-        let mut data = IdleClientData;
+        let mut data = IdleClientData::default();
         let notifier: ExtIdleNotifierV1 =
             globals.bind(&qh, 2..=2, ()).expect("ext_idle_notifier_v1");
         let seat: WlSeat = globals.bind(&qh, 1..=9, ()).expect("wl_seat");
@@ -342,6 +376,142 @@ fn idle_notifications_are_capped() {
 
     recv_turn(&mut state, &mut event_loop, &step_rx);
     assert_eq!(state.protocols.idle.notifications.len(), NOTIFICATIONS);
+    let _ = go_tx.send(());
+    worker.join().expect("worker");
+}
+
+struct NotifyPeer {
+    queue: EventQueue<IdleClientData>,
+    data: IdleClientData,
+    inhibit: MeridianIdleInhibitV1,
+    notifier: ExtIdleNotifierV1,
+    seat: WlSeat,
+}
+
+impl NotifyPeer {
+    fn connect(stream: UnixStream) -> Self {
+        let conn = Connection::from_socket(stream).expect("connection");
+        let (globals, queue) = registry_queue_init::<IdleClientData>(&conn).expect("registry");
+        let qh = queue.handle();
+        Self {
+            inhibit: globals
+                .bind(&qh, 1..=1, ())
+                .expect("meridian_idle_inhibit_v1"),
+            notifier: globals.bind(&qh, 2..=2, ()).expect("ext_idle_notifier_v1"),
+            seat: globals.bind(&qh, 1..=9, ()).expect("wl_seat"),
+            queue,
+            data: IdleClientData::default(),
+        }
+    }
+
+    fn roundtrip(&mut self) {
+        self.queue.roundtrip(&mut self.data).expect("roundtrip");
+    }
+}
+
+#[test]
+fn zero_timeout_idle_notification_stays_unidled_while_inhibited() {
+    let (mut event_loop, mut state) = headless_state_with(1, (128, 128), false);
+    let stream = spawn_client_streams(&mut state, 1).pop().expect("stream");
+    let (step_tx, step_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut peer = NotifyPeer::connect(stream);
+        let qh = peer.queue.handle();
+        let inhibitor = peer.inhibit.inhibit(&qh, ());
+        let standard = peer
+            .notifier
+            .get_idle_notification(0, &peer.seat, &qh, false);
+        let input_only = peer
+            .notifier
+            .get_input_idle_notification(0, &peer.seat, &qh, true);
+        peer.roundtrip();
+        let first = (
+            peer.data.standard_idled,
+            peer.data.standard_resumed,
+            peer.data.input_only_idled,
+        );
+        if step_tx.send(first).is_err() || go_rx.recv().is_err() {
+            return;
+        }
+        inhibitor.destroy();
+        peer.roundtrip();
+        let second = (peer.data.standard_idled, peer.data.standard_resumed, 0);
+        if step_tx.send(second).is_err() || go_rx.recv().is_err() {
+            return;
+        }
+        let reinhibit = peer.inhibit.inhibit(&qh, ());
+        peer.roundtrip();
+        let third = (peer.data.standard_idled, peer.data.standard_resumed, 0);
+        let _ = step_tx.send(third);
+        drop((reinhibit, standard, input_only, peer));
+    });
+
+    let (idled, resumed, input_idled) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!((idled, resumed), (0, 0));
+    assert_eq!(input_idled, 1);
+    assert!(state.next_idle().is_none());
+    go_tx.send(()).expect("continue");
+
+    let (idled, resumed, _) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!((idled, resumed), (1, 0));
+    go_tx.send(()).expect("continue");
+
+    let (idled, resumed, _) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!((idled, resumed), (1, 1));
+    worker.join().expect("worker");
+}
+
+#[test]
+fn next_idle_skips_inhibited_standard_notifications_and_keeps_input_only() {
+    let (mut event_loop, mut state) = headless_state_with(1, (128, 128), false);
+    let stream = spawn_client_streams(&mut state, 1).pop().expect("stream");
+    let (step_tx, step_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut peer = NotifyPeer::connect(stream);
+        let qh = peer.queue.handle();
+        let inhibitor = peer.inhibit.inhibit(&qh, ());
+        let standard = peer
+            .notifier
+            .get_idle_notification(10, &peer.seat, &qh, false);
+        peer.roundtrip();
+        if !step(&step_tx, &go_rx) {
+            return;
+        }
+        let input_only = peer
+            .notifier
+            .get_input_idle_notification(60_000, &peer.seat, &qh, true);
+        peer.roundtrip();
+        if !step(&step_tx, &go_rx) {
+            return;
+        }
+        input_only.destroy();
+        inhibitor.destroy();
+        peer.roundtrip();
+        let _ = step(&step_tx, &go_rx);
+        drop((standard, peer));
+    });
+
+    recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert!(
+        state.next_idle().is_none(),
+        "inhibited standard notification must not schedule a wakeup"
+    );
+    go_tx.send(()).expect("continue");
+
+    recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert!(
+        state.next_idle().is_some(),
+        "input-only notification must still schedule a wakeup while inhibited"
+    );
+    go_tx.send(()).expect("continue");
+
+    recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert!(
+        state.next_idle().is_some(),
+        "standard notification must schedule a wakeup after uninhibiting"
+    );
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }
