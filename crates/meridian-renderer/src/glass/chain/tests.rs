@@ -402,3 +402,71 @@ fn half_res_gaussian_allocates_half_size_and_updates_in_place() {
         "narrower half-res Gaussian sigma should preserve more contrast: tight={tight_spread}, wide={wide_spread}"
     );
 }
+
+#[test]
+fn blur_pyramid_skips_inactive_down_levels_and_repopulates_when_regrown() {
+    let mut renderer = renderer();
+    let whole = Rect::from_size(SIZE.into());
+    let lit = Rect::new((120, 80).into(), (48, 36).into());
+    let before = picture(&mut renderer, None);
+    let after = picture(&mut renderer, Some(lit));
+
+    let mut chain = Chain::new(&mut renderer, SIZE.into(), 5, 1.0, false).expect("5-level chain");
+    chain.blur(&mut renderer, &before, &[whole]).expect("seed");
+    renderer.flush().expect("flush seed");
+
+    // Lower active_halvings from 5 to 2: blur() must only execute 2 down passes
+    // (blur_first + 1 blur_down) instead of all 5 allocated levels.
+    assert!(chain.set_blur(2, 1.0));
+    renderer.time_passes(true);
+    let _ = renderer.take_gpu_passes();
+    chain.blur(&mut renderer, &after, &[whole]).expect("blur 2");
+    renderer.flush().expect("flush 2");
+    let _ = pixels(&mut renderer, chain.blurred());
+    let _ = renderer.take_gpu_time();
+    let passes = renderer.take_gpu_passes();
+    if !passes.is_empty() {
+        let down_passes = passes
+            .iter()
+            .filter(|(pass, _)| pass.what == "blur_first" || pass.what == "blur_down")
+            .count();
+        assert_eq!(
+            down_passes, 2,
+            "active_halvings=2 must run only 2 down passes, got {passes:?}"
+        );
+    }
+    renderer.time_passes(false);
+
+    // Growing active_halvings back to 5 and calling reblur_up must populate
+    // down[2..5] from the updated picture so output matches a fresh 5-level chain.
+    assert!(chain.set_blur(5, 1.0));
+    chain.reblur_up(&mut renderer).expect("reblur_up 5");
+    let mut fresh = Chain::new(&mut renderer, SIZE.into(), 5, 1.0, false).expect("fresh 5-level");
+    fresh.blur(&mut renderer, &after, &[whole]).expect("fresh");
+    assert_eq!(
+        pixels(&mut renderer, chain.blurred()),
+        pixels(&mut renderer, fresh.blurred()),
+        "reblur_up after lowering and regrowing active_halvings must not read stale down levels"
+    );
+
+    // Lower to 2, update picture with a different highlight, then regrow to 5
+    // via partial-damage blur(): deeper levels must refresh to match fresh.
+    let lit2 = Rect::new((260, 150).into(), (40, 32).into());
+    let after2 = picture(&mut renderer, Some(lit2));
+    assert!(chain.set_blur(2, 1.0));
+    chain
+        .blur(&mut renderer, &after2, &[whole])
+        .expect("blur 2 after2");
+    assert!(chain.set_blur(5, 1.0));
+    chain
+        .blur(&mut renderer, &after2, &[lit2])
+        .expect("partial blur 5");
+    fresh
+        .blur(&mut renderer, &after2, &[whole])
+        .expect("fresh after2");
+    assert_eq!(
+        pixels(&mut renderer, chain.blurred()),
+        pixels(&mut renderer, fresh.blurred()),
+        "partial blur after regrowing active_halvings must refresh skipped levels"
+    );
+}
