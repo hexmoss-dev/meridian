@@ -1695,6 +1695,45 @@ fn depth_peel_canceled_swipe_keeps_z_order_and_scale_continuous() {
     c2.join().expect("c2");
 }
 
+#[test]
+fn depth_peel_clips_overhanging_window_to_receding_workspace_edge() {
+    let (mut event_loop, mut state) = depth_peel_state(1);
+    let output = state.shell.outputs[0].clone();
+    let area = output_area(&output);
+    let name = output.name();
+    let (win_id, client) = spawn_window(&mut state, &mut event_loop, (240, 200), "Overhang");
+    state.shell.workspaces.grow_to(&name, 2);
+    let visible_at_rest = 99;
+    state.shell.window_mut(win_id).expect("win").location =
+        (area.size.w - visible_at_rest, 120).into();
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+
+    for hold_pos in [0.15, 0.4, 0.7] {
+        state
+            .shell
+            .workspaces
+            .row_mut(&name)
+            .expect("row")
+            .hold(hold_pos, false);
+        let els = paint_elements(&mut state, &output, Instant::now());
+        let pos = surface_paint_pos(&els, state.shell.window(win_id).expect("win"))
+            .expect("overhanging window painted");
+        let drawn = els[pos].area().expect("clipped surface area");
+        assert!(
+            drawn.size.w <= visible_at_rest,
+            "hold {hold_pos}: visible width {} exceeded rest width {visible_at_rest} (geom={:?}, clip={:?})",
+            drawn.size.w,
+            els[pos].geometry,
+            els[pos].clip
+        );
+    }
+
+    drop((state, event_loop));
+    client.join().expect("client");
+}
+
 struct WorkspaceSwitchFixture {
     event_loop: EventLoop<'static, State>,
     state: State,
@@ -1756,7 +1795,7 @@ impl WorkspaceSwitchFixture {
             round: 1.0,
             rotation: 0.0,
         };
-        crate::render::window::apply_workspace_travel(
+        crate::render::window::travel::apply_workspace_travel(
             &mut pose,
             travel,
             style,
