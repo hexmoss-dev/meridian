@@ -5744,7 +5744,7 @@ fn pages_show_the_one_asked_for_and_turn_under_a_finger() {
         run_until("the page asked for, at once", || shows([0, 0xFF, 0]));
         app.sender().send(2);
         run_until("turned to the next", || shows([0, 0, 0xFF]));
-        compositor.touch_drag(&[((40, 50), (160, 50))], false);
+        compositor.touch_drag(&[((30, 50), (170, 50))], false);
         run_until("turned back by a finger", || {
             shows([0, 0xFF, 0]) && app.with(|paging| paging.turned.as_slice() == [2, 1])
         });
