@@ -1237,18 +1237,31 @@ fn loopback_pairing_connects_session_immediately_for_both_sides() {
     });
 }
 
+fn clone_restarted_store(
+    from_dir: &std::path::Path,
+    to_dir: &std::path::Path,
+    device: &meridian_paired::PairedDevice,
+) {
+    PairedStore::in_directory(to_dir.to_path_buf())
+        .save(device)
+        .expect("save paired peer for restarted node");
+    std::fs::copy(from_dir.join("identity"), to_dir.join("identity"))
+        .expect("copy node identity for restarted store");
+}
+
 #[test]
 fn loopback_paired_lan_peer_connects_automatically_on_startup() {
     block_on(async {
         let alpha_root = tempfile::tempdir().expect("tempdir");
         let alpha_paired_dir = alpha_root.path().join("paired");
+        let alpha_restarted_dir = alpha_root.path().join("paired-restarted");
         let alpha_receive_dir = alpha_root.path().join("receive");
         let beta = TestNode::new("Beta", DeviceKind::Desktop, true);
         let beta_port = beta.service.handle().listen_port();
         let beta_id = beta.service.handle().device_id();
 
-        let spawn_alpha = || {
-            let store = PairedStore::in_directory(alpha_paired_dir.clone());
+        let spawn_alpha = |paired_dir: std::path::PathBuf| {
+            let store = PairedStore::in_directory(paired_dir);
             let config = Connectivity {
                 enabled: true,
                 device_name: "Alpha".to_owned(),
@@ -1267,8 +1280,9 @@ fn loopback_paired_lan_peer_connects_automatically_on_startup() {
         };
 
         // Pair Alpha and Beta, then shut down Alpha while preserving its trust store
-        // with Beta's exact loopback port.
-        let alpha_initial = spawn_alpha();
+        // with Beta's exact loopback port in a fresh directory so an in-flight
+        // touch_seen from alpha_initial cannot overwrite the saved loopback port.
+        let alpha_initial = spawn_alpha(alpha_paired_dir.clone());
         let pairing = beta.service.handle().start_pairing().await.unwrap();
         let mut device = alpha_initial
             .handle()
@@ -1278,12 +1292,10 @@ fn loopback_paired_lan_peer_connects_automatically_on_startup() {
         drop(alpha_initial);
 
         device.lan_addresses = vec![format!("127.0.0.1:{beta_port}")];
-        PairedStore::in_directory(alpha_paired_dir.clone())
-            .save(&device)
-            .expect("save paired peer with loopback port");
+        clone_restarted_store(&alpha_paired_dir, &alpha_restarted_dir, &device);
 
         // Starting a fresh Alpha instance must auto-connect to Beta without manual connect_peer.
-        let alpha_restarted = spawn_alpha();
+        let alpha_restarted = spawn_alpha(alpha_restarted_dir);
         let alpha_events = alpha_restarted.handle().subscribe();
         if alpha_restarted.handle().list_online_devices().is_empty() {
             let ready =
@@ -1309,6 +1321,7 @@ fn loopback_ensure_session_skips_unreachable_addresses_and_falls_back() {
     block_on(async {
         let alpha_root = tempfile::tempdir().expect("tempdir");
         let alpha_paired_dir = alpha_root.path().join("paired");
+        let alpha_restarted_dir = alpha_root.path().join("paired-restarted");
         let alpha_receive_dir = alpha_root.path().join("receive");
         let beta = TestNode::new("Beta", DeviceKind::Desktop, true);
         let beta_port = beta.service.handle().listen_port();
@@ -1321,8 +1334,8 @@ fn loopback_ensure_session_skips_unreachable_addresses_and_falls_back() {
         let dead_addr = dead_listener.local_addr().unwrap();
         drop(dead_listener);
 
-        let spawn_alpha = |enabled: bool| {
-            let store = PairedStore::in_directory(alpha_paired_dir.clone());
+        let spawn_alpha = |paired_dir: std::path::PathBuf, enabled: bool| {
+            let store = PairedStore::in_directory(paired_dir);
             let config = Connectivity {
                 enabled,
                 device_name: "Alpha".to_owned(),
@@ -1340,7 +1353,7 @@ fn loopback_ensure_session_skips_unreachable_addresses_and_falls_back() {
             .expect("spawn Alpha")
         };
 
-        let alpha_initial = spawn_alpha(true);
+        let alpha_initial = spawn_alpha(alpha_paired_dir.clone(), true);
         let pairing = beta.service.handle().start_pairing().await.unwrap();
         let mut device = alpha_initial
             .handle()
@@ -1350,11 +1363,9 @@ fn loopback_ensure_session_skips_unreachable_addresses_and_falls_back() {
         drop(alpha_initial);
 
         device.lan_addresses = vec![dead_addr.to_string(), format!("127.0.0.1:{beta_port}")];
-        PairedStore::in_directory(alpha_paired_dir.clone())
-            .save(&device)
-            .expect("save paired peer with dead + live addresses");
+        clone_restarted_store(&alpha_paired_dir, &alpha_restarted_dir, &device);
 
-        let alpha_restarted = spawn_alpha(true);
+        let alpha_restarted = spawn_alpha(alpha_restarted_dir, true);
         alpha_restarted
             .handle()
             .connect_peer(beta_id.clone())
