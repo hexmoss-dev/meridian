@@ -239,8 +239,8 @@ impl Backend {
         gpu.cleanup_at(now);
         if gpu.idle_for_drain(now) {
             gpu.renderer.flush_idle();
+            gpu.renderer.let_go_of_spares(now);
         }
-        gpu.renderer.let_go_of_spares(now);
         needs_frame
     }
 

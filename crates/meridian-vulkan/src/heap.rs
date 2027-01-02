@@ -9,13 +9,17 @@
 #![expect(unsafe_code, reason = "Vulkan is called through raw function pointers")]
 
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex, PoisonError},
     time::Instant,
 };
 
 use ash::vk;
 
-use crate::{Device, VulkanError, image::SPARE_FOR};
+use crate::{
+    Device, VulkanError,
+    image::{MAX_RELEASED, SPARE_FOR, freed_now},
+};
 
 /// The least a block is made, for small images to share one, and the
 /// granularity large non-dedicated blocks round up to so nearby texture sizes
@@ -38,6 +42,7 @@ pub(crate) struct Heap {
 #[derive(Default)]
 struct Blocks {
     blocks: Vec<Block>,
+    pending_free: VecDeque<vk::DeviceMemory>,
     made: u64,
     reserve: Option<(u32, u64)>,
 }
@@ -254,34 +259,99 @@ impl Heap {
             .map(|emptied| emptied + SPARE_FOR)
     }
 
-    pub(crate) fn let_go(&self, now: Instant) {
-        let mut blocks = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut reserve = blocks
-            .reserve
-            .map(|(kind, bytes)| (kind, bytes, blocks.shared_free_bytes(kind)));
-        let mut expired: Vec<(usize, Instant)> = blocks
+    pub(crate) fn has_pending_free(&self) -> bool {
+        !self
             .blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(at, block)| {
-                let emptied = block.emptied?;
-                (now.saturating_duration_since(emptied) >= SPARE_FOR).then_some((at, emptied))
-            })
-            .collect();
-        if expired.is_empty() {
-            return;
-        }
-        expired.sort_by_key(|&(_, emptied)| emptied);
-        let mut drop_flags = vec![false; blocks.blocks.len()];
-        for (at, _) in expired {
-            if can_drop_block(&blocks.blocks[at], &mut reserve) {
-                drop_flags[at] = true;
-            }
-        }
-        self.free_flagged_blocks(&mut blocks.blocks, &drop_flags);
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending_free
+            .is_empty()
     }
 
-    fn trim_empty(&self, blocks: &mut Blocks) {
+    pub(crate) fn drain_pending(&self) {
+        let to_free: Vec<vk::DeviceMemory> = self
+            .blocks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending_free
+            .drain(..)
+            .collect();
+        self.free_memories(to_free);
+    }
+
+    pub(crate) fn drain_excess_pending(&self) {
+        let to_free: Vec<vk::DeviceMemory> = {
+            let mut blocks = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
+            let excess = blocks.pending_free.len().saturating_sub(MAX_RELEASED);
+            blocks.pending_free.drain(..excess).collect()
+        };
+        self.free_memories(to_free);
+    }
+
+    pub(crate) fn free_one(&self, now: Instant) -> bool {
+        let to_free: Vec<vk::DeviceMemory> = {
+            let mut blocks = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
+            if blocks.pending_free.is_empty() {
+                let reserve = blocks
+                    .reserve
+                    .map(|(kind, bytes)| (kind, bytes, blocks.shared_free_bytes(kind)));
+                let oldest = blocks
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, block)| {
+                        let emptied = block.emptied?;
+                        let mut candidate_reserve = reserve;
+                        (now.saturating_duration_since(emptied) >= SPARE_FOR
+                            && can_drop_block(block, &mut candidate_reserve))
+                        .then_some((at, emptied))
+                    })
+                    .min_by_key(|&(_, emptied)| emptied);
+                oldest
+                    .map(|(at, _)| vec![blocks.blocks.remove(at).memory])
+                    .unwrap_or_default()
+            } else {
+                let count = freed_now(blocks.pending_free.len());
+                blocks.pending_free.drain(..count).collect()
+            }
+        };
+        let freed = !to_free.is_empty();
+        self.free_memories(to_free);
+        freed
+    }
+
+    pub(crate) fn let_go(&self, now: Instant) {
+        let to_free = {
+            let mut blocks = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut to_free: Vec<vk::DeviceMemory> = blocks.pending_free.drain(..).collect();
+            let mut reserve = blocks
+                .reserve
+                .map(|(kind, bytes)| (kind, bytes, blocks.shared_free_bytes(kind)));
+            let mut expired: Vec<(usize, Instant)> = blocks
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(at, block)| {
+                    let emptied = block.emptied?;
+                    (now.saturating_duration_since(emptied) >= SPARE_FOR).then_some((at, emptied))
+                })
+                .collect();
+            if !expired.is_empty() {
+                expired.sort_by_key(|&(_, emptied)| emptied);
+                let mut drop_flags = vec![false; blocks.blocks.len()];
+                for (at, _) in expired {
+                    if can_drop_block(&blocks.blocks[at], &mut reserve) {
+                        drop_flags[at] = true;
+                    }
+                }
+                take_flagged_blocks(&mut blocks.blocks, &drop_flags, &mut to_free);
+            }
+            to_free
+        };
+        self.free_memories(to_free);
+    }
+
+    fn trim_empty(blocks: &mut Blocks) {
         let mut reserve = blocks
             .reserve
             .map(|(kind, bytes)| (kind, bytes, blocks.shared_free_bytes(kind)));
@@ -315,34 +385,33 @@ impl Heap {
                 drop_flags[at] = true;
             }
         }
-        self.free_flagged_blocks(&mut blocks.blocks, &drop_flags);
+        let mut queued = Vec::new();
+        take_flagged_blocks(&mut blocks.blocks, &drop_flags, &mut queued);
+        blocks.pending_free.extend(queued);
     }
 
-    fn free_flagged_blocks(&self, blocks: &mut Vec<Block>, drop_flags: &[bool]) {
+    fn free_memories(&self, memories: Vec<vk::DeviceMemory>) {
         let device = &self.device.device;
-        let mut index = 0;
-        blocks.retain(|block| {
-            let drop_it = drop_flags[index];
-            index += 1;
-            if drop_it {
-                // SAFETY: nothing is bound into it any more.
-                unsafe { device.free_memory(block.memory, None) };
-            }
-            !drop_it
-        });
+        for memory in memories {
+            // SAFETY: nothing is bound into it any more.
+            unsafe { device.free_memory(memory, None) };
+        }
     }
 
     pub(crate) fn let_go_of_empty(&self) {
-        let mut blocks = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
-        let device = &self.device.device;
-        blocks.blocks.retain(|block| {
-            let empty = block.free.whole(block.size);
-            if empty {
-                // SAFETY: nothing is bound into it any more.
-                unsafe { device.free_memory(block.memory, None) };
-            }
-            !empty
-        });
+        let to_free = {
+            let mut blocks = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut to_free: Vec<vk::DeviceMemory> = blocks.pending_free.drain(..).collect();
+            blocks.blocks.retain(|block| {
+                let empty = block.free.whole(block.size);
+                if empty {
+                    to_free.push(block.memory);
+                }
+                !empty
+            });
+            to_free
+        };
+        self.free_memories(to_free);
     }
 
     fn give_back(&self, bound: &Bound) {
@@ -359,16 +428,32 @@ impl Heap {
         if !block.free.whole(block.size) {
             return;
         }
-        // A block made for one image takes no other.
+        // Defer `vkFreeMemory` past submit so dropping a texture inside
+        // pre-frame cleanup never stalls the next draw on `msm-vm-bind`.
         if block.dedicated {
             let block = blocks.blocks.remove(at);
-            // SAFETY: nothing is bound into it any more.
-            unsafe { self.device.device.free_memory(block.memory, None) };
+            blocks.pending_free.push_back(block.memory);
         } else {
             block.emptied = Some(Instant::now());
-            self.trim_empty(&mut blocks);
+            Self::trim_empty(&mut blocks);
         }
     }
+}
+
+fn take_flagged_blocks(
+    blocks: &mut Vec<Block>,
+    drop_flags: &[bool],
+    out: &mut Vec<vk::DeviceMemory>,
+) {
+    let mut index = 0;
+    blocks.retain(|block| {
+        let drop_it = drop_flags[index];
+        index += 1;
+        if drop_it {
+            out.push(block.memory);
+        }
+        !drop_it
+    });
 }
 
 fn can_drop_block(block: &Block, reserve: &mut Option<(u32, u64, u64)>) -> bool {
@@ -391,6 +476,10 @@ impl Drop for Heap {
             .blocks
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
+        for memory in blocks.pending_free.drain(..) {
+            // SAFETY: nothing is bound into it any more.
+            unsafe { self.device.device.free_memory(memory, None) };
+        }
         for block in &blocks.blocks {
             // SAFETY: every image bound into it went before the heap did,
             // each holding the heap.

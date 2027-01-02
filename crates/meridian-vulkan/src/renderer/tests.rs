@@ -923,3 +923,79 @@ fn explicit_target_sync_skips_implicit_dmabuf_ioctls_and_exports_sync_file() {
     drop(renderer);
     assert_eq!(device.validation_errors(), 0);
 }
+
+#[test]
+fn heap_defers_trim_frees_past_begin_and_paces_one_per_flush() {
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+
+    // Exceed the 64 MiB spare heap cap with >4 MiB textures (16 MiB blocks each)
+    // so trim_empty queues at least 2 blocks into pending_free instead of freeing
+    // inside Drop.
+    let burst: Vec<_> = (0..6)
+        .map(|_| {
+            renderer
+                .create_texture(ABGR, (2560, 1440), "deferred-trim")
+                .expect("large texture")
+        })
+        .collect();
+    drop(burst);
+
+    assert!(
+        renderer.has_released(),
+        "trimmed heap blocks must queue for post-submit free instead of freeing in Drop"
+    );
+
+    // Recording a frame (begin) must not drain pending frees before submit.
+    let target = renderer
+        .create_texture(ABGR, (8, 8), "deferred-target")
+        .expect("target");
+    let recording = renderer.begin().expect("begin");
+    assert!(
+        renderer.has_released(),
+        "begin() must not free deferred heap blocks before submit"
+    );
+    renderer.abandon(recording);
+
+    // Active flush frees one pending block per frame, leaving the rest queued.
+    renderer.flush().expect("first post-submit flush");
+    assert!(
+        renderer.has_released(),
+        "a single active flush must free at most one pending heap block"
+    );
+
+    // Idle flush drains all remaining deferred heap frees at once.
+    renderer.flush_idle();
+    assert!(
+        !renderer.has_released(),
+        "flush_idle() must drain remaining pending heap frees"
+    );
+    drop(target);
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn heap_free_one_skips_reserved_shared_block_to_reclaim_newer_expired_large_block() {
+    use std::time::{Duration, Instant};
+
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    let reserve = 4 << 20;
+    assert!(renderer.warm_shared_block(reserve).expect("warm reserve"));
+    let large = renderer
+        .create_texture(ABGR, (2560, 1440), "expired-large")
+        .expect("large texture");
+    drop(large);
+
+    let after_ttl = Instant::now() + Duration::from_secs(60);
+    assert!(
+        renderer.heap.free_one(after_ttl),
+        "free_one must skip the older reserved shared block and reclaim the expired large block"
+    );
+    assert_eq!(renderer.gpu_memory().1, reserve);
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}

@@ -78,6 +78,7 @@ fn spares_evict_oldest_entries_first_past_the_byte_cap() {
     spares.keep(Kept(10 << 20));
     spares.keep(Kept(20 << 20));
     assert_eq!(spares.bytes(), 50 << 20);
+    assert!(spares.has_pending_free());
     assert!(spares.take(|kept| kept.0 == (30 << 20)).is_none());
     assert_eq!(
         spares
@@ -87,6 +88,42 @@ fn spares_evict_oldest_entries_first_past_the_byte_cap() {
         10 << 20
     );
     assert_eq!(spares.bytes(), 40 << 20);
+    assert!(spares.free_one(Instant::now()));
+    assert!(!spares.has_pending_free());
+}
+
+#[test]
+fn spares_defer_evicted_drops_and_pace_one_per_free_one() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Tracked(usize, Arc<AtomicUsize>);
+    impl Spare for Tracked {
+        fn bytes(&self) -> usize {
+            self.0
+        }
+    }
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let spares = Spares::default();
+    for _ in 0..4 {
+        spares.keep(Tracked(30 << 20, Arc::clone(&dropped)));
+    }
+    // 2 kept (60 MiB <= 64 MiB cap), 2 evicted into pending_free without dropping yet.
+    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    assert!(spares.has_pending_free());
+
+    assert!(spares.free_one(Instant::now()));
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    assert!(spares.has_pending_free());
+
+    assert!(spares.free_one(Instant::now()));
+    assert_eq!(dropped.load(Ordering::Relaxed), 2);
+    assert!(!spares.has_pending_free());
 }
 
 #[test]
