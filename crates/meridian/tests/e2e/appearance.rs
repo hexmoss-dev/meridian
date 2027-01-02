@@ -101,6 +101,7 @@ fn verify_glass_controls(e2e: &E2eSession, client: &WindowInfo, observer: Option
     let compositor = e2e.session.compositor();
     let sidebar_rect = (client.x + 16, client.y + 80, 140, 260);
 
+    e2e.click_settings(Role::Button, "Glass");
     if let Some(obs) = observer {
         obs.clear();
     }
@@ -156,9 +157,13 @@ fn verify_glass_controls(e2e: &E2eSession, client: &WindowInfo, observer: Option
     wait_until("glass.apps restored to true", || {
         e2e.session.config().get::<groups::Glass>().apps
     });
+    compositor.tap("Escape");
+    compositor.settle();
 }
 
 fn verify_corners_and_glass_vram_release(e2e: &E2eSession, observer: Option<&PortalObserver>) {
+    let compositor = e2e.session.compositor();
+    e2e.click_settings(Role::Button, "Corners");
     if let Some(obs) = observer {
         obs.clear();
     }
@@ -170,7 +175,10 @@ fn verify_corners_and_glass_vram_release(e2e: &E2eSession, observer: Option<&Por
     if let Some(obs) = observer {
         obs.wait_setting(MERIDIAN_APPEARANCE_NS, "corners", |_| true);
     }
+    compositor.tap("Escape");
+    compositor.settle();
 
+    e2e.click_settings(Role::Button, "Glass");
     if let Some(obs) = observer {
         obs.clear();
     }
