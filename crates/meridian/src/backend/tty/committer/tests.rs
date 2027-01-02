@@ -177,3 +177,62 @@ fn committer_reports_failed_notifying_commit_with_serial_and_crtc() {
         _ => panic!("expected Failed event for serial {serial}"),
     }
 }
+
+#[test]
+fn idle_returns_only_after_commit_events_are_queued() {
+    let crtc: crtc::Handle = from_u32(99).expect("crtc handle");
+    let (tx, rx) = calloop::channel::channel();
+    let committer = Committer::with_runner(
+        Arc::new(|_, how| {
+            if how.modeset {
+                Ok(())
+            } else {
+                Err(KmsError::Call(
+                    "atomic commit",
+                    std::io::Error::from_raw_os_error(libc::EBUSY),
+                ))
+            }
+        }),
+        crtc,
+        tx,
+    );
+
+    for step in 0..200_u32 {
+        let modeset = step % 2 == 0;
+        let serial = committer
+            .commit_notifying(
+                Request::new(),
+                Commit {
+                    modeset,
+                    ..Commit::default()
+                },
+                (),
+                None,
+            )
+            .expect("queued notifying commit");
+        committer.idle();
+        match (modeset, rx.try_recv()) {
+            (
+                true,
+                Ok(CommitEvent::Done {
+                    crtc: got,
+                    serial: got_serial,
+                }),
+            ) => {
+                assert_eq!(got, crtc);
+                assert_eq!(got_serial, serial);
+            }
+            (false, Ok(CommitEvent::Failed(failed))) => {
+                assert_eq!(failed.crtc, crtc);
+                assert_eq!(failed.serial, serial);
+                assert_eq!(failed.error.os_error(), Some(libc::EBUSY));
+            }
+            (_, other) => {
+                panic!(
+                    "step {step}: event must be queued before idle() returns, got {}",
+                    other.is_ok()
+                )
+            }
+        }
+    }
+}
