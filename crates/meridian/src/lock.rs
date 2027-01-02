@@ -80,6 +80,7 @@ pub struct Locked {
     pub(crate) id: u64,
     holder: ExtSessionLockV1,
     told: bool,
+    finished_sent: AtomicBool,
     over_abandoned: bool,
     monitors_only: bool,
     surfaces: Vec<Shown>,
@@ -106,7 +107,7 @@ impl Locked {
 
     /// Tells its client the session no longer needs it.
     pub fn give_up(&self) {
-        if self.holder.is_alive() {
+        if !self.finished_sent.swap(true, Ordering::AcqRel) && self.holder.is_alive() {
             self.holder.finished();
         }
     }
@@ -215,6 +216,7 @@ impl State {
             id: NEXT_LOCK_ID.fetch_add(1, Ordering::Relaxed),
             holder: lock,
             told: false,
+            finished_sent: AtomicBool::new(false),
             over_abandoned: self.shell.locked.is_some(),
             monitors_only,
             surfaces: Vec::new(),
@@ -591,10 +593,7 @@ impl Lock {
         surface: &WlSurface,
         output: Option<&Output>,
     ) -> Option<(ext_session_lock_v1::Error, &'static str)> {
-        let role = get_role(surface);
-        if role.is_some_and(|role| role != crate::compositor::Role::Lock)
-            || lock_surface_of(surface).is_some()
-        {
+        if get_role(surface).is_some() || lock_surface_of(surface).is_some() {
             return Some((ext_session_lock_v1::Error::Role, "the surface has a role"));
         }
         let taken = output.is_some_and(|output| {
@@ -666,22 +665,12 @@ impl Requests<ExtSessionLockV1> for Lock {
                 give_role(&surface, crate::compositor::Role::Lock)
                     .expect("a surface with no other role");
                 set_role_object(&surface, &object);
-                let first = with_states(&surface, |states| {
-                    let first = states
+                with_states(&surface, |states| {
+                    states
                         .data_map
                         .insert_if_missing(|| LockRole(Mutex::new(object.downgrade())));
-                    if !first {
-                        let role = states.data_map.get::<LockRole>().expect("the lock role");
-                        *role.0.lock().expect("the lock role") = object.downgrade();
-                        let mut acked = states.cached_state.get::<Acked>();
-                        *acked.pending() = Acked::default();
-                        *acked.current() = Acked::default();
-                    }
-                    first
                 });
-                if first {
-                    add_pre_commit_hook(&surface, check_commit);
-                }
+                add_pre_commit_hook(&surface, check_commit);
                 let mut surfaces = self.surfaces.lock().expect("the lock surfaces");
                 surfaces.retain(Resource::is_alive);
                 surfaces.push(object.clone());
@@ -731,13 +720,14 @@ impl Requests<ExtSessionLockV1> for Lock {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtSessionLockV1) {
-        if state
+        if let Some(locked) = state
             .shell
             .locked
-            .as_ref()
-            .is_some_and(|locked| locked.holds(resource))
+            .as_mut()
+            .filter(|locked| locked.holds(resource))
         {
-            // Left behind: the cover shows it.
+            // Cover every output immediately so an abandoned lock never exposes the desktop.
+            locked.shown = Some(Animated::at(1.0));
             state.queue_frame();
             state.update_keyboard_focus();
         }
@@ -800,3 +790,6 @@ impl Requests<ExtSessionLockSurfaceV1> for Role {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
