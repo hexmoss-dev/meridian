@@ -4,6 +4,7 @@
 mod warming;
 
 use std::{
+    fmt,
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
@@ -171,22 +172,24 @@ impl State {
         let Some(runs) = self.backend.gpu_mut().renderer.take_gpu_runs() else {
             return;
         };
+        let logs_pacing = self.backend.logs_pacing();
         for (ticket, took) in runs {
             if took.run.is_zero() {
                 continue;
             }
             self.backend.gpu_took(ticket, took.run);
             self.shell.performance.gpu_run(ticket, took.run);
-            self.backend.log_event(
-                "gpu",
-                format_args!(
-                    "took={:.3} shaders={} passes={}",
-                    took.run.as_secs_f64() * 1000.0,
-                    passes_by(&took.passes, |pass| Some(pass.what.to_owned())),
-                    passes_by(&took.passes, |pass| (pass.what != meridian_vulkan::UPLOADS)
-                        .then(|| format!("{}x{}", pass.size.0, pass.size.1)))
-                ),
-            );
+            if logs_pacing {
+                self.backend.log_event(
+                    "gpu",
+                    format_args!(
+                        "took={:.3} shaders={} passes={}",
+                        took.run.as_secs_f64() * 1000.0,
+                        PassSummary::shaders(&took.passes),
+                        PassSummary::sizes(&took.passes),
+                    ),
+                );
+            }
         }
     }
 
@@ -823,28 +826,66 @@ fn advance_frame_grid(last_frame: Instant, now: Instant, period: Duration) -> In
     last_frame + Duration::from_nanos(advance)
 }
 
-fn passes_by(
-    passes: &[(meridian_vulkan::Pass, Duration)],
-    key: impl Fn(&meridian_vulkan::Pass) -> Option<String>,
-) -> String {
-    let mut sums: Vec<(String, Duration, usize)> = Vec::new();
-    for (pass, took) in passes {
-        let Some(key) = key(pass) else {
-            continue;
-        };
-        match sums.iter_mut().find(|(seen, ..)| *seen == key) {
-            Some((_, total, count)) => {
-                *total += *took;
-                *count += 1;
-            }
-            None => sums.push((key, *took, 1)),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassKey {
+    Name(&'static str),
+    Size(u32, u32),
+}
+
+struct PassSummary<'a> {
+    passes: &'a [(meridian_vulkan::Pass, Duration)],
+    by_size: bool,
+}
+
+impl<'a> PassSummary<'a> {
+    fn shaders(passes: &'a [(meridian_vulkan::Pass, Duration)]) -> Self {
+        Self {
+            passes,
+            by_size: false,
         }
     }
-    sums.sort_by_key(|&(_, took, _)| std::cmp::Reverse(took));
-    sums.iter()
-        .map(|(key, took, count)| format!("{key}:{:.2}/{count}", took.as_secs_f64() * 1000.0))
-        .collect::<Vec<_>>()
-        .join(",")
+
+    fn sizes(passes: &'a [(meridian_vulkan::Pass, Duration)]) -> Self {
+        Self {
+            passes,
+            by_size: true,
+        }
+    }
+}
+
+impl fmt::Display for PassSummary<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut sums: Vec<(PassKey, Duration, usize)> = Vec::new();
+        for (pass, took) in self.passes {
+            let key = if self.by_size {
+                if pass.what == meridian_vulkan::UPLOADS {
+                    continue;
+                }
+                PassKey::Size(pass.size.0, pass.size.1)
+            } else {
+                PassKey::Name(pass.what)
+            };
+            match sums.iter_mut().find(|(seen, ..)| *seen == key) {
+                Some((_, total, count)) => {
+                    *total += *took;
+                    *count += 1;
+                }
+                None => sums.push((key, *took, 1)),
+            }
+        }
+        sums.sort_by_key(|&(_, took, _)| std::cmp::Reverse(took));
+        for (index, (key, took, count)) in sums.iter().enumerate() {
+            if index > 0 {
+                f.write_str(",")?;
+            }
+            match key {
+                PassKey::Name(name) => f.write_str(name)?,
+                PassKey::Size(w, h) => write!(f, "{w}x{h}")?,
+            }
+            write!(f, ":{:.2}/{count}", took.as_secs_f64() * 1000.0)?;
+        }
+        Ok(())
+    }
 }
 
 fn active_timed_not_before(
