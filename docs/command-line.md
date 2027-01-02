@@ -2,8 +2,9 @@
 
 `meridian` is both the compositor and the command that talks to a running one.
 With a command after it, it asks the compositor of the session it runs in,
-found through `MERIDIAN_SOCKET` or the Wayland display, and prints the answer as
-text, or as JSON with `-j`. Every level takes `-h`.
+found through `--socket PATH`, `MERIDIAN_SOCKET`, or the Wayland display, and
+prints the answer as text, or as JSON with `-j` (`--json`). Every level takes
+`-h`; `-V`, `-v`, or `--version` prints the binary version without connecting.
 
 Commands are a noun and a verb; a bare noun lists or shows.
 
@@ -42,6 +43,8 @@ the pointer is meant.
 
 ## Displays
 
+`meridian output` (aliased as `meridian display`) lists and configures displays:
+
     meridian output                     # every display
     meridian output --modes             # with the modes each can show
     meridian output focused             # the one the pointer is on
@@ -59,11 +62,14 @@ keeps nothing, and `--dry-run` only checks it.
 
     meridian output mirror              # the same on every display
     meridian output join                # side by side
-    meridian output primary DP-1
-    meridian output DP-1 power off      # dark until any input, staying in the layout
+    meridian output primary DP-1        # set primary display (or none to clear)
+    meridian output DP-1 power off      # [NAME|all] power on|off; dark until any input
     meridian dim on                     # every display a quarter as bright until any input
-    meridian output brightness 70%      # the display under the pointer
+    meridian output brightness          # list every display's brightness
+    meridian output brightness 70%      # [NAME|current|all] brightness LEVEL|up [STEP]|down [STEP]
+    meridian output current brightness 70%
     meridian output all brightness down 10
+    meridian output brightness osd 70%  # show a brightness level on the OSD without setting it
 
 ## The look
 
@@ -115,8 +121,10 @@ answers with each part by name and a list answers with `choices`, each with its
 | `meridian performance` | The last second's frames: how many, how long the CPU and GPU took, how long input waited to show, how many were late |
 | `meridian gpu` | The GPU drawing the desktop, by the name its driver gives it |
 | `meridian gpu-memory` | The compositor's graphics memory by what holds it (window pictures, glyphs, glass, wallpaper) and how much it keeps for reuse |
-| `meridian applet check\|run FOLDER` | For writing [applets](applets.md#trying-it-out): what is wrong with one, or its program run outside the bar |
+| `meridian applet check [FOLDER]` | Checks an [applet](applets.md#trying-it-out) folder (defaults to `.`) for manifest or runtime problems |
+| `meridian applet run [FOLDER] [--place panel\|dock]` | Runs an applet outside the bar as if placed in the panel (default) or dock |
 | `meridian applet restart\|log INSTANCE` | Starts an applet's program again, or shows what it wrote to standard error |
+| `meridian settings list\|get\|set\|reset\|restore\|diff\|check\|describe` | Reads, edits, resets, restores, diffs, checks, or describes [settings](settings.md#underneath-settings-files) files |
 | `meridian version` | This command's and the compositor's versions, warning when they differ |
 | `meridian quit [-y]` | Ends the session, asking first without `-y` |
 
@@ -172,7 +180,10 @@ tells:
 | --- | --- |
 | `--headless` | Draws into memory without physical displays or nested windows |
 | `-o`, `--output-size WxH` | The size of the outputs in memory or windows |
+| `--outputs N` | The number of outputs drawn into memory or windows (default `1`) |
 | `-c`, `--control PATH` | Where the control socket is |
+| `--session` | Runs as the desktop session: enables autostart and exports the D-Bus and systemd environment |
+| `--greeter` | Runs as the login screen compositor without session services or X11, exiting when `--startup` ends (requires `--startup`, conflicts with `--session`) |
 | `-s`, `--startup COMMAND` | Runs a command once the compositor is up |
 | `--end-with-startup` | With `--headless` and `--startup`: stops when the command ends, with its status |
 | `--no-x11` | Runs no Xwayland, and starts programs with no `DISPLAY` |
