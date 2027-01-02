@@ -42,11 +42,62 @@ use crate::{
 #[cfg(test)]
 use recovery::{MAX_RECOVERIES, RECOVERY_BACKOFFS, RECOVERY_WINDOW};
 
-/// How long an unused HDR output's SDR capture glass cache stays alive.
-const SDR_CAPTURE_PANES_IDLE: Duration = Duration::from_secs(30);
+/// How long an unused capture glass cache stays alive per output.
+const CAPTURE_PANES_IDLE: Duration = Duration::from_secs(30);
 /// Idle quiet period before draining deferred released dmabufs at once,
 /// keeping 1-per-frame msm `put_pages` pacing intact during active frames.
 const IDLE_DRAIN_AFTER: Duration = Duration::from_millis(50);
+
+#[derive(Default)]
+struct CapturePanes(HashMap<String, (Panes, Instant)>);
+
+impl CapturePanes {
+    fn remove(&mut self, name: &str) {
+        self.0.remove(name);
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn clear_backdrops(&mut self) {
+        for (panes, _) in self.0.values_mut() {
+            panes.clear_backdrops();
+        }
+    }
+
+    fn cleanup_at(&mut self, now: Instant) {
+        self.0
+            .retain(|_, (_, used)| now.saturating_duration_since(*used) < CAPTURE_PANES_IDLE);
+        for (panes, _) in self.0.values_mut() {
+            panes.let_go_of_spare(now);
+        }
+    }
+
+    fn kept_until(&self) -> Option<Instant> {
+        let idle_due = self
+            .0
+            .values()
+            .map(|(_, used)| *used + CAPTURE_PANES_IDLE)
+            .min();
+        let spare_due = self
+            .0
+            .values()
+            .filter_map(|(panes, _)| panes.spare_until())
+            .min();
+        [idle_due, spare_due].into_iter().flatten().min()
+    }
+
+    fn take_or_default(&mut self, name: &str) -> Panes {
+        self.0
+            .remove(name)
+            .map_or_else(Panes::default, |(panes, _)| panes)
+    }
+
+    fn put(&mut self, name: String, panes: Panes, now: Instant) {
+        self.0.insert(name, (panes, now));
+    }
+}
 
 pub struct Gpu {
     pub renderer: Renderer,
@@ -59,7 +110,10 @@ pub struct Gpu {
     capture_targets: capture::CaptureTargets,
     /// Persistent SDR glass pane caches for HDR screencasts and color picking,
     /// keyed by output name so glass backdrops are not recreated every frame.
-    sdr_capture_panes: HashMap<String, (Panes, Instant)>,
+    sdr_capture_panes: CapturePanes,
+    /// Persistent glass pane caches for privacy-blackout captures, keyed by
+    /// output name so blacked-out screencasts reuse blur pyramids across frames.
+    blackout_capture_panes: CapturePanes,
     last_frame: Option<Instant>,
     #[cfg(test)]
     _test_lock: crate::renderer::TestVulkanGuard,
@@ -90,7 +144,8 @@ impl Gpu {
             assets: Assets::default(),
             targets: HashMap::new(),
             capture_targets: capture::CaptureTargets::default(),
-            sdr_capture_panes: HashMap::new(),
+            sdr_capture_panes: CapturePanes::default(),
+            blackout_capture_panes: CapturePanes::default(),
             last_frame: None,
             #[cfg(test)]
             _test_lock: test_lock,
@@ -169,12 +224,13 @@ impl Gpu {
         Ok(texture)
     }
 
-    /// Drops cached client render targets, capture render targets, and SDR
+    /// Drops cached client render targets, capture render targets, and
     /// capture glass panes held on the current GPU device.
     pub fn drop_caches(&mut self) {
         self.targets.clear();
         self.capture_targets.clear();
         self.sdr_capture_panes.clear();
+        self.blackout_capture_panes.clear();
     }
 
     /// Drops all cached offscreen capture render targets immediately.
@@ -200,19 +256,9 @@ impl Gpu {
             .is_none_or(|last| now.saturating_duration_since(last) >= IDLE_DRAIN_AFTER)
     }
 
-    /// Earliest deadline for expiring SDR capture glass caches, Vulkan spares,
+    /// Earliest deadline for expiring capture glass caches, Vulkan spares,
     /// or draining in-flight GPU runs and released dmabufs at idle.
     pub(crate) fn kept_until(&self, now: Instant) -> Option<Instant> {
-        let sdr_due = self
-            .sdr_capture_panes
-            .values()
-            .map(|(_, used)| *used + SDR_CAPTURE_PANES_IDLE)
-            .min();
-        let sdr_spare = self
-            .sdr_capture_panes
-            .values()
-            .filter_map(|(panes, _)| panes.spare_until())
-            .min();
         let gpu_idle = (self.renderer.running() || self.renderer.has_released()).then(|| {
             self.last_frame
                 .map(|last| last + IDLE_DRAIN_AFTER)
@@ -220,8 +266,8 @@ impl Gpu {
                 .unwrap_or(now + IDLE_DRAIN_AFTER)
         });
         [
-            sdr_due,
-            sdr_spare,
+            self.sdr_capture_panes.kept_until(),
+            self.blackout_capture_panes.kept_until(),
             self.capture_targets.until(),
             gpu_idle,
             self.renderer.spares_until(),
@@ -231,9 +277,10 @@ impl Gpu {
         .min()
     }
 
-    /// Removes cached SDR capture glass panes for a disconnected output.
+    /// Removes cached capture glass panes for a disconnected output.
     pub(crate) fn forget_output(&mut self, name: &str) {
         self.sdr_capture_panes.remove(name);
+        self.blackout_capture_panes.remove(name);
     }
 
     /// Lets go of what the GPU finished with, and of the clients' buffers
@@ -246,11 +293,8 @@ impl Gpu {
     pub(crate) fn cleanup_at(&mut self, now: Instant) {
         self.targets.retain(|dmabuf, _| !dmabuf.is_gone());
         self.capture_targets.evict_idle(now);
-        self.sdr_capture_panes
-            .retain(|_, (_, used)| now.saturating_duration_since(*used) < SDR_CAPTURE_PANES_IDLE);
-        for (panes, _) in self.sdr_capture_panes.values_mut() {
-            panes.let_go_of_spare(now);
-        }
+        self.sdr_capture_panes.cleanup_at(now);
+        self.blackout_capture_panes.cleanup_at(now);
         self.renderer.cleanup();
     }
 
@@ -332,19 +376,28 @@ impl Gpu {
         draw: impl FnOnce(&mut Self, &mut Panes) -> R,
     ) -> R {
         let name = output.name();
-        let mut panes = self
-            .sdr_capture_panes
-            .remove(&name)
-            .map_or_else(Panes::default, |(panes, _)| panes);
+        let mut panes = self.sdr_capture_panes.take_or_default(&name);
         let built = draw(self, &mut panes);
-        self.sdr_capture_panes.insert(name, (panes, now));
+        self.sdr_capture_panes.put(name, panes, now);
+        built
+    }
+
+    fn with_blackout_capture_panes<R>(
+        &mut self,
+        output: &Output,
+        now: Instant,
+        draw: impl FnOnce(&mut Self, &mut Panes) -> R,
+    ) -> R {
+        let name = output.name();
+        let mut panes = self.blackout_capture_panes.take_or_default(&name);
+        let built = draw(self, &mut panes);
+        self.blackout_capture_panes.put(name, panes, now);
         built
     }
 
     pub(crate) fn clear_capture_glass_backdrops(&mut self) {
-        for (panes, _) in self.sdr_capture_panes.values_mut() {
-            panes.clear_backdrops();
-        }
+        self.sdr_capture_panes.clear_backdrops();
+        self.blackout_capture_panes.clear_backdrops();
     }
 
     fn base_elements(
