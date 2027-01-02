@@ -98,8 +98,8 @@ pub enum LidClose {
 #[serde(default, rename_all = "kebab-case")]
 pub struct DeviceSettings {
     /// Picks the defaults that differ between tablets, laptops and
-    /// desktops, such as the bar's height; a setting changed by hand keeps
-    /// its value.
+    /// desktops, such as Double Tap to Wake and screen lock delay; a setting
+    /// changed by hand keeps its value.
     pub device_type: DeviceType,
     /// Two quick taps close together on the dark screen light it; a touch
     /// there otherwise goes to no app and leaves it dark.

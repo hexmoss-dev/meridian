@@ -7,7 +7,7 @@ use clap::Parser;
 use meridian_stream::ServeArgs;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Stream this PC's display to paired devices")]
+#[command(version, about = "Stream this computer's display to paired devices")]
 struct Cli {
     #[command(flatten)]
     serve: ServeArgs,

@@ -33,18 +33,18 @@ impl Group for Workspaces {
     const NAME: &'static str = "workspaces";
 }
 
-/// Streaming this PC to a device, and another PC here.
+/// Streaming this computer to a device, and another computer here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Keys)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Stream {
-    /// On top of pairing and the password, someone at this PC allows each
-    /// device that connects. While the session is already with a stream
+    /// On top of pairing and the password, someone at this computer allows
+    /// each device that connects. While the session is already with a stream
     /// nobody can, so reconnecting then needs unlocking here first.
     pub confirm_connections: bool,
-    /// The key of the paired PC a stream last played from, which the
+    /// The key of the paired computer a stream last played from, which the
     /// Control Center's Stream tile connects to.
     pub last_pc: String,
-    /// A stream from a PC whose workspace is not the one shown goes on
+    /// A stream from a computer whose workspace is not the one shown goes on
     /// playing in its preview in the overview, a few pictures a second.
     /// Without a hardware decoder, they are decoded on the processor.
     pub live_previews: bool,
@@ -497,7 +497,8 @@ pub enum BatteryPercentagePlace {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Keys)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Search {
-    /// Sums are worked out as they are typed, and Enter copies the result.
+    /// Calculator expressions are evaluated as they are typed, and Enter
+    /// copies the result.
     pub sums: bool,
     /// Open windows are found by their titles, and brought forward.
     pub open_windows: bool,
@@ -530,7 +531,7 @@ pub struct ControlCenter {
     /// Each control's id and size: "small" takes one of the card's four
     /// columns, "medium" two, "large" two across and two down, "wide" all
     /// four. They go in this order, each into the first room it fits in.
-    /// Tiles of one's own are named "custom:" and their id.
+    /// Custom tiles are named "custom:" and their id.
     pub layout: Vec<(String, String)>,
     /// How many rows of tiles a page has, from 2 to 6; tiles that do not
     /// fit go on to the next page.
@@ -596,7 +597,7 @@ impl Group for ControlCenter {
     const NAME: &'static str = "control-center";
 }
 
-/// A Control Center tile of one's own, which runs commands.
+/// A custom Control Center tile, which runs commands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Keys)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct CustomTile {
