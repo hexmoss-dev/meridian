@@ -6468,7 +6468,9 @@ impl Component for GlassPane {
             .title("Glass")
             .app_id("org.example.Glass")
             .size(240, 160);
-        let content = empty().glass(Glass::frosted(4, meridian_toolkit::canvas::Contrast::Light));
+        let content = empty().glass(
+            Glass::frosted(4, meridian_toolkit::canvas::Contrast::Light).behind_window(true),
+        );
         vec![window("main", options, content)]
     }
 }
