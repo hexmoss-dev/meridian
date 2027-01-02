@@ -147,7 +147,7 @@ impl State {
             keyboard.typed_by = Some(object.clone());
             keyboard.send_focus_modifiers(serial);
         }
-        let Some(focus) = &keyboard.focus else {
+        let Some(focus) = keyboard.focus.clone() else {
             return;
         };
         let state = if pressed {
@@ -155,13 +155,13 @@ impl State {
         } else {
             wl_keyboard::KeyState::Released
         };
-        for wl_keyboard in keyboard.ready_keyboards_of(focus) {
+        for wl_keyboard in keyboard.ready_keyboards_of(&focus) {
             stamp(wl_keyboard, InputTime::from_millis(time));
             wl_keyboard.key(serial.into(), time, code, state);
         }
-        serials::note(focus, serial);
+        serials::note(&focus, serial);
         if pressed {
-            keyboard.last_press = Some((serial, focus.clone()));
+            keyboard.record_press(serial, focus);
         }
         if modifiers_changed {
             keyboard.send_focus_modifiers(serial);
@@ -255,6 +255,7 @@ impl State {
                 .resources
                 .iter()
                 .filter(|wl_keyboard| wl_keyboard.id().same_client_as(&focus.id()))
+                .cloned()
                 .collect::<Vec<_>>();
             let serial = Serial::next();
             for wl_keyboard in &client_keyboards {
@@ -274,7 +275,7 @@ impl State {
                     }
                     serials::note(&focus, serial);
                     if key_state == wl_keyboard::KeyState::Pressed {
-                        keyboard.last_press = Some((serial, focus.clone()));
+                        keyboard.record_press(serial, focus.clone());
                     }
                 }
             }

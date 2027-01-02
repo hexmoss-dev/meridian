@@ -123,6 +123,7 @@ impl State {
             menus.open.push(popup);
             menus.serials.push(serial);
         } else {
+            self.seat.keyboard.consume_presses_through(serial);
             self.dismiss_menus();
             self.seat.menus = Some(Menus {
                 root,
@@ -145,10 +146,7 @@ impl State {
             .filter(|press| press.serial == serial)
             .and_then(|press| press.focus.as_ref())
             .is_some_and(|(focus, _)| ours(focus))
-            || seat
-                .keyboard
-                .last_press()
-                .is_some_and(|(pressed, focus)| *pressed == serial && ours(focus))
+            || seat.keyboard.has_recent_press(serial, surface)
             || seat
                 .touch
                 .last_down()
