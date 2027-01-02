@@ -4,7 +4,7 @@
 mod keymap;
 mod virtual_keyboard;
 
-use std::{io, sync::atomic::AtomicU64};
+use std::{collections::VecDeque, io, sync::atomic::AtomicU64};
 
 use wayland_protocols_misc::{
     zwp_input_method_v2::server::zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
@@ -32,6 +32,11 @@ use super::{
 };
 use crate::{dispatch::Requests, serial::Serial, state::State};
 
+// Bounds typeahead key-press serials retained on the focused client so a popup
+// grab using an earlier key press succeeds when follow-up keys arrive before
+// the grab request.
+const MAX_RECENT_KEY_PRESSES: usize = 8;
+
 #[derive(Debug)]
 enum Grab {
     Method(ZwpInputMethodKeyboardGrabV2),
@@ -55,6 +60,7 @@ pub struct Keyboard {
     last_enter: Option<Serial>,
     focus_moved: Option<Serial>,
     last_press: Option<(Serial, WlSurface)>,
+    recent_presses: VecDeque<(Serial, WlSurface)>,
     held: Vec<Keycode>,
     forwarded: Vec<Keycode>,
     modifiers: ModifiersState,
@@ -86,6 +92,7 @@ impl Keyboard {
             last_enter: None,
             focus_moved: None,
             last_press: None,
+            recent_presses: VecDeque::new(),
             held: Vec::new(),
             forwarded: Vec::new(),
             repeat: (rate, delay),
@@ -115,6 +122,37 @@ impl Keyboard {
 
     pub fn last_press(&self) -> Option<&(Serial, WlSurface)> {
         self.last_press.as_ref()
+    }
+
+    pub(super) fn record_press(&mut self, serial: Serial, focus: WlSurface) {
+        self.last_press = Some((serial, focus.clone()));
+        if self
+            .recent_presses
+            .back()
+            .is_some_and(|(_, previous)| !previous.id().same_client_as(&focus.id()))
+        {
+            self.recent_presses.clear();
+        }
+        if self.recent_presses.len() >= MAX_RECENT_KEY_PRESSES {
+            self.recent_presses.pop_front();
+        }
+        self.recent_presses.push_back((serial, focus));
+    }
+
+    pub fn has_recent_press(&self, serial: Serial, surface: &WlSurface) -> bool {
+        self.recent_presses
+            .iter()
+            .any(|(pressed, focus)| *pressed == serial && focus.id().same_client_as(&surface.id()))
+    }
+
+    pub(super) fn consume_presses_through(&mut self, serial: Serial) {
+        while self
+            .recent_presses
+            .front()
+            .is_some_and(|(pressed, _)| serial.is_no_older_than(*pressed))
+        {
+            self.recent_presses.pop_front();
+        }
     }
 
     pub fn modifier_state(&self) -> ModifiersState {
@@ -538,8 +576,8 @@ impl State {
                 if keyboard.typed_by.take().is_some() || text_typed {
                     keyboard.send_focus_modifiers(serial);
                 }
-                if let Some(focus) = &keyboard.focus {
-                    for wl_keyboard in keyboard.ready_keyboards_of(focus) {
+                if let Some(focus) = keyboard.focus.clone() {
+                    for wl_keyboard in keyboard.ready_keyboards_of(&focus) {
                         stamp(wl_keyboard, time);
                         wl_keyboard.key(
                             serial.into(),
@@ -548,10 +586,10 @@ impl State {
                             wayland_state,
                         );
                     }
-                    serials::note(focus, serial);
+                    serials::note(&focus, serial);
                     if state == KeyState::Pressed {
-                        keyboard.last_press = Some((serial, focus.clone()));
-                        pressed_surface = Some(focus.clone());
+                        keyboard.record_press(serial, focus.clone());
+                        pressed_surface = Some(focus);
                     }
                 }
             }
@@ -630,6 +668,13 @@ impl State {
         let left = keyboard.focus.take();
         if let Some(left) = &left {
             keyboard.leave(left, serial);
+        }
+        let same_client = left
+            .as_ref()
+            .zip(focus.as_ref())
+            .is_some_and(|(left, entered)| left.id().same_client_as(&entered.id()));
+        if !same_client {
+            keyboard.recent_presses.clear();
         }
         keyboard.last_enter = None;
         if record_focus_change {

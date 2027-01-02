@@ -74,6 +74,7 @@ mod layer_popup_focus {
         xdg_popup::XdgPopup,
         xdg_positioner::{self, XdgPositioner},
         xdg_surface::{self, XdgSurface},
+        xdg_toplevel::XdgToplevel,
         xdg_wm_base::{self, XdgWmBase},
     };
     use wayland_protocols_wlr::layer_shell::v1::client::{
@@ -113,6 +114,7 @@ mod layer_popup_focus {
     delegate_noop!(PanelClient: ignore ZwlrLayerShellV1);
     delegate_noop!(PanelClient: ignore XdgPositioner);
     delegate_noop!(PanelClient: ignore XdgPopup);
+    delegate_noop!(PanelClient: ignore XdgToplevel);
 
     impl Dispatch<WlSeat, ()> for PanelClient {
         fn event(
@@ -477,5 +479,154 @@ mod layer_popup_focus {
 
         let _ = cmd_tx.send(PanelCmd::Quit);
         panel.join().expect("panel client");
+    }
+
+    fn press_key(state: &mut crate::state::State, sym: Keysym) -> crate::serial::Serial {
+        let code = state
+            .seat
+            .keyboard
+            .keycode_for_keysym(sym)
+            .expect("keysym keycode");
+        let now = InputTime::now();
+        state.key(code, KeyState::Pressed, now, KeyOrigin::Local);
+        let serial = state
+            .seat
+            .keyboard
+            .last_press()
+            .expect("recorded key press")
+            .0;
+        state.key(code, KeyState::Released, now, KeyOrigin::Local);
+        serial
+    }
+
+    fn spawn_popup_toplevel(
+        client_end: UnixStream,
+        ready_tx: mpsc::Sender<()>,
+        grab_rx: mpsc::Receiver<u32>,
+    ) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            let conn = Connection::from_socket(client_end).expect("connection");
+            let (globals, mut queue) = registry_queue_init::<PanelClient>(&conn).expect("registry");
+            let qh = queue.handle();
+            let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+            let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
+            let seat: WlSeat = globals.bind(&qh, 1..=9, ()).expect("wl_seat");
+
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+            let _toplevel = xdg.get_toplevel(&qh, ());
+            surface.commit();
+
+            let mut data = PanelClient::default();
+            queue.roundtrip(&mut data).expect("toplevel roundtrip");
+            ready_tx.send(()).expect("toplevel ready");
+
+            let mut kept = Vec::new();
+            while let Ok(serial) = grab_rx.recv() {
+                let popup_surface = compositor.create_surface(&qh, ());
+                let popup_xdg = wm_base.get_xdg_surface(&popup_surface, &qh, ());
+                let pos = wm_base.create_positioner(&qh, ());
+                pos.set_size(120, 80);
+                pos.set_anchor_rect(10, 10, 20, 20);
+                pos.set_anchor(xdg_positioner::Anchor::Bottom);
+                pos.set_gravity(xdg_positioner::Gravity::Bottom);
+                let popup = popup_xdg.get_popup(Some(&xdg), &pos, &qh, ());
+                popup.grab(&seat, serial);
+                pos.destroy();
+                popup_surface.commit();
+                queue.roundtrip(&mut data).expect("popup grab roundtrip");
+                kept.push((popup_surface, popup_xdg, popup));
+            }
+        })
+    }
+
+    #[test]
+    fn typeahead_key_press_serials_stay_valid_until_focus_leaves_client() {
+        let (mut event_loop, mut state) = headless_state(1, (800, 600), false);
+        let _first = spawn_shm_window(&mut state, (300, 200), None, 0xFF30_60C0);
+        let _second = spawn_shm_window(&mut state, (300, 200), None, 0xFFC0_6030);
+        turn_until(&mut state, &mut event_loop, |state| {
+            state.shell.windows.len() == 2 && state.shell.windows.iter().all(|window| window.mapped)
+        });
+        let first_surface = state.shell.windows[0].wl_surface().clone();
+        let second_surface = state.shell.windows[1].wl_surface().clone();
+
+        state.set_keyboard_focus(Some(first_surface.clone()));
+        let f10_serial = press_key(&mut state, Keysym::F10);
+        let return_serial = press_key(&mut state, Keysym::Return);
+        assert!(
+            state.input_serial_for(&first_surface, f10_serial),
+            "earlier F10 press serial must remain valid after typeahead Return on the same client"
+        );
+        assert!(state.input_serial_for(&first_surface, return_serial));
+        assert!(
+            !state.input_serial_for(&second_surface, f10_serial),
+            "another client must not use first client's key press serial"
+        );
+
+        state.set_keyboard_focus(Some(second_surface));
+        assert!(
+            !state.input_serial_for(&first_surface, f10_serial),
+            "moving keyboard focus to another client must invalidate earlier key press serials"
+        );
+        assert!(!state.input_serial_for(&first_surface, return_serial));
+    }
+
+    #[test]
+    fn recent_key_press_queue_evicts_oldest_past_bound() {
+        let (mut event_loop, mut state) = headless_state(1, (800, 600), false);
+        let _window = spawn_shm_window(&mut state, (300, 200), None, 0xFF30_60C0);
+        turn_until(&mut state, &mut event_loop, |state| {
+            state.shell.windows.len() == 1 && state.shell.windows[0].mapped
+        });
+        let surface = state.shell.windows[0].wl_surface().clone();
+        state.set_keyboard_focus(Some(surface.clone()));
+
+        let evicted = press_key(&mut state, Keysym::a);
+        let kept: Vec<_> = (0..8).map(|_| press_key(&mut state, Keysym::b)).collect();
+        assert!(
+            !state.input_serial_for(&surface, evicted),
+            "oldest key press serial must evict once recent press queue exceeds bound"
+        );
+        for serial in kept {
+            assert!(state.input_serial_for(&surface, serial));
+        }
+    }
+
+    #[test]
+    fn top_level_popup_grab_consumes_serials_through_grab_preserving_newer_typeahead() {
+        let (mut event_loop, mut state) = headless_state(1, (800, 600), false);
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (grab_tx, grab_rx) = mpsc::channel();
+        let client = spawn_popup_toplevel(client_end, ready_tx, grab_rx);
+        turn_until(&mut state, &mut event_loop, |_| ready_rx.try_recv().is_ok());
+
+        let surface = state.shell.windows[0].wl_surface().clone();
+        state.set_keyboard_focus(Some(surface.clone()));
+        let older = press_key(&mut state, Keysym::a);
+        let grabbed = press_key(&mut state, Keysym::F10);
+        let newer = press_key(&mut state, Keysym::Return);
+
+        grab_tx.send(u32::from(grabbed)).expect("send grab serial");
+        turn_until(&mut state, &mut event_loop, |state| {
+            state.open_menus().is_some()
+        });
+        assert!(
+            !state.input_serial_for(&surface, older),
+            "serials older than the grabbed serial must be consumed"
+        );
+        assert!(
+            !state.input_serial_for(&surface, grabbed),
+            "grabbed serial itself must be consumed and not replayable"
+        );
+        assert!(
+            state.input_serial_for(&surface, newer),
+            "strictly newer typeahead serial must remain valid"
+        );
+
+        drop(grab_tx);
+        client.join().expect("toplevel client");
     }
 }
