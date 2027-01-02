@@ -155,14 +155,15 @@ enum Notation {
 }
 
 const WINDOW: &str = "WINDOW";
-const TARGETED: &str = "WINDOW is its ID, app:REGEX, title:REGEX or pid:N; the focused one when \
-                        left out.";
+const TARGETED: &str = "WINDOW is its ID, app:REGEX, title:REGEX, pid:N or identifier:ID; the \
+                        focused one when left out.";
 
 #[derive(Debug, Args)]
 struct WindowCommand {
     #[command(flatten)]
     client: Client,
-    /// Only the windows of an ID, app:REGEX, title:REGEX or pid:N.
+    /// Only the windows of an ID, app:REGEX, title:REGEX, pid:N or
+    /// identifier:ID.
     #[arg(value_name = "MATCH", value_parser = window_match, add = ArgValueCandidates::new(completions::windows))]
     matching: Option<String>,
     #[command(subcommand)]
@@ -214,8 +215,8 @@ enum WindowVerb {
     /// from 1, next, prev, back, last or empty.
     #[command(allow_missing_positional = true)]
     Workspace {
-        /// Its ID, app:REGEX, title:REGEX or pid:N; the focused one when
-        /// left out.
+        /// Its ID, app:REGEX, title:REGEX, pid:N or identifier:ID; the
+        /// focused one when left out.
         #[arg(value_name = WINDOW, add = ArgValueCandidates::new(completions::windows))]
         window: Option<String>,
         #[arg(add = ArgValueCandidates::new(completions::workspaces))]
@@ -225,16 +226,16 @@ enum WindowVerb {
 
 #[derive(Debug, Args)]
 struct Targeted {
-    /// Its ID, app:REGEX, title:REGEX or pid:N; the focused one when left
-    /// out.
+    /// Its ID, app:REGEX, title:REGEX, pid:N or identifier:ID; the focused
+    /// one when left out.
     #[arg(value_name = WINDOW, value_parser = window_match, add = ArgValueCandidates::new(completions::windows))]
     window: Option<String>,
 }
 
 #[derive(Debug, Args)]
 struct Switched {
-    /// Its ID, app:REGEX, title:REGEX or pid:N; the focused one when left
-    /// out.
+    /// Its ID, app:REGEX, title:REGEX, pid:N or identifier:ID; the focused
+    /// one when left out.
     #[arg(value_name = WINDOW, add = ArgValueCandidates::new(completions::windows))]
     window: Option<String>,
     /// on, off, or toggle when left out.
@@ -538,7 +539,7 @@ fn lift_client_options(arguments: &mut Vec<String>) {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("give an ID, app:REGEX, title:REGEX or pid:N")]
+#[error("give an ID, app:REGEX, title:REGEX, pid:N or identifier:ID")]
 struct WindowMatchError;
 
 #[derive(Debug, thiserror::Error)]

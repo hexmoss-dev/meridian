@@ -132,3 +132,56 @@ fn display_identity_treats_empty_and_unknown_serial_as_missing() {
     assert_eq!(displays.hdr_peak[1].identity, empty_dp1);
     assert_eq!(displays.hdr_peak[1].peak, 450.0);
 }
+
+#[test]
+fn settings_descriptions_match_device_defaults_and_ui_terms() {
+    use super::{ControlCenter, DeviceSettings, Search, Stream};
+    use crate::Keys;
+
+    let describe = |keys: Vec<crate::Key>, name: &str| {
+        keys.into_iter()
+            .find(|key| key.name == name)
+            .expect("key present")
+            .description
+            .to_owned()
+    };
+
+    let device_type = describe(DeviceSettings::keys(), "device-type");
+    assert!(
+        !device_type.contains("bar's height"),
+        "stale panel default claim: {device_type}"
+    );
+    assert!(
+        device_type.contains("Double Tap to Wake") && device_type.contains("lock delay"),
+        "device-type description should cite actual device-specific defaults: {device_type}"
+    );
+
+    for key in ["confirm-connections", "last-pc", "live-previews"] {
+        let text = describe(Stream::keys(), key);
+        assert!(!text.contains("PC"), "stream.{key} still uses PC: {text}");
+        assert!(
+            text.contains("computer"),
+            "stream.{key} should use computer: {text}"
+        );
+    }
+
+    let sums = describe(Search::keys(), "sums");
+    assert!(
+        !sums.contains("Sums"),
+        "search.sums still uses Sums: {sums}"
+    );
+    assert!(
+        sums.contains("Calculator"),
+        "search.sums should use Calculator: {sums}"
+    );
+
+    let layout = describe(ControlCenter::keys(), "layout");
+    assert!(
+        !layout.contains("Tiles of one's own"),
+        "control-center.layout still uses old phrasing: {layout}"
+    );
+    assert!(
+        layout.contains("Custom tiles"),
+        "control-center.layout should use Custom tiles: {layout}"
+    );
+}
