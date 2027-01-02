@@ -107,21 +107,9 @@ impl Tty {
         let info = edid_bytes
             .as_deref()
             .and_then(|bytes| Info::parse_edid(bytes).ok());
-        let (make, product, serial) = info
-            .as_ref()
-            .map(|info| (info.make(), info.model(), info.serial()))
-            .unwrap_or_default();
-        let named = |text: Option<String>| text.unwrap_or_else(|| "Unknown".to_owned());
-        let (width, height) = connector.size.unwrap_or((0, 0));
         let output = Output::new(
             name,
-            PhysicalProperties {
-                size: (width.cast_signed(), height.cast_signed()).into(),
-                subpixel: connector.subpixel.into(),
-                make: named(make),
-                model: named(product),
-                serial_number: named(serial),
-            },
+            physical_properties(info.as_ref(), connector.size, connector.subpixel.into()),
         );
         for &mode in modes {
             output.add_mode(mode.into());
@@ -720,6 +708,25 @@ fn longest_wait(info: Option<&Info>) -> Duration {
         .filter(|&hertz| hertz > 0)
         .map_or(30, |hertz| (hertz + 2).max(30));
     Duration::from_secs(1) / hertz.cast_unsigned()
+}
+
+pub(super) fn physical_properties(
+    info: Option<&Info>,
+    size: Option<(u32, u32)>,
+    subpixel: crate::outputs::Subpixel,
+) -> PhysicalProperties {
+    let (make, product, serial) = info
+        .map(|info| (info.make(), info.model(), info.serial()))
+        .unwrap_or_default();
+    let named = |text: Option<String>| text.unwrap_or_else(|| "Unknown".to_owned());
+    let (width, height) = size.unwrap_or((0, 0));
+    PhysicalProperties {
+        size: (width.cast_signed(), height.cast_signed()).into(),
+        subpixel,
+        make: named(make),
+        model: named(product),
+        serial_number: serial.unwrap_or_default(),
+    }
 }
 
 pub(super) fn panel_transform(orientation: kms::PanelOrientation) -> Transform {
