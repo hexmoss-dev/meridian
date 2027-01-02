@@ -2,7 +2,7 @@ mod atlas;
 
 use std::{os::fd::OwnedFd, rc::Rc, time::Instant};
 
-use foldhash::HashMap;
+use foldhash::{HashMap, HashSet};
 use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::{
     SLACK,
@@ -53,6 +53,9 @@ pub struct Panes {
     pub(super) watched_gauges: HashMap<Id, u64>,
     watched_tints: HashMap<Id, u64>,
     pub(super) index_by_id: HashMap<Id, usize>,
+    pub(super) active_panes: HashSet<Id>,
+    pub(super) active_backdrops: HashSet<Id>,
+    pub(super) gone: Vec<Id>,
     pub(super) tracks_scratch: bool,
 }
 

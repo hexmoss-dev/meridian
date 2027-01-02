@@ -15,11 +15,11 @@ const BEHIND_WINDOW_BLUR_MARGIN: f64 = 48.0;
 // Sub-pixel tolerance in logical pixels for frame containment and corner checks.
 const COVER_EPS: f64 = 0.5;
 
-pub(in crate::render) fn within_corners(
+fn within_corners_pair(
     shape: Rectangle<f64, Physical>,
     radius: f64,
     simple_corners: bool,
-) -> Vec<Rectangle<i32, Physical>> {
+) -> [Option<Rectangle<i32, Physical>>; 2] {
     let (left, top) = (shape.loc.x.ceil() + 1.0, shape.loc.y.ceil() + 1.0);
     let right = (shape.loc.x + shape.size.w).floor() - 1.0;
     let bottom = (shape.loc.y + shape.size.h).floor() - 1.0;
@@ -43,9 +43,17 @@ pub(in crate::render) fn within_corners(
         rect(left + round, top, right - round, bottom),
         rect(left, top + round, right, bottom - round),
     ]
-    .into_iter()
-    .flatten()
-    .collect()
+}
+
+pub(in crate::render) fn within_corners(
+    shape: Rectangle<f64, Physical>,
+    radius: f64,
+    simple_corners: bool,
+) -> Vec<Rectangle<i32, Physical>> {
+    within_corners_pair(shape, radius, simple_corners)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 #[cfg(test)]
@@ -65,8 +73,8 @@ pub(in crate::render) fn window_covers_interior_with_glass(
     elements: &[OutputElement],
     extra_opaque: &[Rectangle<i32, Physical>],
 ) -> bool {
-    let uncut = within_corners(content, radius, simple_corners);
-    if uncut.is_empty() {
+    let uncut = within_corners_pair(content, radius, simple_corners);
+    if uncut[0].is_none() && uncut[1].is_none() {
         return false;
     }
     let opaque = elements
@@ -81,7 +89,7 @@ pub(in crate::render) fn window_covers_interior_with_glass(
             })
         })
         .chain(extra_opaque.iter().copied());
-    Rectangle::subtract_rects_many(uncut, opaque).is_empty()
+    Rectangle::subtract_rects_many(uncut.into_iter().flatten(), opaque).is_empty()
 }
 
 pub(super) struct CanvasGlassCover {
@@ -89,32 +97,23 @@ pub(super) struct CanvasGlassCover {
     pub(super) behind_holes: Vec<Rectangle<f64, Logical>>,
 }
 
-fn non_transparent_backing_rects(element: &OutputElement) -> Vec<Rectangle<i32, Physical>> {
-    if element.alpha <= 1e-4 || element.hole.is_some() {
-        return Vec::new();
-    }
-    let Some(area) = element.area() else {
-        return Vec::new();
-    };
-    let mut rects: Vec<Rectangle<i32, Physical>> = element
-        .opaque
-        .iter()
-        .filter_map(|&rect| rect.intersection(area))
-        .collect();
-    if let Draw::Solid([_, _, _, a]) = element.draw
-        && a * element.alpha > 1e-4
-    {
-        rects.push(area);
-        return rects;
-    }
-    if let Some((color, is_square)) =
-        meridian_renderer::rounded::uniform_rounded_fill(&element.draw)
-        && is_square
-        && color[3] * element.alpha > 1e-4
-    {
-        rects.push(area);
-    }
-    rects
+fn non_transparent_backing_rects(
+    element: &OutputElement,
+) -> impl Iterator<Item = Rectangle<i32, Physical>> + '_ {
+    let valid = element.alpha > 1e-4 && element.hole.is_none();
+    let area = valid.then(|| element.area()).flatten();
+    let opaque = area.into_iter().flat_map(move |area| {
+        element
+            .opaque
+            .iter()
+            .filter_map(move |&rect| rect.intersection(area))
+    });
+    let full_fill = area.filter(|_| {
+        matches!(element.draw, Draw::Solid([_, _, _, a]) if a * element.alpha > 1e-4)
+            || meridian_renderer::rounded::uniform_rounded_fill(&element.draw)
+                .is_some_and(|(color, is_square)| is_square && color[3] * element.alpha > 1e-4)
+    });
+    opaque.chain(full_fill)
 }
 
 pub(in crate::render) fn intra_backing_covers(
@@ -163,7 +162,10 @@ fn collect_pane_cover(
     let behind = &elements[pane_idx + 1..];
     let radius = pane.placed.radii.into_iter().fold(0.0_f64, f64::max);
     let clip = pane.clip.map(|(rect, _)| rect.to_i32_round());
-    for rect in within_corners(pane.placed.rect, radius, simple_corners) {
+    for rect in within_corners_pair(pane.placed.rect, radius, simple_corners)
+        .into_iter()
+        .flatten()
+    {
         let Some(kept) = clip.map_or(Some(rect), |cut| rect.intersection(cut)) else {
             continue;
         };
