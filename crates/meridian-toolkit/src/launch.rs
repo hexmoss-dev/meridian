@@ -33,6 +33,29 @@ fn map_launch_error(error: launch::Error) -> LaunchError {
     }
 }
 
+async fn resolve_opener<F>(
+    target: Target,
+    resolve: F,
+) -> Result<(DesktopEntry, Option<DesktopEntry>, Target), LaunchError>
+where
+    F: FnOnce(&Target) -> Result<DesktopEntry, launch::Error> + Send + 'static,
+{
+    meridian_loop::off_thread(move || {
+        let app = resolve(&target)?;
+        let terminal = app
+            .terminal()
+            .then(|| {
+                let apps = meridian_desktop::apps::all();
+                meridian_desktop::terminal::preferred(&apps, &[]).cloned()
+            })
+            .flatten();
+        Ok::<_, launch::Error>((app, terminal, target))
+    })
+    .await
+    .map_err(|_| LaunchError::Failed(ArcError::from_message("finding an app panicked")))?
+    .map_err(map_launch_error)
+}
+
 impl Display {
     /// A token for a program started now, whose app id is `app_id` when it
     /// is known; none when the compositor gives none.
@@ -119,20 +142,7 @@ impl Display {
     {
         let display = self.clone();
         async move {
-            let (app, terminal, target) = meridian_loop::off_thread(move || {
-                let app = resolve(&target)?;
-                let terminal = app
-                    .terminal()
-                    .then(|| {
-                        let apps = meridian_desktop::apps::all();
-                        meridian_desktop::terminal::preferred(&apps, &[]).cloned()
-                    })
-                    .flatten();
-                Ok::<_, launch::Error>((app, terminal, target))
-            })
-            .await
-            .map_err(|_| LaunchError::Failed(ArcError::from_message("finding an app panicked")))?
-            .map_err(map_launch_error)?;
+            let (app, terminal, target) = resolve_opener(target, resolve).await?;
             let token = display.activation_token(Some(app.app_id()));
             let bus = meridian_loop::bus::session().await.ok();
             let launching = Launch {
@@ -165,3 +175,6 @@ impl Dispatch<XdgActivationTokenV1, ()> for Given {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

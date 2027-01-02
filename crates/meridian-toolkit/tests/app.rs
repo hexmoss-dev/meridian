@@ -5802,6 +5802,7 @@ fn a_link_opens_in_its_app_handed_a_token_from_the_compositor() {
 }
 
 const AS_ASYNC_OPENER: &str = "MERIDIAN_TOOLKIT_ASYNC_OPENER";
+const AS_ASYNC_OPENER_RELEASE: &str = "MERIDIAN_TOOLKIT_ASYNC_OPENER_RELEASE";
 
 #[test]
 #[ignore = "subprocess helper invoked by parent test"]
@@ -5831,6 +5832,9 @@ fn async_opener() {
     let Some(uri) = std::env::var_os(AS_ASYNC_OPENER) else {
         return;
     };
+    let release = std::path::PathBuf::from(
+        std::env::var_os(AS_ASYNC_OPENER_RELEASE).expect("release sentinel path"),
+    );
     crate::looping::on_loop(|| {
         let display = Display::connect().expect("a display");
         let _app = Running::new(&display, |_| Ping { clicked: false });
@@ -5841,30 +5845,18 @@ fn async_opener() {
             opened.await.expect("the link opened");
             finished.set(true);
         });
-        run_until("link finished", || done.get());
+        run_until("link finished and released", || {
+            done.get() && release.exists()
+        });
     })
     .unwrap();
 }
 
 #[test]
 fn open_uri_finds_the_opener_off_the_ui_thread() {
-    use std::io::Write as _;
-
-    struct PipeCleanup(std::path::PathBuf, bool);
-    impl Drop for PipeCleanup {
-        fn drop(&mut self) {
-            if !self.1 {
-                let _ = rustix::fs::open(
-                    &self.0,
-                    rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NONBLOCK,
-                    rustix::fs::Mode::empty(),
-                );
-            }
-        }
-    }
-
     let session = Session::start();
     let told = session.directory().join("opened");
+    let release = session.directory().join("release");
     let applications = session.directory().join("data/applications");
     std::fs::create_dir_all(&applications).unwrap();
     let pipe = applications.join("blocked.desktop");
@@ -5873,49 +5865,43 @@ fn open_uri_finds_the_opener_off_the_ui_thread() {
         .status()
         .expect("mkfifo runs");
     assert!(status.success(), "mkfifo failed");
-    let mut cleanup = PipeCleanup(pipe.clone(), false);
+    std::fs::write(
+        applications.join("opener.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=RegularOpener\n\
+             Exec=sh -c 'echo ok > {}' %u\n\
+             MimeType=x-scheme-handler/x-meridian-test;\n",
+            told.display()
+        ),
+    )
+    .unwrap();
 
     let mut command = session.command(std::env::current_exe().expect("the test binary"));
-    command.env(AS_ASYNC_OPENER, "x-meridian-test:link").args([
-        "--ignored",
-        "--exact",
-        "app::async_opener",
-        "--nocapture",
-        "--test-threads",
-        "1",
-    ]);
+    command
+        .env(AS_ASYNC_OPENER, "x-meridian-test:link")
+        .env(AS_ASYNC_OPENER_RELEASE, &release)
+        .args([
+            "--ignored",
+            "--exact",
+            "app::async_opener",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ]);
     let mut client = session.client(command);
     let compositor = session.compositor();
-    wait_until("red layer shown while pipe blocks", || {
+    wait_until("the app started without blocking on the FIFO", || {
+        std::fs::read_to_string(&told).is_ok_and(|text| text.trim() == "ok")
+    });
+    wait_until("red layer shown", || {
         compositor.screenshot().pixel(100, 100) == [0xFF, 0, 0]
     });
     compositor.click(100, 100);
-    wait_until("app answers click while pipe blocks", || {
+    wait_until("app answers click", || {
         compositor.screenshot().pixel(100, 100) == [0, 0xFF, 0]
     });
-
-    let mut writer = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&pipe)
-        .expect("pipe opens for writing");
-    writer
-        .write_all(
-            format!(
-                "[Desktop Entry]\nType=Application\nName=PipedOpener\n\
-                 Exec=sh -c 'echo ok > {}' %u\n\
-                 MimeType=x-scheme-handler/x-meridian-test;\n",
-                told.display()
-            )
-            .as_bytes(),
-        )
-        .expect("write desktop entry");
-    drop(writer);
-    cleanup.1 = true;
-
+    std::fs::write(&release, "done").unwrap();
     assert!(client.wait().success(), "{:?}", client.heard());
-    wait_until("the app started", || {
-        std::fs::read_to_string(&told).is_ok_and(|text| text.trim() == "ok")
-    });
 }
 
 #[derive(Clone)]
