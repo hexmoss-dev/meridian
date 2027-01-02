@@ -127,11 +127,13 @@ pub struct OutputMetadata {
 
 const EOTF_PQ: u8 = 2;
 
-/// The metadata that switches the signal to HDR10, raising mastering peak
-/// when `peak_override` exceeds the EDID peak.
+/// The metadata that switches the signal to HDR10, using `peak_override` in
+/// place of the EDID peak when set.
 pub fn metadata(info: &HdrInfo, peak_override: Option<f64>) -> OutputMetadata {
-    let effective_peak =
-        peak_override.map_or(info.peak, |override_peak| override_peak.max(info.peak));
+    let effective_peak = peak_override
+        .filter(|peak| peak.is_finite() && *peak > 0.0)
+        .unwrap_or(info.peak)
+        .max(info.black);
     let frame_level = if info.frame_average_said {
         info.frame_average.min(effective_peak)
     } else {

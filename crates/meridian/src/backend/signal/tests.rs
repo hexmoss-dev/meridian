@@ -104,7 +104,7 @@ fn hdr_requires_static_metadata_type1() {
 }
 
 #[test]
-fn metadata_uses_effective_peak_when_raised_above_edid_peak() {
+fn metadata_follows_peak_override_above_and_below_edid_peak() {
     let unsaid = HdrInfo {
         peak: 400.0,
         peak_said: false,
@@ -124,10 +124,28 @@ fn metadata_uses_effective_peak_when_raised_above_edid_peak() {
     assert_eq!(raised_said.max_cll, 375);
     assert_eq!(raised_said.max_fall, 375);
 
-    let lowered = metadata(&said, Some(300.0));
-    assert_eq!(lowered.max_mastering, 427);
-    assert_eq!(lowered.max_cll, 375);
-    assert_eq!(lowered.max_fall, 375);
+    let lowered_above_avg = metadata(&said, Some(400.0));
+    assert_eq!(lowered_above_avg.max_mastering, 400);
+    assert_eq!(lowered_above_avg.max_cll, 375);
+    assert_eq!(lowered_above_avg.max_fall, 375);
+
+    let lowered_below_avg = metadata(&said, Some(300.0));
+    assert_eq!(lowered_below_avg.max_mastering, 300);
+    assert_eq!(lowered_below_avg.max_cll, 300);
+    assert_eq!(lowered_below_avg.max_fall, 300);
+
+    for invalid in [f64::NAN, 0.0, -100.0] {
+        let fallback = metadata(&said, Some(invalid));
+        assert_eq!(fallback.max_mastering, 427);
+        assert_eq!(fallback.max_cll, 375);
+        assert_eq!(fallback.max_fall, 375);
+    }
+
+    let bright_black = HdrInfo { black: 5.0, ..said };
+    let clamped = metadata(&bright_black, Some(1.0));
+    assert_eq!(clamped.max_mastering, 5);
+    assert_eq!(clamped.max_cll, 5);
+    assert_eq!(clamped.max_fall, 5);
 }
 
 #[test]
