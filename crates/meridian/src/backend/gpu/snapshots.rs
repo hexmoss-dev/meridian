@@ -5,7 +5,7 @@ use meridian_renderer::glass::pane::Contrast;
 use meridian_vulkan::{Pixels as _, Readback, Region, Row, Texture};
 use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
 
-use super::{Gpu, glass_surfaces, warn_gpu};
+use super::{Gpu, app_glass_suppressed, glass_surfaces, warn_gpu};
 use crate::{
     control::Image,
     dmabuf::Dmabuf,
@@ -56,12 +56,17 @@ impl Gpu {
         let scale = output
             .as_ref()
             .map_or_else(|| largest_scale(shell), Output::current_scale);
-        let (has_glass, has_behind) = shell.window(id).map_or((false, false), |window| {
-            let (canvas_glass, behind) = crate::canvas::glass_presence(window.wl_surface());
-            let surface_glass = crate::glass::glass_of(window.wl_surface()).is_some();
-            (canvas_glass || surface_glass, behind)
-        });
-        let glaze_glass = shell.desktop.glass && has_glass;
+        let (has_glass, has_behind, suppressed) =
+            shell.window(id).map_or((false, false, false), |window| {
+                let (canvas_glass, behind) = crate::canvas::glass_presence(window.wl_surface());
+                let surface_glass = crate::glass::glass_of(window.wl_surface()).is_some();
+                (
+                    canvas_glass || surface_glass,
+                    behind,
+                    app_glass_suppressed(shell, window.wl_surface()),
+                )
+            });
+        let glaze_glass = shell.desktop.glass && has_glass && !suppressed;
         let (glazed, canvases) = if glaze_glass {
             let (glazed, canvases) = glass_surfaces(shell, None);
             (glazed.into_owned(), canvases.into_owned())
@@ -133,7 +138,11 @@ impl Gpu {
     /// sampling during Magic Lamp animations (falling back to start-frame
     /// desktop baking when a pane cannot use live sampling).
     pub fn glazed_snapshot(&mut self, shell: &mut Shell, id: WindowId) -> Option<Snapshot> {
-        if !shell.desktop.glass {
+        if !shell.desktop.glass
+            || shell
+                .window(id)
+                .is_some_and(|window| app_glass_suppressed(shell, window.wl_surface()))
+        {
             return self.snapshot(shell, id);
         }
         let blocked = shell.modal_child(id).is_some();
@@ -509,7 +518,11 @@ impl Gpu {
     }
 
     fn window_snapshot(&mut self, shell: &mut Shell, id: WindowId, scale: f64) -> Option<Snapshot> {
-        let snapshot = if shell.desktop.glass {
+        let glaze = shell.desktop.glass
+            && shell
+                .window(id)
+                .is_some_and(|window| !app_glass_suppressed(shell, window.wl_surface()));
+        let snapshot = if glaze {
             let (glazed, canvases) = {
                 let (glazed, canvases) = glass_surfaces(shell, None);
                 (glazed.into_owned(), canvases.into_owned())
@@ -649,7 +662,7 @@ impl Gpu {
                 defer_glass_corners: false,
             },
         );
-        if shell.desktop.glass {
+        if shell.desktop.glass && !app_glass_suppressed(shell, window.wl_surface()) {
             let (glazed, canvases) = glass_surfaces(shell, None);
             crate::render::glass::frost_alone(
                 &mut self.renderer,

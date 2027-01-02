@@ -385,6 +385,19 @@ pub fn frame(window: &WindowInfo) -> (i32, i32, i32, i32) {
     (window.x, window.y, window.width, window.height)
 }
 
+pub(crate) fn sidebar_fallback_rgb() -> [u8; 3] {
+    let look = meridian::settings::Look::default();
+    let color = meridian_style::Style::new(meridian_style::Choices {
+        scheme: meridian_style::Scheme::Light,
+        accent: look.accent,
+        surface_tint: look.surface_tint,
+        ..meridian_style::Choices::default()
+    })
+    .sidebar
+    .background;
+    [0, 1, 2].map(|i| (color[i] * 255.0).round() as u8)
+}
+
 /// Writes a PNG of straight RGBA pixels.
 pub fn write_png(path: &Path, width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) {
     let file = std::fs::File::create(path).expect("a file for the picture");

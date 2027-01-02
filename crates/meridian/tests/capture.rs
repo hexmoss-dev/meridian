@@ -648,14 +648,40 @@ fn window_capture_glazes_intra_window_glass_panes() {
         "intra-window glass pane must blur the red/blue seam in window capture: left={left_in:?}, right={right_in:?}"
     );
 
+    let expected_fallback = support::sidebar_fallback_rgb();
+
     session.change_settings(|desktop| desktop.glass = false);
     session.settle();
     let unglazed = Capture::new(session.connect(), &Source::Window("glass-app"))
         .take()
         .image();
     let left_off = unglazed.pixel(142, 100);
+    let right_off = unglazed.pixel(158, 100);
     assert!(
-        left_off[0] > 230 && left_off[2] < 10,
-        "disabling glass must skip blur in window capture, got {left_off:?}"
+        close_to(left_off, expected_fallback) && close_to(right_off, expected_fallback),
+        "disabling glass must paint opaque fallback {expected_fallback:?} in window capture: left={left_off:?}, right={right_off:?}"
+    );
+    let top_left = unglazed.pixel(142, 10);
+    let top_right = unglazed.pixel(158, 10);
+    assert!(
+        top_left[0] > 230 && top_left[2] < 10 && top_right[2] > 230 && top_right[0] < 10,
+        "unglazed area outside glass pane must stay sharp red/blue: left={top_left:?}, right={top_right:?}"
+    );
+
+    let (_other_client, other) = session.open_window(Solid::new("other", 0x202020).size(120, 120));
+    session.change_settings(|desktop| {
+        desktop.glass = true;
+        desktop.glass_apps_active_only = true;
+    });
+    session.focus(other.id);
+    session.settle();
+    let inactive = Capture::new(session.connect(), &Source::Window("glass-app"))
+        .take()
+        .image();
+    let left_inactive = inactive.pixel(142, 100);
+    let right_inactive = inactive.pixel(158, 100);
+    assert!(
+        close_to(left_inactive, expected_fallback) && close_to(right_inactive, expected_fallback),
+        "unfocused window capture with glass_apps_active_only must paint opaque fallback {expected_fallback:?}: left={left_inactive:?}, right={right_inactive:?}"
     );
 }
