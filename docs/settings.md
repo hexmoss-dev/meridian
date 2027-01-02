@@ -44,8 +44,8 @@ finds pages, subpages, and settings too.
 | Window Rules | `window-rules` | Per-app, per-title, and per-tag window rules. See [windows](windows.md#window-rules). |
 
 The kind of machine reported by the system picks defaults that differ between a
-tablet, a laptop, and a desktop: Double Tap to Wake, the power button, and lock
-delay after screen blanking. A handset counts as a tablet. Any
+tablet, a laptop, and a desktop: Double Tap to Wake and lock delay after screen
+blanking. A handset counts as a tablet. Any
 setting changed by hand keeps its value regardless of device kind. When the
 system reports the wrong kind, `meridian settings set device device-type tablet`
 (or `laptop`, `desktop`) overrides it.
@@ -168,7 +168,8 @@ them, snap layouts, the hot corner, what the overview hides and the
 titlebar buttons) and
 `workspaces` (dynamic workspaces and their number).
 A key not set follows the kind of device: a tablet enables Double Tap to Wake
-and uses a shorter lock delay after screen blanking.
+and uses a 5-second lock delay after screen blanking (desktops and laptops lock
+immediately).
 
 The rotation lock, Do Not Disturb and Airplane
 Mode, with the radios it switches back on, are flipped often and are no

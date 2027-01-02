@@ -90,6 +90,26 @@ When `Body::menu_bar` is set, `AppWindow` synthesizes the leading App menu autom
 
 When the display showing the window hosts the panel's Global Menu applet, the toolkit exports the menu bar over `meridian_app_menu_v1`, routes activations back into `App::update` while suppressing them during open modal sheets, and delegates unhandled `F10` and `Alt+<mnemonic>` keys to the panel. When no global menu host is active on that display, or when the app runs standalone under another compositor, `Body::menu_bar` collapses into submenus inside the window's toolbar menu (`⋯`) without shifting toolbar layout. Apps that use `Body::menu` or `Page::menu` without `Body::menu_bar` keep their existing `⋯` menu unchanged.
 
+## Popovers
+
+For compact controls that open beside a trigger without dimming the window, attach a popover with `WidgetLayout::popover_on_press(side, content, closed)` (or `popover_on_press_lazy` to build the content only while open and avoid per-row allocation in long lists). Wrap the content in `popover_card(...)` to get a floating `Tier::Menu` surface with menu padding, minimum width, and rounded corners.
+
+```rust,ignore
+button("Filter")
+    .popover_on_press(
+        Side::Bottom,
+        popover_card(col![
+            switch_row("Unread Only", self.unread_only, Msg::ToggleUnread),
+            switch_row("Starred", self.starred_only, Msg::ToggleStarred),
+        ]),
+        None,
+    )
+```
+
+`Side` (`Top`, `Bottom`, `Left`, `Right`) picks the preferred edge and flips to the opposite side when space runs out. Pressing an item inside, clicking outside, or pressing Escape closes a `popover_on_press` popover and sends the optional `closed` message.
+
+When popover visibility is driven directly by app state, attach `WidgetLayout::popover(side, content)` together with `.on_popover_dismissed(msg)` for outside clicks. Fine-tune placement with `.popover_align(Align)`, `.popover_offset(x, y)`, `.passive_popover()` (letting pointer input pass through), and `.on_popover_placed(|placed| ...)`.
+
 ## Banners
 
 A banner stays pinned above page content with `Page::pinned` while a condition holds, such as an offline state or a sync warning.
@@ -99,3 +119,21 @@ A banner stays pinned above page content with `Page::pinned` while a condition h
 ```
 
 The default tone uses the accent color; call `.success()`, `.warning()`, or `.error()` to pick a status tint. Add `.action(...)` for one recovery button and `.on_dismiss(...)` for a close button when the banner is optional.
+
+## Toasts
+
+Inside an `App`, raise ephemeral bottom-edge toasts through `Sender`:
+
+- `sender.toast(text)` shows a message for four seconds (paused while hovered or suspended), replacing any active toast.
+- `sender.toast_action(text, label, message)` adds one action button and stays visible for eight seconds.
+- `sender.toast_above_modal(text)` and `sender.toast_action_above_modal(text, label, message)` layer a toast above app `.modal()` overlays (such as a `lightbox` or modal view) while staying beneath built-in About and Shortcuts dialogs. Call `Body::toast_above_modal(true)` to apply that layering to all imperative toasts on a window, and `Body::toast_bottom(px)` to lift toasts clear of a floating bottom bar.
+- `sender.clear_toast()` dismisses any active toast immediately (for example on sign-out or view reset; it does nothing when no toast is shown).
+- Each imperative method has a window-targeted counterpart (`toast_on`, `toast_action_on`, `toast_above_modal_on`, `toast_action_above_modal_on`, `clear_toast_on`) taking a secondary window key or `"main"`.
+
+```rust,ignore
+self.sender.toast_action("Item archived", "Undo", Msg::UndoArchive);
+self.sender.toast_above_modal("Copied link");
+self.sender.clear_toast();
+```
+
+When a toast's lifetime belongs directly to model state (as in Part I's undo flow), build a declarative `Toast` with `toast(text, dismissed)`, chain `.action(label, pressed)` and `.timeout(duration)`, and attach it through `Body::over(...)` or `Page::over(...)`. Chain `.key(generation)` when using `.timeout(...)` so repeating identical text restarts the dismissal timer.
