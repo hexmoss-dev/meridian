@@ -218,9 +218,6 @@ fn run_commit_loop(
             hold.forget();
         }
         drop(job.kept);
-        let (count, done) = counted;
-        *count.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        done.notify_all();
         match committed {
             Ok(()) if job.notify_done => {
                 let _ = events.send(CommitEvent::Done {
@@ -237,6 +234,9 @@ fn run_commit_loop(
                 }));
             }
         }
+        let (count, done) = counted;
+        *count.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        done.notify_all();
     }
 }
 
