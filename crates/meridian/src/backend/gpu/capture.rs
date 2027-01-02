@@ -22,7 +22,7 @@ use crate::{
     dmabuf::dmabuf_of,
     geometry::{Physical, Point, Rectangle, Size, Transform},
     outputs::Output,
-    render::{self, OutputElement, Painted, glass::Panes, target::Target},
+    render::{self, OutputElement, Painted, target::Target},
     renderer,
     scene::{self, Tracker},
     shell::output_area,
@@ -807,20 +807,24 @@ impl Gpu {
         if ctx.target == sdr {
             self.sdr_capture_panes.remove(&ctx.output.name());
         }
+        if kept_out.is_none() {
+            self.blackout_capture_panes.remove(&ctx.output.name());
+        }
         for capture in captures.drain(..) {
             let shown = if let Some(kept_out) = kept_out.as_ref().filter(|_| !capture.as_shown) {
                 blacked[usize::from(capture.cursor)].get_or_insert_with(|| {
-                    let panes = &mut Panes::default();
                     let cursor = capture.cursor;
-                    self.elements_of(
-                        ctx.output,
-                        sdr,
-                        ctx.shell,
-                        ctx.now,
-                        (cursor, true),
-                        Some(kept_out),
-                        panes,
-                    )
+                    self.with_blackout_capture_panes(ctx.output, ctx.now, |gpu, panes| {
+                        gpu.elements_of(
+                            ctx.output,
+                            sdr,
+                            ctx.shell,
+                            ctx.now,
+                            (cursor, true),
+                            Some(kept_out),
+                            panes,
+                        )
+                    })
                 })
             } else if ctx.target != sdr {
                 in_sdr[usize::from(capture.cursor)].get_or_insert_with(|| {

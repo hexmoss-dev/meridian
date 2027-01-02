@@ -1883,3 +1883,95 @@ fn when_readback_ready_delivers_capture_into_memory_asynchronously() {
     let _ = stop_tx.send(());
     client.join().expect("client");
 }
+
+#[test]
+fn blackout_capture_reuses_panes_across_frames_and_clears_when_blackout_ends() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let mut harness = WaitingCaptureHarness::start(true);
+    let output = harness.output.clone();
+    let now = Instant::now();
+    {
+        let state = harness.state_mut();
+        state.shell.desktop.glass = true;
+        // Full-res Gaussian clarity allocates a dynamic per-pane glass backdrop.
+        state.shell.desktop.shell_optics.clarity = 1.0;
+        state.shell.performance.shown = true;
+        state
+            .shell
+            .performance
+            .write(&state.shell.typesetter, now, true, || {
+                crate::performance::Session {
+                    renderer: "test".to_owned(),
+                    up: Duration::ZERO,
+                    windows: 1,
+                    clients: 1,
+                }
+            });
+    }
+
+    let backdrop_count = |state: &State| -> usize {
+        state
+            .backend
+            .gpu()
+            .renderer
+            .gpu_memory()
+            .0
+            .iter()
+            .find(|holding| holding.what == "glass backdrop")
+            .map_or(0, |holding| holding.textures)
+    };
+    let completed = Arc::new(AtomicUsize::new(0));
+    let capture_frame = |state: &mut State, frame: u64| {
+        let done_count = Arc::clone(&completed);
+        let empty = crate::render::Painted::default();
+        let mut captures = vec![Capture {
+            cursor: false,
+            as_shown: false,
+            into: CaptureInto::Memory {
+                region: Rectangle::new((0, 0).into(), (4, 4).into()),
+                fourcc: DrmFourcc::Abgr8888,
+                done: Box::new(move |readback| {
+                    assert!(readback.expect("capture submitted").rgba().is_ok());
+                    done_count.fetch_add(1, Ordering::Relaxed);
+                }),
+            },
+        }];
+        state.backend.gpu_mut().hand_out(
+            &mut captures,
+            &output,
+            &RenderTarget::SDR,
+            &mut state.shell,
+            now,
+            &empty,
+            Some(frame),
+        );
+        state.backend.gpu_mut().cleanup();
+    };
+
+    let baseline = backdrop_count(harness.state());
+    for frame in 1..=2 {
+        let state = harness.state_mut();
+        capture_frame(state, frame);
+        assert_eq!(
+            backdrop_count(state),
+            baseline + 1,
+            "blackout capture frame {frame} must retain its cached glass backdrop"
+        );
+    }
+
+    // Clearing blackout evicts the cached blackout panes on the next capture.
+    let state = harness.state_mut();
+    state.shell.windows[0].prompt = false;
+    assert!(!state.shell.blacks_out(&output));
+    capture_frame(state, 3);
+    assert_eq!(
+        backdrop_count(state),
+        baseline,
+        "ending blackout must evict cached blackout capture panes"
+    );
+    assert_eq!(completed.load(Ordering::Relaxed), 3);
+}
