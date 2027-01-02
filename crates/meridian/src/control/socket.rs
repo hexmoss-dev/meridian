@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     io::{self, Read, Write},
+    net::Shutdown,
     os::unix::{
         fs::PermissionsExt as _,
         net::{UnixListener, UnixStream},
@@ -13,10 +14,13 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use calloop::{
-    Interest, LoopHandle, Mode, PostAction, RegistrationToken, channel, generic::Generic,
+    Interest, LoopHandle, Mode, PostAction, RegistrationToken, channel,
+    generic::Generic,
+    timer::{TimeoutAction, Timer},
 };
 use rustix::event::{PollFd, PollFlags, Timespec};
 use tracing::{debug, warn};
@@ -43,6 +47,12 @@ const MAX_SUBSCRIBERS: usize = 64;
 const MAX_SUBSCRIBERS_PER_CONNECTION: usize = 4;
 // Caps concurrent PNG encoder threads and in-flight full-output RGBA buffers.
 const MAX_SCREENSHOT_WORKERS: usize = 4;
+// Bounds how long a non-subscribing connection may sit idle or stalled
+// mid-line so wedged peers cannot hold MAX_CONNECTIONS slots indefinitely.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+// Caps lines executed per main-loop turn so pipelined bursts yield to
+// rendering between batches instead of starving frames.
+const MAX_LINES_PER_TURN: usize = 16;
 
 struct CountedSlot(Rc<Cell<usize>>);
 
@@ -162,11 +172,68 @@ fn accept(
     accept_with(stream, handle, connections, screenshots, peer_allowed);
 }
 
+struct ControlConnection {
+    writer: ConnectionWriter,
+    subscriptions: Rc<Cell<usize>>,
+    in_flight: Rc<Cell<usize>>,
+    screenshots: Arc<AtomicUsize>,
+    slot: Option<CountedSlot>,
+    pending: Vec<u8>,
+    // How much of `pending` is known to hold no end of line.
+    searched: usize,
+    hung_up: bool,
+    draining: bool,
+    closed: bool,
+    idle_timeout: Duration,
+    deadline: Instant,
+    read_token: Option<RegistrationToken>,
+    idle_token: Option<RegistrationToken>,
+    drain_token: Option<RegistrationToken>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainOutcome {
+    Idle,
+    More,
+    Close { kick: bool },
+}
+
+struct PendingLine {
+    line: String,
+    writer: ConnectionWriter,
+    subscriptions: Rc<Cell<usize>>,
+    in_flight: Rc<Cell<usize>>,
+    screenshots: Arc<AtomicUsize>,
+}
+
+enum LineStep {
+    Line(PendingLine),
+    Done(DrainOutcome),
+}
+
 fn accept_with(
     stream: UnixStream,
     handle: &LoopHandle<'static, State>,
     connections: &Rc<Cell<usize>>,
     screenshots: &Arc<AtomicUsize>,
+    allowed: impl FnOnce(&UnixStream) -> bool,
+) {
+    accept_with_timeout(
+        stream,
+        handle,
+        connections,
+        screenshots,
+        IDLE_TIMEOUT,
+        allowed,
+    );
+}
+
+fn accept_with_timeout(
+    stream: UnixStream,
+    handle: &LoopHandle<'static, State>,
+    connections: &Rc<Cell<usize>>,
+    screenshots: &Arc<AtomicUsize>,
+    idle_timeout: Duration,
     allowed: impl FnOnce(&UnixStream) -> bool,
 ) {
     if !allowed(&stream) {
@@ -185,67 +252,267 @@ fn accept_with(
         warn!("control connection refused: could not clone stream");
         return;
     };
-    let writer = ConnectionWriter::new(writer_stream);
-    let subscriptions = Rc::new(Cell::new(0_usize));
-    let screenshots = Arc::clone(screenshots);
-    let mut pending = Vec::new();
-    // How much of `pending` is known to hold no end of line.
-    let mut searched = 0;
-    let inserted = handle.insert_source(
+    let conn = Rc::new(RefCell::new(ControlConnection {
+        writer: ConnectionWriter::new(writer_stream),
+        subscriptions: Rc::new(Cell::new(0_usize)),
+        in_flight: Rc::new(Cell::new(0_usize)),
+        screenshots: Arc::clone(screenshots),
+        slot: Some(connection_slot),
+        pending: Vec::new(),
+        searched: 0,
+        hung_up: false,
+        draining: false,
+        closed: false,
+        idle_timeout,
+        deadline: Instant::now() + idle_timeout,
+        read_token: None,
+        idle_token: None,
+        drain_token: None,
+    }));
+    let read_conn = Rc::clone(&conn);
+    let read_token = match handle.insert_source(
         Generic::new(stream, Interest::READ, Mode::Level),
-        move |_, stream, state| {
-            let _slot = &connection_slot;
-            let mut chunk = [0; 4096];
-            let mut reader: &UnixStream = stream;
-            let mut read = 0;
-            // A client may write its requests and hang up at once, and
-            // those are still run.
-            let hung_up = loop {
-                if read >= READ_AT_A_TIME {
-                    break false;
-                }
-                match reader.read(&mut chunk) {
-                    Ok(0) => break true,
-                    Ok(count) => {
-                        pending.extend_from_slice(&chunk[..count]);
-                        read += count;
+        move |_, stream, state| Ok(on_readable(&read_conn, stream, state)),
+    ) {
+        Ok(token) => token,
+        Err(error) => {
+            warn!("control connection refused: {error}");
+            return;
+        }
+    };
+    conn.borrow_mut().read_token = Some(read_token);
+    if let Some(idle_token) = arm_idle_timer(&conn, handle, idle_timeout) {
+        conn.borrow_mut().idle_token = Some(idle_token);
+    } else {
+        close_connection(&conn, handle, true);
+    }
+}
+
+fn on_readable(
+    conn: &Rc<RefCell<ControlConnection>>,
+    stream: &UnixStream,
+    state: &mut State,
+) -> PostAction {
+    let mut chunk = [0; 4096];
+    let mut reader: &UnixStream = stream;
+    let mut read = 0;
+    // A client may write its requests and hang up at once, and those are still run.
+    let hung_up = loop {
+        if read >= READ_AT_A_TIME {
+            break false;
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => break true,
+            Ok(count) => {
+                conn.borrow_mut().pending.extend_from_slice(&chunk[..count]);
+                read += count;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break false,
+            Err(_) => break true,
+        }
+    };
+    if hung_up {
+        conn.borrow_mut().hung_up = true;
+    }
+    match drain_turn(conn, state) {
+        DrainOutcome::Idle => PostAction::Continue,
+        DrainOutcome::More => {
+            if schedule_drain(conn, &state.loop_handle) {
+                PostAction::Disable
+            } else {
+                conn.borrow_mut().read_token = None;
+                close_connection(conn, &state.loop_handle, true);
+                PostAction::Remove
+            }
+        }
+        DrainOutcome::Close { kick } => {
+            conn.borrow_mut().read_token = None;
+            close_connection(conn, &state.loop_handle, kick);
+            PostAction::Remove
+        }
+    }
+}
+
+fn unfinished_outcome(state: &mut ControlConnection) -> DrainOutcome {
+    state.searched = state.pending.len();
+    if state.pending.len() > MAX_LINE {
+        warn!(
+            "control connection closed: a request over {MAX_LINE} bytes, {} so far",
+            state.pending.len()
+        );
+        return DrainOutcome::Close { kick: true };
+    }
+    if state.hung_up {
+        DrainOutcome::Close { kick: false }
+    } else {
+        DrainOutcome::Idle
+    }
+}
+
+fn next_pending_line(conn: &Rc<RefCell<ControlConnection>>) -> LineStep {
+    let mut state = conn.borrow_mut();
+    if state.closed {
+        return LineStep::Done(DrainOutcome::Close { kick: false });
+    }
+    if let Some(end) = state.pending[state.searched..]
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map(|at| state.searched + at)
+    {
+        state.searched = 0;
+        if end > MAX_LINE {
+            warn!("control connection closed: a request over {MAX_LINE} bytes ({end})");
+            return LineStep::Done(DrainOutcome::Close { kick: true });
+        }
+        let raw: Vec<u8> = state.pending.drain(..=end).collect();
+        let line = String::from_utf8_lossy(&raw[..end]).into_owned();
+        state.deadline = Instant::now() + state.idle_timeout;
+        return LineStep::Line(PendingLine {
+            line,
+            writer: state.writer.clone(),
+            subscriptions: Rc::clone(&state.subscriptions),
+            in_flight: Rc::clone(&state.in_flight),
+            screenshots: Arc::clone(&state.screenshots),
+        });
+    }
+    LineStep::Done(unfinished_outcome(&mut state))
+}
+
+fn drain_turn(conn: &Rc<RefCell<ControlConnection>>, state: &mut State) -> DrainOutcome {
+    for _ in 0..MAX_LINES_PER_TURN {
+        match next_pending_line(conn) {
+            LineStep::Line(next) => {
+                debug!(request = next.line.as_str(), "control");
+                run_line(
+                    state,
+                    &next.line,
+                    &next.writer,
+                    &next.subscriptions,
+                    &next.in_flight,
+                    &next.screenshots,
+                );
+            }
+            LineStep::Done(outcome) => return outcome,
+        }
+    }
+    let mut inner = conn.borrow_mut();
+    if inner.closed {
+        return DrainOutcome::Close { kick: false };
+    }
+    if inner.pending[inner.searched..].contains(&b'\n') {
+        return DrainOutcome::More;
+    }
+    unfinished_outcome(&mut inner)
+}
+
+fn schedule_drain(
+    conn: &Rc<RefCell<ControlConnection>>,
+    handle: &LoopHandle<'static, State>,
+) -> bool {
+    let drain_conn = Rc::clone(conn);
+    let Ok(token) =
+        handle.insert_source(Timer::immediate(), move |_, (), state| {
+            match drain_turn(&drain_conn, state) {
+                DrainOutcome::More => TimeoutAction::ToDuration(Duration::ZERO),
+                DrainOutcome::Idle => {
+                    let read_token = {
+                        let mut inner = drain_conn.borrow_mut();
+                        inner.draining = false;
+                        inner.drain_token = None;
+                        inner.read_token
+                    };
+                    if let Some(token) = read_token
+                        && let Err(error) = state.loop_handle.enable(&token)
+                    {
+                        warn!("control connection closed: could not re-enable reads: {error}");
+                        close_connection(&drain_conn, &state.loop_handle, true);
                     }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break false,
-                    Err(_) => break true,
+                    TimeoutAction::Drop
+                }
+                DrainOutcome::Close { kick } => {
+                    drain_conn.borrow_mut().drain_token = None;
+                    close_connection(&drain_conn, &state.loop_handle, kick);
+                    TimeoutAction::Drop
+                }
+            }
+        })
+    else {
+        warn!("control connection closed: could not schedule line drain");
+        return false;
+    };
+    let mut inner = conn.borrow_mut();
+    inner.draining = true;
+    inner.drain_token = Some(token);
+    true
+}
+
+fn arm_idle_timer(
+    conn: &Rc<RefCell<ControlConnection>>,
+    handle: &LoopHandle<'static, State>,
+    idle_timeout: Duration,
+) -> Option<RegistrationToken> {
+    let idle_conn = Rc::clone(conn);
+    handle
+        .insert_source(Timer::from_duration(idle_timeout), move |now, (), state| {
+            let action = {
+                let mut inner = idle_conn.borrow_mut();
+                if inner.closed || inner.subscriptions.get() > 0 {
+                    inner.idle_token = None;
+                    Some(TimeoutAction::Drop)
+                } else if inner.draining || (inner.in_flight.get() > 0 && inner.pending.is_empty())
+                {
+                    inner.deadline = now + inner.idle_timeout;
+                    Some(TimeoutAction::ToInstant(inner.deadline))
+                } else if inner.deadline > now {
+                    Some(TimeoutAction::ToInstant(inner.deadline))
+                } else {
+                    inner.idle_token = None;
+                    None
                 }
             };
-            while let Some(end) = pending[searched..]
-                .iter()
-                .position(|&byte| byte == b'\n')
-                .map(|at| searched + at)
-            {
-                searched = 0;
-                if end > MAX_LINE {
-                    warn!("control connection closed: a request over {MAX_LINE} bytes ({end})");
-                    return Ok(PostAction::Remove);
-                }
-                let line: Vec<u8> = pending.drain(..=end).collect();
-                let line = String::from_utf8_lossy(&line[..end]).into_owned();
-                debug!(request = line.as_str(), "control");
-                run_line(state, &line, reader, &writer, &subscriptions, &screenshots);
+            if let Some(action) = action {
+                return action;
             }
-            searched = pending.len();
-            if pending.len() > MAX_LINE {
-                warn!(
-                    "control connection closed: a request over {MAX_LINE} bytes, {} so far",
-                    pending.len()
-                );
-                return Ok(PostAction::Remove);
-            }
-            Ok(if hung_up {
-                PostAction::Remove
-            } else {
-                PostAction::Continue
-            })
-        },
-    );
-    if let Err(error) = inserted {
-        warn!("control connection refused: {error}");
+            warn!("control connection closed: idle or incomplete request timed out");
+            close_connection(&idle_conn, &state.loop_handle, true);
+            TimeoutAction::Drop
+        })
+        .inspect_err(|error| warn!("control connection refused: {error}"))
+        .ok()
+}
+
+fn close_connection(
+    conn: &Rc<RefCell<ControlConnection>>,
+    handle: &LoopHandle<'static, State>,
+    kick: bool,
+) {
+    let (read_token, idle_token, drain_token, writer) = {
+        let mut inner = conn.borrow_mut();
+        if inner.closed {
+            return;
+        }
+        inner.closed = true;
+        inner.draining = false;
+        inner.pending.clear();
+        inner.slot = None;
+        (
+            inner.read_token.take(),
+            inner.idle_token.take(),
+            inner.drain_token.take(),
+            kick.then(|| inner.writer.clone()),
+        )
+    };
+    if let Some(token) = read_token {
+        handle.remove(token);
+    }
+    if let Some(token) = idle_token {
+        handle.remove(token);
+    }
+    if let Some(token) = drain_token {
+        handle.remove(token);
+    }
+    if let Some(writer) = writer {
+        writer.close();
     }
 }
 
@@ -344,6 +611,17 @@ impl ConnectionWriter {
             queue: WriteQueue::default(),
             flushing: false,
         })))
+    }
+
+    fn try_clone_stream(&self) -> io::Result<UnixStream> {
+        self.0.borrow().stream.try_clone()
+    }
+
+    fn close(&self) {
+        let mut outbound = self.0.borrow_mut();
+        outbound.queue.closed = true;
+        outbound.queue.buf.clear();
+        let _ = outbound.stream.shutdown(Shutdown::Both);
     }
 
     fn is_open(&self) -> bool {
@@ -559,6 +837,7 @@ fn spawn_screenshot(
     reply_writer: &ConnectionWriter,
     loop_handle: &LoopHandle<'static, State>,
     screenshots: &Arc<AtomicUsize>,
+    in_flight: Option<CountedSlot>,
 ) {
     let text::Png { path, small } = png;
     start_screenshot_job(
@@ -566,11 +845,13 @@ fn spawn_screenshot(
         loop_handle,
         screenshots,
         |rx, writer_for_reply| {
+            let mut in_flight = in_flight;
             loop_handle
                 .insert_source(rx, move |event, (), state| {
                     if let channel::Event::Msg(answer) = event {
                         writer_for_reply.send(&answer, &state.loop_handle);
                     }
+                    drop(in_flight.take());
                 })
                 .ok()
         },
@@ -596,12 +877,51 @@ fn spawn_screenshot(
     );
 }
 
+fn dispatch_final_request(
+    state: &mut State,
+    request: super::Request,
+    png: Option<text::Png>,
+    writer: &ConnectionWriter,
+    in_flight: &Rc<Cell<usize>>,
+    screenshots: &Arc<AtomicUsize>,
+) {
+    let Ok(peer) = writer.try_clone_stream() else {
+        return;
+    };
+    let reply_writer = writer.clone();
+    let loop_handle = state.loop_handle.clone();
+    let screenshots = Arc::clone(screenshots);
+    let reply_slot = CountedSlot::try_acquire(in_flight, usize::MAX);
+    state.handle_request(
+        request,
+        Reply::on(peer, move |response| match (response, png) {
+            // Encoding a picture of a large display takes long
+            // enough to hold everything else up.
+            (Response::Screenshot { image, frame }, Some(png)) => {
+                spawn_screenshot(
+                    image,
+                    frame,
+                    png,
+                    &reply_writer,
+                    &loop_handle,
+                    &screenshots,
+                    reply_slot,
+                );
+            }
+            (response, _) => {
+                drop(reply_slot);
+                reply_writer.send(&text::encode(&response), &loop_handle);
+            }
+        }),
+    );
+}
+
 fn run_line(
     state: &mut State,
     line: &str,
-    asker: &UnixStream,
     writer: &ConnectionWriter,
     subscriptions: &Rc<Cell<usize>>,
+    in_flight: &Rc<Cell<usize>>,
     screenshots: &Arc<AtomicUsize>,
 ) {
     let line = line.replace(text::NEWLINE, "\n");
@@ -621,33 +941,14 @@ fn run_line(
             return;
         }
     };
-    let png = line.png;
+    let mut png = line.png;
     let mut requests = line.requests.into_iter().peekable();
     while let Some(request) = requests.next() {
         if requests.peek().is_some() {
             state.handle_request(request, Reply::new(|_| {}));
-            continue;
+        } else {
+            dispatch_final_request(state, request, png.take(), writer, in_flight, screenshots);
         }
-        let png = png.clone();
-        let Ok(peer) = asker.try_clone() else {
-            return;
-        };
-        let reply_writer = writer.clone();
-        let loop_handle = state.loop_handle.clone();
-        let screenshots = Arc::clone(screenshots);
-        state.handle_request(
-            request,
-            Reply::on(peer, move |response| match (response, png) {
-                // Encoding a picture of a large display takes long
-                // enough to hold everything else up.
-                (Response::Screenshot { image, frame }, Some(png)) => {
-                    spawn_screenshot(image, frame, png, &reply_writer, &loop_handle, &screenshots);
-                }
-                (response, _) => {
-                    reply_writer.send(&text::encode(&response), &loop_handle);
-                }
-            }),
-        );
     }
 }
 

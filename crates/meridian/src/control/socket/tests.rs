@@ -131,36 +131,45 @@ fn dispatch_rounds(
     }
 }
 
+fn drain_client_now(stream: &mut UnixStream) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut buf = [0_u8; 4096];
+    let mut closed = false;
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => {
+                closed = true;
+                break;
+            }
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
+                ) =>
+            {
+                closed = true;
+                break;
+            }
+            Err(error) => panic!("read failed: {error}"),
+        }
+    }
+    (out, closed)
+}
+
 fn read_available(
     stream: &mut UnixStream,
     event_loop: &mut calloop::EventLoop<'static, State>,
     state: &mut State,
 ) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
-    let mut buf = [0_u8; 4096];
     let mut closed = false;
     for _ in 0..20 {
         dispatch_rounds(event_loop, state, 1);
-        loop {
-            match stream.read(&mut buf) {
-                Ok(0) => {
-                    closed = true;
-                    break;
-                }
-                Ok(n) => out.extend_from_slice(&buf[..n]),
-                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
-                    ) =>
-                {
-                    closed = true;
-                    break;
-                }
-                Err(error) => panic!("read failed: {error}"),
-            }
-        }
+        let (chunk, chunk_closed) = drain_client_now(stream);
+        out.extend_from_slice(&chunk);
+        closed |= chunk_closed;
         if closed || out.ends_with(b"\n") {
             break;
         }
@@ -418,4 +427,111 @@ fn peer_gate_rejects_mismatched_uid_and_sandboxed_peers_and_closes_stream() {
         "rejected peer must close without reply, got {result:?}"
     );
     assert_eq!(reply, b"");
+}
+
+#[test]
+fn stalled_partial_line_connections_time_out_and_release_slots() {
+    let (mut event_loop, mut state) = test_state();
+    let handle = event_loop.handle();
+    let connections = Rc::new(Cell::new(0_usize));
+    let screenshots = Arc::new(AtomicUsize::new(0));
+    let timeout = std::time::Duration::from_millis(60);
+
+    let mut stalled = Vec::new();
+    for index in 0..MAX_CONNECTIONS {
+        let (server, mut client) = UnixStream::pair().expect("socket pair");
+        client.set_nonblocking(true).expect("nonblocking");
+        if index % 2 == 0 {
+            client.write_all(b"window").expect("partial line");
+        }
+        accept_with_timeout(server, &handle, &connections, &screenshots, timeout, |_| {
+            true
+        });
+        stalled.push(client);
+    }
+    dispatch_rounds(&mut event_loop, &mut state, 2);
+    assert_eq!(connections.get(), MAX_CONNECTIONS);
+
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    dispatch_rounds(&mut event_loop, &mut state, 4);
+    assert_eq!(
+        connections.get(),
+        0,
+        "stalled idle/partial-line connections must time out and release slots"
+    );
+    for client in &mut stalled {
+        let (_, closed) = drain_client_now(client);
+        assert!(closed, "timed-out client socket must be closed");
+    }
+}
+
+#[test]
+fn event_subscriber_stays_open_past_idle_timeout() {
+    let (mut event_loop, mut state) = test_state();
+    let handle = event_loop.handle();
+    let connections = Rc::new(Cell::new(0_usize));
+    let screenshots = Arc::new(AtomicUsize::new(0));
+    let timeout = std::time::Duration::from_millis(60);
+
+    let (server, mut client) = UnixStream::pair().expect("socket pair");
+    client.set_nonblocking(true).expect("nonblocking");
+    accept_with_timeout(server, &handle, &connections, &screenshots, timeout, |_| {
+        true
+    });
+    client.write_all(b"event window\n").expect("subscribe");
+    let (reply, closed) = read_available(&mut client, &mut event_loop, &mut state);
+    assert!(!closed && String::from_utf8_lossy(&reply).contains("\"ok\":true"));
+
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    dispatch_rounds(&mut event_loop, &mut state, 4);
+    let (_, sub_closed) = drain_client_now(&mut client);
+    assert!(
+        !sub_closed,
+        "active subscriber must stay connected past idle timeout"
+    );
+    assert_eq!(connections.get(), 1);
+}
+
+#[test]
+fn pipelined_burst_caps_lines_per_turn_and_drains_remaining_lines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("control.sock");
+    let (mut event_loop, mut state) = test_state();
+    let _socket = ControlSocket::listen(&path, &event_loop.handle()).expect("listen");
+
+    let mut client = UnixStream::connect(&path).expect("connect");
+    client.set_nonblocking(true).expect("nonblocking");
+    dispatch_rounds(&mut event_loop, &mut state, 2);
+
+    let total = MAX_LINES_PER_TURN * 2 + 8;
+    let payload = "version\n".repeat(total);
+    client.write_all(payload.as_bytes()).expect("write burst");
+
+    // One event-loop turn must execute at most MAX_LINES_PER_TURN commands.
+    event_loop
+        .dispatch(Some(std::time::Duration::from_millis(10)), &mut state)
+        .expect("single turn");
+    let (first_chunk, closed) = drain_client_now(&mut client);
+    assert!(!closed, "connection must stay open while draining burst");
+    let first_lines = first_chunk.split(|&b| b == b'\n').count().saturating_sub(1);
+    assert_eq!(
+        first_lines, MAX_LINES_PER_TURN,
+        "one turn must process exactly MAX_LINES_PER_TURN lines, got {first_lines}"
+    );
+
+    let mut all = first_chunk;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while all.split(|&b| b == b'\n').count().saturating_sub(1) < total {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out draining remaining lines"
+        );
+        dispatch_rounds(&mut event_loop, &mut state, 1);
+        let (more, _) = drain_client_now(&mut client);
+        all.extend_from_slice(&more);
+    }
+    let text = String::from_utf8_lossy(&all);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), total);
+    assert!(lines.iter().all(|line| line.contains("\"ok\":true")));
 }
