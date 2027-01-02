@@ -37,6 +37,11 @@ fn mixed(color: [u8; 3]) -> bool {
     color[0] > 0x40 && color[2] > 0x60 && color.iter().zip(red).any(|(&a, b)| a.abs_diff(b) > 20)
 }
 
+fn blend_over(tint: [f32; 4], base: [u8; 3]) -> [u8; 3] {
+    let alpha = tint[3];
+    [0, 1, 2].map(|i| (tint[i] * alpha * 255.0 + f32::from(base[i]) * (1.0 - alpha)).round() as u8)
+}
+
 fn pane(painted: &mut Painted, at: (f32, f32), radii: [f32; 4], contrast: Contrast) {
     let id = NodeId(NonZeroU32::new(1).unwrap());
     let size = if at == (0.0, 0.0) {
@@ -1713,7 +1718,8 @@ fn window_snapshot_alone_respects_disabled_glass_and_active_only_filter() {
         .find(|w| w.app_id == "alone-glass-parity")
         .unwrap();
 
-    // When desktop glass is disabled, Shot::WindowAlone must not frost the glass pill.
+    // When desktop glass is disabled, Shot::WindowAlone paints the opaque theme fallback.
+    let expected_fallback = support::sidebar_fallback_rgb();
     behind.session.change_settings(|desktop| {
         desktop.glass = false;
     });
@@ -1724,12 +1730,12 @@ fn window_snapshot_alone_respects_disabled_glass_and_active_only_filter() {
     let off_red = off.pixel(off_left + 356, off_top + 150);
     let off_blue = off.pixel(off_left + 364, off_top + 150);
     assert!(
-        off_red[0] > 200 && off_red[2] < 45 && off_blue[2] > 200 && off_blue[0] < 45,
-        "WindowAlone with desktop.glass=false must stay unblurred across red/blue seam: red={off_red:02x?}, blue={off_blue:02x?}"
+        close_to(off_red, expected_fallback) && close_to(off_blue, expected_fallback),
+        "WindowAlone with desktop.glass=false must paint opaque fallback {expected_fallback:02x?}: left={off_red:02x?}, right={off_blue:02x?}"
     );
 
     // When glass_apps_active_only is enabled and another window is focused,
-    // Shot::WindowAlone on the unfocused window must also skip frosting.
+    // Shot::WindowAlone on the unfocused window must also paint the opaque theme fallback.
     let (_other_client, other) = behind
         .session
         .open_window(Solid::new("other", 0x202020).size(120, 120));
@@ -1745,11 +1751,8 @@ fn window_snapshot_alone_respects_disabled_glass_and_active_only_filter() {
     let inactive_red = inactive.pixel(inactive_left + 356, inactive_top + 150);
     let inactive_blue = inactive.pixel(inactive_left + 364, inactive_top + 150);
     assert!(
-        inactive_red[0] > 200
-            && inactive_red[2] < 45
-            && inactive_blue[2] > 200
-            && inactive_blue[0] < 45,
-        "WindowAlone on unfocused window with glass_apps_active_only must stay unblurred: red={inactive_red:02x?}, blue={inactive_blue:02x?}"
+        close_to(inactive_red, expected_fallback) && close_to(inactive_blue, expected_fallback),
+        "WindowAlone on unfocused window with glass_apps_active_only must paint opaque fallback {expected_fallback:02x?}: left={inactive_red:02x?}, right={inactive_blue:02x?}"
     );
 }
 
@@ -1865,16 +1868,24 @@ fn disabling_glass_skips_client_blur_and_releases_backdrops_immediately() {
         .session
         .change_settings(|desktop| desktop.glass = false);
     behind.session.settle();
+    let expected_fallback = support::sidebar_fallback_rgb();
     let without_glass = behind.session.screenshot();
-    assert_eq!(
+    assert!(
+        close_to(without_glass.pixel(398, 250), expected_fallback)
+            && close_to(without_glass.pixel(403, 250), expected_fallback),
+        "client glass pane must paint opaque fallback {expected_fallback:02x?} when desktop.glass is off: left={:02x?}, right={:02x?}",
         without_glass.pixel(398, 250),
+        without_glass.pixel(403, 250)
+    );
+    assert_eq!(
         without_glass.pixel(398, 100),
-        "client glass must not blur across the edge when desktop.glass is off"
+        with_glass.pixel(398, 100),
+        "left background outside the glass pane must stay unchanged when desktop.glass is off"
     );
     assert!(
-        close_to(without_glass.pixel(403, 250), rgb(BLUE)),
-        "right half must stay sharp blue when desktop.glass is off: {:02x?}",
-        without_glass.pixel(403, 250)
+        close_to(without_glass.pixel(403, 100), rgb(BLUE)),
+        "right background outside the glass pane must stay sharp blue when desktop.glass is off: {:02x?}",
+        without_glass.pixel(403, 100)
     );
 }
 
@@ -1959,32 +1970,38 @@ fn glass_apps_active_only_suppresses_unfocused_window_glass() {
     session.settle();
 
     // Right window is focused: its glass blurs the red/blue seam at x=520+150=670,
-    // while left window is unfocused and suppresses app glass so its seam stays sharp.
+    // while left window is unfocused and paints the opaque theme fallback.
+    let expected_fallback = support::sidebar_fallback_rgb();
     let shot_right = session.screenshot();
     assert!(
-        mixed(shot_right.pixel(668, 240)),
+        mixed(shot_right.pixel(668, 240))
+            && !close_to(shot_right.pixel(668, 240), expected_fallback),
         "focused app window must render live frosted glass: {:02x?}",
         shot_right.pixel(668, 240)
     );
     assert!(
-        !mixed(shot_right.pixel(208, 240)),
-        "unfocused app window must suppress app glass when apps_active_only is on: {:02x?}",
-        shot_right.pixel(208, 240)
+        close_to(shot_right.pixel(208, 240), expected_fallback)
+            && close_to(shot_right.pixel(212, 240), expected_fallback),
+        "unfocused app window must paint opaque fallback {expected_fallback:02x?} when apps_active_only is on: left={:02x?}, right={:02x?}",
+        shot_right.pixel(208, 240),
+        shot_right.pixel(212, 240)
     );
 
-    // Switching focus to left immediately swaps glass from right to left.
+    // Switching focus to left immediately swaps live glass and opaque fallback.
     session.focus(left_info.id);
     session.settle();
     let shot_left = session.screenshot();
     assert!(
-        mixed(shot_left.pixel(208, 240)),
+        mixed(shot_left.pixel(208, 240)) && !close_to(shot_left.pixel(208, 240), expected_fallback),
         "newly focused app window must render live frosted glass: {:02x?}",
         shot_left.pixel(208, 240)
     );
     assert!(
-        !mixed(shot_left.pixel(668, 240)),
-        "newly unfocused app window must suppress app glass immediately: {:02x?}",
-        shot_left.pixel(668, 240)
+        close_to(shot_left.pixel(668, 240), expected_fallback)
+            && close_to(shot_left.pixel(672, 240), expected_fallback),
+        "newly unfocused app window must paint opaque fallback {expected_fallback:02x?} immediately: left={:02x?}, right={:02x?}",
+        shot_left.pixel(668, 240),
+        shot_left.pixel(672, 240)
     );
 }
 
@@ -2160,13 +2177,17 @@ fn behind_window_sidebar_over_wallpaper_uses_live_blur_and_switches_to_lower_win
         "moving lower window away must restore identical wallpaper glass: before={wp_px:?} after={restored:?}"
     );
 
-    // Disabling glass drops cached wallpaper pyramid cleanly and restores when re-enabled.
+    // Disabling glass drops cached wallpaper pyramid cleanly, paints the fused
+    // opaque theme fallback uniformly across the gradient, and restores on re-enable.
     session.change_settings(|desktop| desktop.glass = false);
     session.settle();
-    let flat_px = session.screenshot().pixel(400, 240);
+    let expected_flat = blend_over([0.12, 0.14, 0.18, 0.25], support::sidebar_fallback_rgb());
+    let flat_shot = session.screenshot();
+    let flat_left = flat_shot.pixel(340, 240);
+    let flat_mid = flat_shot.pixel(400, 240);
     assert!(
-        flat_px[0] < 60 && flat_px[2] < 70,
-        "disabling glass must show opaque sidebar floor: {flat_px:?}"
+        close_to(flat_left, expected_flat) && close_to(flat_mid, expected_flat),
+        "disabling glass must show uniform fused opaque fallback {expected_flat:?}: left={flat_left:?}, mid={flat_mid:?}"
     );
     session.change_settings(|desktop| desktop.glass = true);
     session.settle();
