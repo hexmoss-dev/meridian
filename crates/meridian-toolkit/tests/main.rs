@@ -7,6 +7,7 @@ mod driving;
 mod dynamic_glass;
 mod entry;
 mod files;
+mod global_shortcuts;
 mod hig;
 mod inline_submenu;
 mod levels;
