@@ -14,7 +14,7 @@ mod picture;
 mod sounds;
 mod streamed;
 
-use std::process::ExitCode;
+use std::{cell::Cell, process::ExitCode, rc::Rc};
 
 use futures_util::StreamExt;
 use zbus::{
@@ -39,9 +39,19 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    meridian_loop::spawn(async {
-        if let Err(error) = serve().await {
-            tracing::warn!("not on the bus: {error}");
+    let failed = Rc::new(Cell::new(false));
+    let exit_failed = Rc::clone(&failed);
+    meridian_loop::spawn(async move {
+        match serve().await {
+            Ok(()) => {}
+            Err(zbus::Error::NameTaken) => {
+                tracing::info!("{NAME} is already served");
+                exit_failed.set(true);
+            }
+            Err(error) => {
+                tracing::warn!("not on the bus: {error}");
+                exit_failed.set(true);
+            }
         }
         meridian_loop::quit();
     });
@@ -49,7 +59,11 @@ fn main() -> ExitCode {
         tracing::error!("the main loop failed: {error}");
         return ExitCode::FAILURE;
     }
-    ExitCode::SUCCESS
+    if failed.get() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 async fn serve() -> zbus::Result<()> {
@@ -71,10 +85,7 @@ async fn serve() -> zbus::Result<()> {
         .await;
     match reply {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
-        Ok(_) | Err(zbus::Error::NameTaken) => {
-            tracing::info!("{NAME} is already served");
-            return Ok(());
-        }
+        Ok(_) | Err(zbus::Error::NameTaken) => return Err(zbus::Error::NameTaken),
         Err(error) => return Err(error),
     }
     let mut heart = meridian_watchdog::Heart::start();
