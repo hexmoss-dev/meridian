@@ -156,18 +156,27 @@ fn a_maximized_window_is_round_in_the_overview() {
 }
 
 #[test]
-fn a_window_in_a_desktop_card_keeps_its_own_corners() {
+fn a_window_in_the_overview_keeps_its_own_corners() {
     let overview = Overview::start(false);
-    let red = overview.window("red").id;
+    let red = overview.window("red");
     overview.open();
-    let place = overview.place(red);
+    let place = overview.place(red.id);
     let shot = overview.session.screenshot();
-    // Inside a corner a fifth as round as a card's, outside a card's.
-    let (x, y) = (place.x + 4, place.y + place.height - 5);
+    let scale = f64::from(place.width) / f64::from(red.width);
+    let radius = 15.0 * scale;
+    let inset = (radius * (1.0 - std::f64::consts::FRAC_1_SQRT_2)).ceil() as i32 + 2;
+    let (x, y) = (place.x + inset, place.y + place.height - 1 - inset);
     assert!(
         close_to(shot.pixel(x, y), rgb(WINDOWS[0].1)),
-        "{:?} at {x}, {y}",
+        "{:?} at {x}, {y} (place={place:?}, scale={scale})",
         shot.pixel(x, y)
+    );
+    assert!(
+        !close_to(
+            shot.pixel(place.x, place.y + place.height - 1),
+            rgb(WINDOWS[0].1)
+        ),
+        "corner was not rounded"
     );
 }
 
@@ -328,6 +337,11 @@ fn titles_stay_whole_at_the_start_of_windows_shown_smaller() {
     let (first, last) = red_title(&overview.session.screenshot(), (red.x, red.y, red.width));
     let (padding, written) = (first - red.x, last - first);
     overview.open();
+    // Selected, it would be drawn lifted off its place.
+    if overview.shown(None).selected == Some(red.id) {
+        overview.key("Right");
+        overview.session.settle();
+    }
     let place = overview.place(red.id);
     assert!(place.width * 10 < red.width * 9, "{place:?} is not smaller");
     let scale = f64::from(place.width) / f64::from(red.width);
@@ -1298,89 +1312,8 @@ fn with_reduced_motion_the_windows_fade_in_at_their_places_in_the_overview() {
     );
 }
 
-const BACKDROP: [u8; 3] = [0xee, 0xee, 0xee];
-const DARK_BACKDROP: [u8; 3] = [0x1b, 0x1b, 0x1b];
-
-fn card_of(shot: &meridian::control::Image) -> (i32, i32, i32, i32) {
-    let (width, height) = (shot.width.cast_signed(), shot.height.cast_signed());
-    let shows = |x, y| !close_to(shot.pixel(x, y), BACKDROP);
-    let across = |y: i32| {
-        let xs: Vec<i32> = (0..width).filter(|&x| shows(x, y)).collect();
-        (xs[0], xs[xs.len() - 1] + 1)
-    };
-    let down = |x: i32| {
-        let ys: Vec<i32> = (0..height).filter(|&y| shows(x, y)).collect();
-        (ys[0], ys[ys.len() - 1] + 1)
-    };
-    let (left, right) = across(height / 2);
-    // The strip is above the card, apart from it.
-    let (top, bottom) = down(width / 2 + 40);
-    (left, top, right, bottom)
-}
-
-#[test]
-fn the_windows_are_spread_inside_a_card_of_the_wallpaper() {
-    let overview = Overview::configured(|config| {
-        config.desktop.workspaces = WorkspaceCount::Fixed(1);
-    });
-    overview.open();
-    let shot = overview.session.screenshot();
-    let (left, top, right, bottom) = card_of(&shot);
-    let (width, height) = overview.session.size;
-    assert!(left > 40 && right < width - 40, "{left}..{right}");
-    assert!(top > 20 && bottom < height - 20, "{top}..{bottom}");
-    for place in overview.shown(None).places {
-        assert!(
-            place.x >= left
-                && place.y >= top
-                && place.x + place.width <= right
-                && place.y + place.height <= bottom,
-            "{place:?} is not inside the card {left},{top} to {right},{bottom}"
-        );
-    }
-    assert!(close_to(
-        shot.pixel(left + 30, top + 30),
-        support::BACKGROUND
-    ));
-}
-
-#[test]
-fn the_card_is_round_at_its_corners() {
-    let overview = Overview::configured(|config| {
-        config.desktop.workspaces = WorkspaceCount::Fixed(1);
-    });
-    overview.open();
-    let shot = overview.session.screenshot();
-    let (left, top, _, _) = card_of(&shot);
-    assert!(close_to(shot.pixel(left + 1, top + 1), BACKDROP));
-    assert!(close_to(
-        shot.pixel(left + 30, top + 30),
-        support::BACKGROUND
-    ));
-}
-
-#[test]
-fn the_strip_shows_only_with_more_than_one_workspace() {
-    let picture_at = |workspaces: WorkspaceCount| {
-        let overview = Overview::configured(|config| config.desktop.workspaces = workspaces);
-        overview.open();
-        let shot = overview.session.screenshot();
-        // Between the two pictures the strip would have, in the middle.
-        (
-            shot.pixel(480, 60),
-            overview
-                .shown(None)
-                .places
-                .iter()
-                .map(|place| place.y)
-                .min(),
-        )
-    };
-    let (alone, alone_top) = picture_at(WorkspaceCount::Fixed(1));
-    let (several, several_top) = picture_at(WorkspaceCount::Fixed(2));
-    assert!(close_to(alone, support::BACKGROUND), "{alone:02x?}");
-    assert!(close_to(several, BACKDROP), "{several:02x?}");
-    assert!(alone_top < several_top);
+fn dark_scrim_background() -> [u8; 3] {
+    support::BACKGROUND.map(|c| (f64::from(c) * 0.6).round() as u8)
 }
 
 fn light_frosted_background() -> [u8; 3] {
@@ -1394,56 +1327,143 @@ fn light_frosted_background() -> [u8; 3] {
     ]
 }
 
-#[test]
-fn glass_shows_the_wallpaper_blurred_and_dimmed_behind_the_card() {
-    let behind = |dark: bool, glass: bool| {
-        let overview = Overview::configured(|config| {
-            config.desktop.workspaces = WorkspaceCount::Fixed(1);
-            config.desktop.look.dark = dark;
-            config.desktop.glass = glass;
-        });
-        overview.open();
-        overview.session.screenshot().pixel(10, 320)
-    };
-    assert!(close_to(behind(true, false), DARK_BACKDROP));
-    let dimmed = f64::from(support::BACKGROUND[0]) * 0.6;
-    let dark_frosted = behind(true, true);
-    assert!(
-        dark_frosted
-            .iter()
-            .all(|&channel| (f64::from(channel) - dimmed).abs() <= 4.0),
-        "{dark_frosted:02x?} is not the wallpaper dimmed to {dimmed}"
-    );
-    assert!(close_to(behind(false, false), BACKDROP));
-    let expected_light = light_frosted_background();
-    let light_frosted = behind(false, true);
-    assert!(
-        close_to(light_frosted, expected_light),
-        "{light_frosted:02x?} is not the wallpaper frosted to {expected_light:02x?}"
-    );
+fn between_colors(pixel: [u8; 3], a: [u8; 3], b: [u8; 3]) -> bool {
+    pixel.iter().enumerate().all(|(i, &ch)| {
+        let lo = a[i].min(b[i]);
+        let hi = a[i].max(b[i]);
+        ch >= lo && ch <= hi
+    }) && pixel.iter().zip(a).any(|(&p, c)| p.abs_diff(c) >= 2)
+        && pixel.iter().zip(b).any(|(&p, c)| p.abs_diff(c) >= 2)
+}
 
-    let behind_shell_dark = |glass: bool| {
-        let overview = Overview::configured(|config| {
-            config.desktop.workspaces = WorkspaceCount::Fixed(1);
-            config.desktop.look.dark = false;
-            config.desktop.look.shell_dark = true;
-            config.desktop.glass = glass;
-        });
-        overview.open();
-        overview.session.screenshot().pixel(10, 320)
-    };
-    assert!(close_to(behind_shell_dark(false), DARK_BACKDROP));
-    let shell_dark_frosted = behind_shell_dark(true);
+#[test]
+fn the_windows_are_spread_inside_the_stage_with_margins() {
+    let overview = Overview::configured(|config| {
+        config.desktop.workspaces = WorkspaceCount::Fixed(1);
+    });
+    overview.open();
+    let shot = overview.session.screenshot();
+    let (width, height) = overview.session.size;
+    for place in overview.shown(None).places {
+        assert!(
+            place.x >= 48
+                && place.y >= 48
+                && place.x + place.width <= width - 48
+                && place.y + place.height <= height - 64,
+            "{place:?} is outside the anchored stage margins on {width}x{height}"
+        );
+    }
+    let expected = light_frosted_background();
     assert!(
-        shell_dark_frosted
-            .iter()
-            .all(|&channel| (f64::from(channel) - dimmed).abs() <= 4.0),
-        "{shell_dark_frosted:02x?} is not the wallpaper dimmed to {dimmed}"
+        close_to(shot.pixel(10, 320), expected) && close_to(shot.pixel(width - 10, 320), expected),
+        "full-bleed overview scrim missing at output edges: left={:02x?}, right={:02x?}, expected={expected:02x?}",
+        shot.pixel(10, 320),
+        shot.pixel(width - 10, 320)
     );
 }
 
 #[test]
-fn the_blur_behind_the_card_is_whole_while_it_opens() {
+fn the_strip_shows_only_with_more_than_one_workspace() {
+    let picture_at = |workspaces: WorkspaceCount| {
+        let overview = Overview::configured(|config| config.desktop.workspaces = workspaces);
+        overview.open();
+        let shot = overview.session.screenshot();
+        let (thumb_x, thumb_y) = in_strip_of(2, 1, (480, 320));
+        // Between the two pictures the strip would have, in the middle, and inside the second slot.
+        (
+            shot.pixel(480, 60),
+            shot.pixel(thumb_x, thumb_y),
+            overview
+                .shown(None)
+                .places
+                .iter()
+                .map(|place| place.y)
+                .min(),
+        )
+    };
+    let expected_scrim = light_frosted_background();
+    let (alone_mid, alone_slot, alone_top) = picture_at(WorkspaceCount::Fixed(1));
+    let (several_mid, several_slot, several_top) = picture_at(WorkspaceCount::Fixed(2));
+    assert!(close_to(alone_mid, expected_scrim), "{alone_mid:02x?}");
+    assert!(
+        close_to(alone_slot, expected_scrim),
+        "strip thumbnail shown with a single workspace: {alone_slot:02x?}"
+    );
+    assert!(close_to(several_mid, expected_scrim), "{several_mid:02x?}");
+    assert!(
+        close_to(several_slot, support::BACKGROUND),
+        "strip thumbnail missing with two workspaces: {several_slot:02x?}"
+    );
+    assert!(alone_top < several_top);
+}
+
+#[test]
+fn overview_backdrop_dims_and_frosts_the_wallpaper() {
+    let behind = |dark: bool, shell_dark: bool, glass: bool| {
+        let overview = Overview::configured(|config| {
+            config.desktop.workspaces = WorkspaceCount::Fixed(1);
+            config.desktop.look.dark = dark;
+            config.desktop.look.shell_dark = shell_dark;
+            config.desktop.glass = glass;
+        });
+        overview.open();
+        overview.session.screenshot().pixel(10, 320)
+    };
+    let expected_dark = dark_scrim_background();
+    let expected_light = light_frosted_background();
+    for glass in [false, true] {
+        let dark_px = behind(true, false, glass);
+        assert!(
+            close_to(dark_px, expected_dark),
+            "dark glass={glass}: {dark_px:02x?} != {expected_dark:02x?}"
+        );
+        let light_px = behind(false, false, glass);
+        assert!(
+            close_to(light_px, expected_light),
+            "light glass={glass}: {light_px:02x?} != {expected_light:02x?}"
+        );
+        let shell_dark_px = behind(false, true, glass);
+        assert!(
+            close_to(shell_dark_px, expected_dark),
+            "shell_dark glass={glass}: {shell_dark_px:02x?} != {expected_dark:02x?}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let wall = dir.path().join("split.png");
+    support::write_png(&wall, 960, 640, |x, _| {
+        if x < 480 {
+            [0xFF, 0x10, 0x10, 0xFF]
+        } else {
+            [0x10, 0x10, 0xFF, 0xFF]
+        }
+    });
+    let seam_blue = |glass: bool| {
+        let overview = empty(|config| {
+            config.desktop.workspaces = WorkspaceCount::Fixed(1);
+            config.desktop.glass = glass;
+            config.desktop.look.dark = true;
+            config.desktop.look.wallpaper.picture = format!("file://{}", wall.display());
+            config.desktop.look.wallpaper.dark_picture = format!("file://{}", wall.display());
+        });
+        overview.open();
+        let shot = overview.session.screenshot();
+        (shot.pixel(476, 320)[2], shot.pixel(380, 320)[2])
+    };
+    let (sharp_seam, sharp_far) = seam_blue(false);
+    let (blurred_seam, blurred_far) = seam_blue(true);
+    assert!(
+        sharp_seam.abs_diff(sharp_far) <= 4,
+        "glass=false should not blur wallpaper seam: seam={sharp_seam}, far={sharp_far}"
+    );
+    assert!(
+        blurred_seam >= blurred_far.saturating_add(15),
+        "glass=true should frost wallpaper across seam: seam={blurred_seam}, far={blurred_far}"
+    );
+}
+
+#[test]
+fn the_blur_behind_the_overview_ramps_smoothly_while_it_opens() {
     let overview = Overview::configured(|config| {
         config.desktop.animations.enabled = false;
         config.desktop.glass = true;
@@ -1452,8 +1472,17 @@ fn the_blur_behind_the_card_is_whole_while_it_opens() {
     let expected = light_frosted_background();
     let frosted = overview.session.screenshot().pixel(5, 635);
     assert!(
-        close_to(frosted, expected),
-        "{frosted:02x?} is not the wallpaper frosted to {expected:02x?}"
+        between_colors(frosted, support::BACKGROUND, expected),
+        "halfway frosted veil {frosted:02x?} should lie between {:02x?} and {expected:02x?}",
+        support::BACKGROUND
+    );
+    swipe(&overview, PointerAction::SwipeBy { dx: 0.0, dy: -90.0 });
+    let_go(&overview);
+    overview.session.settle();
+    let settled = overview.session.screenshot().pixel(5, 635);
+    assert!(
+        close_to(settled, expected),
+        "settled frosted veil {settled:02x?} != {expected:02x?}"
     );
 }
 
@@ -1487,70 +1516,6 @@ fn with_blue_next_door(configure: impl FnOnce(&mut meridian::config::Config)) ->
     overview
 }
 
-const PEEK_AT: (i32, i32) = (945, 360);
-
-#[test]
-fn the_next_workspace_peeks_in_at_the_side_with_its_windows() {
-    let overview = with_blue_next_door(|_| {});
-    let shot = overview.session.screenshot();
-    assert!(close_to(
-        shot.pixel(PEEK_AT.0, PEEK_AT.1),
-        rgb(WINDOWS[2].1)
-    ));
-    // Nothing before the first workspace.
-    assert!(close_to(shot.pixel(20, 360), BACKDROP));
-    assert_eq!(overview.shown(None).places.len(), 2);
-}
-
-#[test]
-fn a_card_at_the_side_clicked_is_shown() {
-    let overview = with_blue_next_door(|_| {});
-    overview.session.click(PEEK_AT.0, PEEK_AT.1);
-    overview.session.settle();
-    assert_eq!(workspaces(&overview.session), (3, 2));
-    let shown = overview.shown(None);
-    assert!(shown.active, "still open");
-    assert_eq!(
-        shown
-            .places
-            .iter()
-            .map(|place| place.id)
-            .collect::<Vec<_>>(),
-        [overview.window("blue").id]
-    );
-    // The first workspace peeks in on the left, its windows with it.
-    let shot = overview.session.screenshot();
-    let peeking = (0..70).any(|x| {
-        (100..600).any(|y| {
-            close_to(shot.pixel(x, y), rgb(WINDOWS[0].1))
-                || close_to(shot.pixel(x, y), rgb(WINDOWS[1].1))
-        })
-    });
-    assert!(peeking, "the first workspace does not peek in");
-}
-
-#[test]
-fn a_window_dropped_on_a_card_at_the_side_goes_there_and_the_view_stays() {
-    let overview = with_blue_next_door(|_| {});
-    let red = overview.window("red").id;
-    let from = overview.place(red).center();
-    overview.session.drag(from, PEEK_AT);
-    overview.session.settle();
-    assert_eq!(overview.session.window(red).workspace, 2);
-    let shown = overview.shown(None);
-    assert!(shown.active, "still open");
-    assert_eq!(workspaces(&overview.session), (3, 1));
-    assert_eq!(
-        shown
-            .places
-            .iter()
-            .map(|place| place.id)
-            .collect::<Vec<_>>(),
-        [overview.window("green").id]
-    );
-    assert_ne!(overview.focused(), "red");
-}
-
 #[test]
 fn a_window_clicked_as_the_row_slides_to_it_is_chosen() {
     let overview = Overview::configured(|config| {
@@ -1567,21 +1532,31 @@ fn a_window_clicked_as_the_row_slides_to_it_is_chosen() {
     overview.session.request(Request::Workspaces(Some(1)));
     overview.session.settle();
     overview.open();
-    overview.session.click(PEEK_AT.0, PEEK_AT.1);
+    let (sx, sy) = in_strip_of(3, 1, (480, 320));
+    overview.session.click(sx, sy);
     wait_until(
         || workspaces(&overview.session) == (3, 2),
         "the row sliding over",
     );
     assert_eq!(overview.focused(), "blue", "the front window of the two");
-    // Where green is drawn on its way to its place, blue in front.
-    let shot = overview.session.screenshot();
-    let (width, height) = (shot.width.cast_signed(), shot.height.cast_signed());
-    let drawn: Vec<(i32, i32)> = (120..height)
-        .step_by(4)
-        .flat_map(|y| (0..width).step_by(4).map(move |x| (x, y)))
-        .filter(|&(x, y)| close_to(shot.pixel(x, y), rgb(WINDOWS[1].1)))
-        .collect();
-    assert!(!drawn.is_empty(), "green not drawn");
+    // Wait until green slides into view while the row is still animating, then click it.
+    let drawn_green = || {
+        let shot = overview.session.screenshot();
+        let (width, height) = (shot.width.cast_signed(), shot.height.cast_signed());
+        (120..height)
+            .step_by(4)
+            .flat_map(|y| (0..width).step_by(4).map(move |x| (x, y)))
+            .filter(|&(x, y)| close_to(shot.pixel(x, y), rgb(WINDOWS[1].1)))
+            .collect::<Vec<_>>()
+    };
+    let mut drawn = Vec::new();
+    wait_until(
+        || {
+            drawn = drawn_green();
+            drawn.len() >= 10
+        },
+        "green sliding into view",
+    );
     let count = i32::try_from(drawn.len()).unwrap();
     let middle = (
         drawn.iter().map(|&(x, _)| x).sum::<i32>() / count,
@@ -1669,122 +1644,6 @@ fn a_click_where_windows_still_overlap_as_it_opens_chooses_the_front_one() {
 }
 
 #[test]
-fn a_window_held_over_a_card_at_the_side_slides_the_row_over_to_it() {
-    let overview = with_blue_next_door(|_| {});
-    let red = overview.window("red").id;
-    let from = overview.place(red).center();
-    let pointer = |action| overview.session.request(Request::Pointer(action));
-    let to = |(x, y): (i32, i32)| PointerAction::MoveTo {
-        x: f64::from(x),
-        y: f64::from(y),
-    };
-    pointer(to(from));
-    pointer(PointerAction::Press(BTN_LEFT));
-    pointer(to(PEEK_AT));
-    wait_until(
-        || workspaces(&overview.session) == (3, 2),
-        "the row sliding over",
-    );
-    // Still in hand: let go over the card now in the middle, it goes there.
-    pointer(to((480, 300)));
-    pointer(PointerAction::Release(BTN_LEFT));
-    overview.session.settle();
-    assert_eq!(overview.session.window(red).workspace, 2);
-    assert_eq!(workspaces(&overview.session), (3, 2));
-    assert!(overview.active());
-}
-
-#[test]
-fn the_pointer_rides_along_as_a_held_window_slides_the_row() {
-    let overview = with_blue_next_door(|_| {});
-    let red = overview.window("red").id;
-    let from = overview.place(red).center();
-    // The card in the middle, between the gaps at its sides.
-    let shot = overview.session.screenshot();
-    let shows = |x| !close_to(shot.pixel(x, PEEK_AT.1), BACKDROP);
-    let left = (0..480).rev().find(|&x| !shows(x)).unwrap_or(0) + 1;
-    let right = (480..960).find(|&x| !shows(x)).unwrap_or(960);
-    let pointer = |action| overview.session.request(Request::Pointer(action));
-    let to = |(x, y): (i32, i32)| PointerAction::MoveTo {
-        x: f64::from(x),
-        y: f64::from(y),
-    };
-    pointer(to(from));
-    pointer(PointerAction::Press(BTN_LEFT));
-    pointer(to(PEEK_AT));
-    overview.session.settle();
-    wait_until(
-        || workspaces(&overview.session) == (3, 2),
-        "the row sliding over",
-    );
-    overview.session.settle();
-    // The same spot of the workspace it waited on, one card and a gap
-    // over, in the middle now and well away from the edge.
-    let shift = right - left + 32;
-    let at = (PEEK_AT.0 - shift, PEEK_AT.1);
-    assert!(
-        at.0 > left && at.0 < right,
-        "{at:?} is not in the shown card"
-    );
-    let shot = overview.session.screenshot();
-    assert!(
-        close_to(shot.pixel(at.0, at.1), rgb(WINDOWS[0].1)),
-        "the window held is not under the pointer: {:02x?}",
-        shot.pixel(at.0, at.1)
-    );
-    // Not over the next card, so no second slide.
-    std::thread::sleep(std::time::Duration::from_millis(900));
-    assert_eq!(workspaces(&overview.session), (3, 2));
-    // Let go where it is: on the workspace now shown.
-    pointer(PointerAction::Release(BTN_LEFT));
-    overview.session.settle();
-    assert_eq!(overview.session.window(red).workspace, 2);
-    assert_eq!(workspaces(&overview.session), (3, 2));
-}
-
-#[test]
-fn the_pointer_and_the_window_held_go_along_with_the_row_step_by_step() {
-    let overview = with_blue_next_door(|config| {
-        config.desktop.animations = Animations {
-            enabled: true,
-            speed: 0.1,
-            ..Animations::default()
-        };
-    });
-    std::thread::sleep(std::time::Duration::from_millis(2700));
-    let red = overview.window("red").id;
-    let from = overview.place(red).center();
-    let pointer = |action| overview.session.request(Request::Pointer(action));
-    let to = |(x, y): (i32, i32)| PointerAction::MoveTo {
-        x: f64::from(x),
-        y: f64::from(y),
-    };
-    pointer(to(from));
-    pointer(PointerAction::Press(BTN_LEFT));
-    pointer(to(PEEK_AT));
-    // Where the window in hand shows along the row, its middle.
-    let red_at = || {
-        let shot = overview.session.screenshot();
-        let xs: Vec<i32> = (0..960)
-            .filter(|&x| close_to(shot.pixel(x, PEEK_AT.1), rgb(WINDOWS[0].1)))
-            .collect();
-        (!xs.is_empty()).then(|| i32::midpoint(xs[0], xs[xs.len() - 1]))
-    };
-    // The wait is 600 ms and the slide 2.5 s: a while in, it is in between.
-    std::thread::sleep(std::time::Duration::from_millis(1250));
-    let middle = red_at().expect("the window in hand shows");
-    assert!(
-        middle < PEEK_AT.0 - 100 && middle > 350,
-        "the window is {middle} across, not part way from {}",
-        PEEK_AT.0
-    );
-    std::thread::sleep(std::time::Duration::from_millis(2500));
-    let end = red_at().expect("the window in hand shows");
-    assert!(end < middle - 100, "{end} after {middle}");
-    assert_eq!(workspaces(&overview.session), (3, 2));
-}
-
-#[test]
 fn a_window_let_go_before_the_wait_is_over_does_not_slide_the_row() {
     let overview = with_blue_next_door(|_| {});
     let from = overview.place(overview.window("red").id).center();
@@ -1799,7 +1658,7 @@ fn the_pictures_in_the_strip_are_round() {
     overview.open();
     let shot = overview.session.screenshot();
     // The second of two, its corner and a little in from it.
-    assert!(close_to(shot.pixel(488, 24), BACKDROP));
+    assert!(close_to(shot.pixel(488, 24), light_frosted_background()));
     assert!(close_to(shot.pixel(498, 34), support::BACKGROUND));
 }
 
@@ -1817,13 +1676,32 @@ fn dock_layer(session: &Session) -> support::solid::Running {
     client
 }
 
-fn card_bottom(overview: &Overview) -> i32 {
-    let shot = overview.session.screenshot();
-    (0..shot.height.cast_signed())
-        .rev()
-        .find(|&y| !close_to(shot.pixel(150, y), BACKDROP))
-        .expect("a card")
-        + 1
+fn spread_bottom(overview: &Overview) -> i32 {
+    overview
+        .shown(None)
+        .places
+        .iter()
+        .map(|place| place.y + place.height)
+        .max()
+        .expect("a spread window")
+}
+
+fn color_vertical_bounds(shot: &meridian::control::Image, color: [u8; 3]) -> (i32, i32) {
+    let (width, height) = (shot.width.cast_signed(), shot.height.cast_signed());
+    let mut top = height;
+    let mut bottom = -1;
+    // Start below the top workspace strip (y = 24..96) so only spread windows are measured.
+    for y in 110..height {
+        if (0..width)
+            .step_by(4)
+            .any(|x| close_to(shot.pixel(x, y), color))
+        {
+            top = top.min(y);
+            bottom = bottom.max(y);
+        }
+    }
+    assert!(bottom >= top, "color {color:02x?} not drawn");
+    (top, bottom + 1)
 }
 
 fn reach(overview: &Overview, pixels: i32) {
@@ -1832,26 +1710,26 @@ fn reach(overview: &Overview, pixels: i32) {
 }
 
 #[test]
-fn the_card_keeps_above_the_plate_of_the_dock_that_tells_its_reach() {
+fn the_spread_keeps_above_the_plate_of_the_dock_that_tells_its_reach() {
     let overview = Overview::configured(|config| {
         config.desktop.workspaces = WorkspaceCount::Fixed(1);
     });
     let _dock = dock_layer(&overview.session);
     overview.open();
-    let without = card_bottom(&overview);
+    let without = spread_bottom(&overview);
     let height = overview.session.size.1;
-    assert!(without > height - 100, "the card reaches down: {without}");
 
-    reach(&overview, 100);
-    let above = card_bottom(&overview);
+    // Larger than dock_layer's 120 px geometry so dock_reach raises the floor.
+    reach(&overview, 260);
+    let above = spread_bottom(&overview);
     assert!(
-        above <= height - 100,
-        "the card ends at {above}, the plate starts at {}",
-        height - 100
+        above < without && above <= height - 260,
+        "spread bottom {above} did not clear dock reach {} (without reach: {without})",
+        height - 260
     );
 
     reach(&overview, 0);
-    assert_eq!(card_bottom(&overview), without, "as it was with no reach");
+    assert_eq!(spread_bottom(&overview), without, "as it was with no reach");
 }
 
 #[test]
@@ -1860,13 +1738,13 @@ fn a_reach_with_no_dock_on_the_output_changes_nothing() {
         config.desktop.workspaces = WorkspaceCount::Fixed(1);
     });
     overview.open();
-    let without = card_bottom(&overview);
-    reach(&overview, 100);
-    assert_eq!(card_bottom(&overview), without);
+    let without = overview.shown(None).places;
+    reach(&overview, 260);
+    assert_eq!(overview.shown(None).places, without);
 }
 
 #[test]
-fn the_card_glides_when_the_docks_reach_changes() {
+fn the_spread_glides_when_the_docks_reach_changes() {
     let overview = Overview::configured(|config| {
         config.desktop.workspaces = WorkspaceCount::Fixed(1);
         config.desktop.animations = Animations {
@@ -1878,19 +1756,26 @@ fn the_card_glides_when_the_docks_reach_changes() {
     let _dock = dock_layer(&overview.session);
     overview.open();
     std::thread::sleep(std::time::Duration::from_millis(2700));
+    let green = rgb(WINDOWS[1].1);
     let height = overview.session.size.1;
-    let without = card_bottom(&overview);
-    overview.session.request(Request::DockReach(100));
+    let (_, without) = color_vertical_bounds(&overview.session.screenshot(), green);
+    overview.session.request(Request::DockReach(260));
     std::thread::sleep(std::time::Duration::from_millis(150));
-    let early = card_bottom(&overview);
-    assert!(early > height - 100, "the card jumped: {early}");
+    let (_, early) = color_vertical_bounds(&overview.session.screenshot(), green);
     std::thread::sleep(std::time::Duration::from_millis(2700));
-    let late = card_bottom(&overview);
-    assert!(late <= height - 100 && late < without, "{late}");
+    let (_, late) = color_vertical_bounds(&overview.session.screenshot(), green);
+    assert!(
+        early > late + 4,
+        "spread jumped immediately: without={without}, early={early}, late={late}"
+    );
+    assert!(
+        late <= height - 260 && late < without,
+        "spread did not clear dock after glide: without={without}, late={late}"
+    );
 }
 
 #[test]
-fn the_card_glides_when_the_strip_goes() {
+fn the_spread_glides_when_the_strip_goes() {
     let overview = Overview::configured(|config| {
         config.desktop.workspaces = WorkspaceCount::Fixed(2);
         config.desktop.animations = Animations {
@@ -1901,17 +1786,23 @@ fn the_card_glides_when_the_strip_goes() {
     });
     overview.open();
     std::thread::sleep(std::time::Duration::from_millis(2700));
-    let at = |shot: &meridian::control::Image| shot.pixel(480, 100);
-    assert!(close_to(at(&overview.session.screenshot()), BACKDROP));
+    let green = rgb(WINDOWS[1].1);
+    let (with_strip, _) = color_vertical_bounds(&overview.session.screenshot(), green);
     overview
         .session
         .change_settings(|desktop| desktop.workspaces = WorkspaceCount::Fixed(1));
     std::thread::sleep(std::time::Duration::from_millis(150));
-    let early = at(&overview.session.screenshot());
-    assert!(close_to(early, BACKDROP), "{early:02x?}: the card jumped");
+    let (early, _) = color_vertical_bounds(&overview.session.screenshot(), green);
     std::thread::sleep(std::time::Duration::from_millis(2700));
-    let late = at(&overview.session.screenshot());
-    assert!(close_to(late, support::BACKGROUND), "{late:02x?}");
+    let (late, _) = color_vertical_bounds(&overview.session.screenshot(), green);
+    assert!(
+        early > late + 4,
+        "spread jumped when strip hid: with_strip={with_strip}, early={early}, late={late}"
+    );
+    assert!(
+        late < with_strip - 8,
+        "spread did not rise when strip hid: with_strip={with_strip}, late={late}"
+    );
 }
 
 fn along_the_row() -> Overview {
@@ -2010,15 +1901,31 @@ fn a_flick_takes_the_row_on_though_the_fingers_went_less_than_half_way() {
 #[test]
 fn the_row_gives_less_past_its_first_workspace_and_comes_back() {
     let overview = along_the_row();
+    let red = overview.window("red").id;
+    let red_place = overview.place(red);
+    let y = red_place.center().1;
+    let red_left = || {
+        let shot = overview.session.screenshot();
+        (0..overview.session.size.0)
+            .find(|&x| close_to(shot.pixel(x, y), rgb(WINDOWS[0].1)))
+            .expect("red window drawn")
+    };
+    let rest_x = red_left();
     fingers(&overview, -400.0);
-    let shot = overview.session.screenshot();
-    // Without giving less, the card would be 400 in from where it is.
-    assert!(!close_to(shot.pixel(300, 360), BACKDROP), "no give at all");
-    assert!(close_to(shot.pixel(250, 360), BACKDROP), "too much give");
+    let pulled_x = red_left();
+    let shift = pulled_x - rest_x;
+    assert!(
+        shift > 20,
+        "no give at all: rest={rest_x}, pulled={pulled_x}"
+    );
+    assert!(
+        shift < 250,
+        "too much give past first workspace: rest={rest_x}, pulled={pulled_x}, shift={shift}"
+    );
     lifted(&overview);
     wait_until(
-        || !close_to(overview.session.screenshot().pixel(140, 360), BACKDROP),
-        "the card back",
+        || (red_left() - rest_x).abs() <= 2,
+        "the workspace back at rest",
     );
     assert_eq!(workspaces(&overview.session), (3, 1));
 }
@@ -2133,22 +2040,32 @@ fn let_go(overview: &Overview) {
 }
 
 #[test]
-fn the_colour_behind_the_card_is_whole_while_it_opens() {
+fn the_scrim_behind_the_overview_ramps_smoothly_while_it_opens() {
     let overview = Overview::start(false);
     swiping(&overview, 0.0, -150.0);
     let shown = overview.session.screenshot().pixel(5, 635);
-    assert!(close_to(shown, BACKDROP), "{shown:02x?}");
+    let full = light_frosted_background();
+    assert!(
+        between_colors(shown, support::BACKGROUND, full),
+        "halfway scrim {shown:02x?} should lie between {:02x?} and {full:02x?}",
+        support::BACKGROUND
+    );
 }
 
 #[test]
 fn three_fingers_up_take_the_overview_open_by_degrees() {
     let overview = Overview::start(false);
+    let desktop = overview.session.screenshot();
     swiping(&overview, 0.0, -150.0);
     assert!(overview.active(), "not opened");
-    // Half way: the card, larger than it will be, holds the wallpaper
-    // where it will not.
     let shot = overview.session.screenshot();
-    assert!(close_to(shot.pixel(90, 200), support::BACKGROUND));
+    let full = light_frosted_background();
+    assert_ne!(shot, desktop, "overview did not move from desktop");
+    assert!(
+        between_colors(shot.pixel(5, 635), support::BACKGROUND, full),
+        "halfway backdrop {:02x?} should be partway to {full:02x?}",
+        shot.pixel(5, 635)
+    );
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(overview.session.screenshot(), shot, "it goes on by itself");
     swipe(&overview, PointerAction::SwipeBy { dx: 0.0, dy: -90.0 });
@@ -2156,10 +2073,7 @@ fn three_fingers_up_take_the_overview_open_by_degrees() {
     let_go(&overview);
     overview.session.settle();
     assert!(overview.active());
-    assert!(close_to(
-        overview.session.screenshot().pixel(90, 200),
-        BACKDROP
-    ));
+    assert!(close_to(overview.session.screenshot().pixel(5, 635), full));
 }
 
 #[test]
@@ -2175,10 +2089,16 @@ fn three_fingers_up_let_go_short_of_half_way_leave_it_shut() {
 fn three_fingers_down_take_the_overview_shut_by_degrees() {
     let overview = Overview::start(false);
     overview.open();
+    let full = light_frosted_background();
+    assert!(close_to(overview.session.screenshot().pixel(5, 635), full));
     swiping(&overview, 0.0, 150.0);
     assert!(overview.active(), "not shut");
-    let shot = overview.session.screenshot();
-    assert!(close_to(shot.pixel(90, 200), support::BACKGROUND));
+    let mid = overview.session.screenshot().pixel(5, 635);
+    assert!(
+        between_colors(mid, support::BACKGROUND, full),
+        "halfway closing backdrop {mid:02x?} should lie between {:02x?} and {full:02x?}",
+        support::BACKGROUND
+    );
     swipe(&overview, PointerAction::SwipeBy { dx: 0.0, dy: 90.0 });
     std::thread::sleep(std::time::Duration::from_millis(150));
     let_go(&overview);
@@ -2194,8 +2114,8 @@ fn three_fingers_down_let_go_short_of_half_way_leave_it_open() {
     overview.session.settle();
     assert!(overview.active());
     assert!(close_to(
-        overview.session.screenshot().pixel(90, 200),
-        BACKDROP
+        overview.session.screenshot().pixel(5, 635),
+        light_frosted_background()
     ));
 }
 
@@ -2529,38 +2449,33 @@ fn strip_along(shot: &meridian::control::Image, y: i32, from: i32) -> Option<(i3
 }
 
 #[test]
-fn the_layers_under_the_windows_are_in_the_card_scaled_to_it_and_cut_to_its_shape() {
-    for layer in [Layer::Bottom, Layer::Background] {
-        let overview = empty(|config| config.desktop.workspaces = WorkspaceCount::Fixed(1));
-        let _strip = left_strip(&overview, layer);
-        overview.open();
-        let shot = overview.session.screenshot();
-        let (left, top, right, _) = card_of(&shot);
-        let (width, height) = overview.session.size;
-        let (start, end) = strip_along(&shot, height / 2, 0).expect("the strip in the card");
-        assert_eq!(start, left, "{layer:?}: at the edge of the card");
-        let scale = f64::from(right - left) / f64::from(width);
-        assert!(scale < 0.95, "{layer:?}: the card is not smaller: {scale}");
-        let wide = f64::from(STRIP_WIDTH) * scale;
-        assert!(
-            (f64::from(end - start) - wide).abs() <= 2.0,
-            "{layer:?}: {} wide, not {wide}",
-            end - start
-        );
-        assert!(
-            close_to(shot.pixel(left + 1, top + 1), BACKDROP),
-            "{layer:?}: not cut to the round corner"
-        );
-        assert!(
-            close_to(shot.pixel(left + 30, top + 30), support::BACKGROUND)
-                || close_to(shot.pixel(left + 30, top + 30), rgb(STRIP)),
-            "{layer:?}: the card under it"
-        );
-        assert!(
-            close_to(shot.pixel(1, height / 2), BACKDROP),
-            "{layer:?}: still drawn full size"
-        );
-    }
+fn the_layers_under_the_windows_stay_anchored_full_size_in_the_overview() {
+    let overview_bottom = empty(|config| config.desktop.workspaces = WorkspaceCount::Fixed(1));
+    let _bottom = left_strip(&overview_bottom, Layer::Bottom);
+    overview_bottom.open();
+    let bottom_shot = overview_bottom.session.screenshot();
+    let height = overview_bottom.session.size.1;
+    assert_eq!(
+        strip_along(&bottom_shot, height / 2, 0),
+        Some((0, STRIP_WIDTH)),
+        "Layer::Bottom must stay anchored full size above overview backdrop"
+    );
+
+    // Layer::Background sits beneath the opaque zoomed overview backdrop.
+    let overview_bg = empty(|config| config.desktop.workspaces = WorkspaceCount::Fixed(1));
+    let _bg = left_strip(&overview_bg, Layer::Background);
+    overview_bg.open();
+    let bg_shot = overview_bg.session.screenshot();
+    assert!(
+        close_to(bg_shot.pixel(1, height / 2), light_frosted_background())
+            && close_to(
+                bg_shot.pixel(STRIP_WIDTH + 2, height / 2),
+                light_frosted_background()
+            ),
+        "overview backdrop must cover Layer::Background full bleed: left={:02x?}, right={:02x?}",
+        bg_shot.pixel(1, height / 2),
+        bg_shot.pixel(STRIP_WIDTH + 2, height / 2)
+    );
 }
 
 #[test]
@@ -2575,43 +2490,6 @@ fn the_desktops_icons_are_always_hidden_in_the_overview() {
         strip_along(&shot, overview.session.size.1 / 2, 0),
         None,
         "desktop icons must be hidden in the overview"
-    );
-}
-
-#[test]
-fn the_layers_under_the_windows_are_in_the_cards_at_the_sides_too() {
-    let overview = with_blue_next_door(|_| {});
-    let _strip = left_strip(&overview, Layer::Bottom);
-    let shot = overview.session.screenshot();
-    let (width, height) = overview.session.size;
-    // The shown card ends before the slice of the next, whose left edge has
-    // the strip.
-    let (_, shown_ends) = strip_along(&shot, height / 2, 0).expect("the strip in the shown card");
-    let (start, _) = strip_along(&shot, height / 2, shown_ends + 1).expect("the strip in the peek");
-    assert!(start > width * 3 / 4, "{start}");
-}
-
-#[test]
-fn the_layers_under_the_windows_shrink_with_the_card_as_it_opens() {
-    let strip = |swipe_up: Option<f64>| {
-        let overview = empty(|_| {});
-        let _strip = left_strip(&overview, Layer::Bottom);
-        match swipe_up {
-            Some(by) => swiping(&overview, 0.0, -by),
-            None => overview.open(),
-        }
-        let shot = overview.session.screenshot();
-        strip_along(&shot, overview.session.size.1 / 2, 0).expect("the strip")
-    };
-    let (half_start, half_end) = strip(Some(150.0));
-    let (rest_start, rest_end) = strip(None);
-    assert!(half_start > 4, "the strip stayed at the edge: {half_start}");
-    assert!(half_start < rest_start, "{half_start} against {rest_start}");
-    assert!(
-        rest_end - rest_start < half_end - half_start && half_end - half_start < STRIP_WIDTH,
-        "{} at rest, {} half way",
-        rest_end - rest_start,
-        half_end - half_start
     );
 }
 
@@ -2681,8 +2559,8 @@ fn a_toolkit_window_spread_stays_round_at_its_corners() {
 }
 
 #[test]
-fn a_canvas_shrinking_with_the_card_is_drawn_at_its_own_size_and_not_again() {
-    use meridian_canvas::{Edit, Group, Icon, NodeData, NodeId, Rect};
+fn a_canvas_window_shrinking_in_the_overview_is_drawn_at_its_own_size_and_not_again() {
+    use meridian_canvas::{Edit, Group, Icon, NodeData, NodeId, Rect, Rectangle};
     let folder = tempfile::tempdir().unwrap();
     let log = folder.path().join("pacing");
     let session = Session::configured(|config| {
@@ -2694,17 +2572,12 @@ fn a_canvas_shrinking_with_the_card_is_drawn_at_its_own_size_and_not_again() {
             ..Animations::default()
         };
     });
-    let (width, height) = session.size;
     let id = |n| NodeId(std::num::NonZeroU32::new(n).unwrap());
-    let mut painted = support::canvas::Painted::on(
-        session.connect(),
-        (width.cast_unsigned(), height.cast_unsigned()),
-        Layer::Bottom,
-    );
+    let mut painted = support::canvas::Painted::window(session.connect(), "icon-canvas", 12);
     painted.edit(&[
         Edit::Size {
-            width: width.cast_unsigned(),
-            height: height.cast_unsigned(),
+            width: 600,
+            height: 400,
         },
         Edit::Node {
             id: id(1),
@@ -2712,6 +2585,21 @@ fn a_canvas_shrinking_with_the_card_is_drawn_at_its_own_size_and_not_again() {
         },
         Edit::Node {
             id: id(2),
+            node: NodeData::Rectangle(Rectangle {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 600.0,
+                    height: 400.0,
+                },
+                radii: [0.0; 4],
+                color: [0.1, 0.1, 0.1, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: id(3),
             node: NodeData::Icon(Icon {
                 rect: Rect {
                     x: 40.0,
@@ -2725,10 +2613,12 @@ fn a_canvas_shrinking_with_the_card_is_drawn_at_its_own_size_and_not_again() {
         },
         Edit::Children {
             group: id(1),
-            children: vec![id(2)],
+            children: vec![id(2), id(3)],
         },
         Edit::Root(Some(id(1))),
     ]);
+    let window = session.wait_window("icon-canvas");
+    let (other, _) = session.open_window(Solid::new("other", 0x30_60C0).size(500, 400));
     let taken = || {
         std::fs::read_to_string(&log)
             .unwrap()
@@ -2741,70 +2631,21 @@ fn a_canvas_shrinking_with_the_card_is_drawn_at_its_own_size_and_not_again() {
     let before = taken();
     let overview = Overview {
         session,
-        _clients: Vec::new(),
+        _clients: vec![other],
         windows: Vec::new(),
     };
     overview.open();
-    wait_until(
-        || {
-            let shot = overview.session.screenshot();
-            let (left, _, right, _) = card_of(&shot);
-            right - left < width * 9 / 10
-        },
-        "the card shrunk",
-    );
     overview.session.settle();
+    let place = overview.place(window.id);
+    assert!(place.width < 540, "window did not shrink: {place:?}");
     assert_eq!(taken(), before, "the icon taken up again at another size");
     let shot = overview.session.screenshot();
-    let (left, top, right, _) = card_of(&shot);
-    let scale = f64::from(right - left) / f64::from(width);
+    let scale = f64::from(place.width) / 600.0;
     let inside = |at: f64, from: i32| from + (at * scale).round() as i32;
-    let shows = |x: f64, y: f64| {
-        !close_to(
-            shot.pixel(inside(x, left), inside(y, top)),
-            support::BACKGROUND,
-        )
-    };
-    assert!(shows(72.0, 72.0), "the icon not in the card where it is");
-    assert!(!shows(36.0, 72.0) && !shows(108.0, 72.0), "the icon larger");
-}
-
-#[test]
-fn the_pointer_moved_off_the_card_it_rides_with_stays_where_it_is_put() {
-    let overview = with_blue_next_door(|config| {
-        config.desktop.animations = Animations {
-            enabled: true,
-            speed: 0.3,
-            ..Animations::default()
-        };
-    });
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    let red = overview.window("red").id;
-    let from = overview.place(red).center();
-    let pointer = |action| overview.session.request(Request::Pointer(action));
-    let to = |(x, y): (i32, i32)| PointerAction::MoveTo {
-        x: f64::from(x),
-        y: f64::from(y),
-    };
-    pointer(to(from));
-    pointer(PointerAction::Press(BTN_LEFT));
-    pointer(to(PEEK_AT));
-    wait_until(
-        || workspaces(&overview.session) == (3, 2),
-        "the row sliding over",
-    );
-    // Up to the strip while the row still slides.
-    let picture = in_strip_of(3, 0, (480, 320));
-    pointer(to(picture));
-    for _ in 0..5 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(
-            overview.session.outputs()[0].pointer_at,
-            Some(picture),
-            "the pointer went on with the row"
-        );
-    }
-    pointer(PointerAction::Release(BTN_LEFT));
+    let bg = [0x1A, 0x1A, 0x1A];
+    let shows = |x: f64, y: f64| !close_to(shot.pixel(inside(x, place.x), inside(y, place.y)), bg);
+    assert!(shows(72.0, 72.0), "the icon not in the window where it is");
+    assert!(!shows(20.0, 72.0) && !shows(124.0, 72.0), "the icon larger");
 }
 
 #[test]
@@ -3029,44 +2870,6 @@ fn refocusing_a_modal_parent_or_dialog_raises_both_above_other_windows() {
     assert_modal_family_above(&session, ids, points, "refocus dialog via overview");
 }
 
-#[test]
-fn a_window_dropped_on_the_picture_of_a_card_at_the_side_grows_in_its_place_in_that_card() {
-    let overview = with_blue_next_door(|config| {
-        config.desktop.animations = Animations {
-            enabled: true,
-            speed: 0.3,
-            ..Animations::default()
-        };
-    });
-    let red = overview.window("red").id;
-    overview.session.settle();
-    let color = rgb(WINDOWS[0].1);
-    // How far down red's top is where the card peeks in.
-    let red_top = || {
-        let shot = overview.session.screenshot();
-        (100..600).find(|&y| close_to(shot.pixel(PEEK_AT.0, y), color))
-    };
-    overview
-        .session
-        .drag(overview.place(red).center(), in_strip_of(3, 1, (200, 320)));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    let mut seen = Vec::new();
-    while std::time::Instant::now() < deadline {
-        seen.extend(red_top());
-    }
-    let rest = *seen.last().expect("red in the card at the side");
-    // Out of the middle of its place, not down from the strip above.
-    assert!(
-        seen.iter().any(|&top| top > rest + 4),
-        "red came in at rest: {seen:?}"
-    );
-    assert!(
-        seen.iter().all(|&top| top + 2 >= rest),
-        "red came from above: {seen:?}"
-    );
-    assert_eq!(workspaces(&overview.session), (3, 1));
-}
-
 fn point_to(session: &Session, (x, y): (i32, i32)) {
     session.request(Request::Pointer(PointerAction::MoveTo {
         x: f64::from(x),
@@ -3210,169 +3013,6 @@ fn a_window_its_app_keeps_open_goes_back_to_its_place() {
         overview.session.screenshot().pixel(x, y),
         [0xE0, 0xE0, 0xE0]
     ));
-}
-
-#[test]
-fn a_window_dragged_from_the_right_neighbor_workspace_moves_to_the_active_one() {
-    let overview = with_blue_next_door(|_| {});
-    let blue = overview.window("blue").id;
-    let blue_rgb = rgb(WINDOWS[2].1);
-    point_to(&overview.session, PEEK_AT);
-    overview
-        .session
-        .request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
-    point_to(&overview.session, (PEEK_AT.0 - 20, PEEK_AT.1));
-    point_to(&overview.session, (480, 360));
-    overview.session.settle();
-    let carried = overview.session.screenshot();
-    assert!(
-        close_to(carried.pixel(480, 360), blue_rgb),
-        "blue not carried at pointer: {:02x?}",
-        carried.pixel(480, 360)
-    );
-    overview
-        .session
-        .request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
-    overview.session.settle();
-    assert_eq!(overview.session.window(blue).workspace, 1);
-    assert!(overview.active());
-    assert!(
-        overview
-            .shown(None)
-            .places
-            .iter()
-            .any(|place| place.id == blue)
-    );
-    assert_eq!(workspaces(&overview.session), (2, 1));
-}
-
-#[test]
-fn a_window_dragged_from_the_left_neighbor_workspace_moves_to_the_active_one() {
-    let overview = with_blue_next_door(|_| {});
-    let (red, green) = (overview.window("red").id, overview.window("green").id);
-    // Switch to workspace 2 so workspace 1 peeks in on the left.
-    overview.session.click(PEEK_AT.0, PEEK_AT.1);
-    overview.session.settle();
-    assert_eq!(workspaces(&overview.session), (3, 2));
-    let shot = overview.session.screenshot();
-    let red_rgb = rgb(WINDOWS[0].1);
-    let green_rgb = rgb(WINDOWS[1].1);
-    let left_hit = (0..70)
-        .flat_map(|x| (120..580).map(move |y| (x, y)))
-        .find_map(|(x, y)| {
-            let pixel = shot.pixel(x, y);
-            if close_to(pixel, red_rgb) {
-                Some(((x, y), red, red_rgb))
-            } else if close_to(pixel, green_rgb) {
-                Some(((x, y), green, green_rgb))
-            } else {
-                None
-            }
-        })
-        .expect("a window peeking in on the left");
-    let (from, picked, color) = left_hit;
-    point_to(&overview.session, from);
-    overview
-        .session
-        .request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
-    point_to(&overview.session, (from.0 + 20, from.1));
-    point_to(&overview.session, (480, 360));
-    overview.session.settle();
-    assert!(
-        close_to(overview.session.screenshot().pixel(480, 360), color),
-        "left neighbor window not carried at pointer"
-    );
-    overview
-        .session
-        .request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
-    overview.session.settle();
-    assert_eq!(overview.session.window(picked).workspace, 2);
-    assert!(overview.active());
-    assert!(
-        overview
-            .shown(None)
-            .places
-            .iter()
-            .any(|place| place.id == picked)
-    );
-    assert_eq!(workspaces(&overview.session), (3, 2));
-}
-
-#[test]
-fn a_touch_drag_from_a_neighbor_workspace_moves_the_window_and_tap_switches() {
-    let overview = with_blue_next_door(|_| {});
-    overview
-        .session
-        .request(Request::Fake(Fake::Touchscreen(true)));
-    let blue = overview.window("blue").id;
-    let touch = |action| overview.session.request(Request::Touch(action));
-    touch(TouchAction::Down {
-        finger: 0,
-        x: f64::from(PEEK_AT.0),
-        y: f64::from(PEEK_AT.1),
-    });
-    touch(TouchAction::Move {
-        finger: 0,
-        x: f64::from(PEEK_AT.0 - 20),
-        y: f64::from(PEEK_AT.1),
-    });
-    touch(TouchAction::Move {
-        finger: 0,
-        x: 480.0,
-        y: 360.0,
-    });
-    touch(TouchAction::Up { finger: 0 });
-    overview.session.settle();
-    assert_eq!(overview.session.window(blue).workspace, 1);
-    assert!(overview.active());
-    assert_eq!(workspaces(&overview.session), (2, 1));
-
-    // A plain click on the peeking right card still switches cleanly.
-    overview.session.click(PEEK_AT.0, PEEK_AT.1);
-    overview.session.settle();
-    assert_eq!(workspaces(&overview.session), (2, 2));
-    assert!(overview.active());
-}
-
-#[test]
-fn a_neighbor_window_can_return_to_its_card_drop_on_the_strip_or_close() {
-    let overview = with_blue_next_door(|config| {
-        config.desktop.workspaces = WorkspaceCount::Fixed(3);
-    });
-    let blue = overview.window("blue").id;
-    // Drag out slightly and drop back onto its neighbor workspace.
-    overview.session.drag(PEEK_AT, (PEEK_AT.0 - 12, PEEK_AT.1));
-    overview.session.settle();
-    assert_eq!(overview.session.window(blue).workspace, 2);
-    assert_eq!(workspaces(&overview.session), (3, 1));
-
-    // Drag onto workspace 3 in the top strip.
-    overview
-        .session
-        .drag(PEEK_AT, in_strip_of(3, 2, (480, 320)));
-    overview.session.settle();
-    assert_eq!(overview.session.window(blue).workspace, 3);
-    assert!(overview.active());
-
-    // Switch to workspace 2 so workspace 3 peeks on the right, then drag blue down to close.
-    let (sx, sy) = in_strip_of(3, 1, (480, 320));
-    overview.session.click(sx, sy);
-    overview.session.settle();
-    assert_eq!(workspaces(&overview.session), (3, 2));
-    let height = overview.session.size.1;
-    point_to(&overview.session, PEEK_AT);
-    overview
-        .session
-        .request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
-    point_to(&overview.session, (PEEK_AT.0 - 20, PEEK_AT.1));
-    point_to(&overview.session, (480, height - 20));
-    std::thread::sleep(std::time::Duration::from_millis(150));
-    overview.session.settle();
-    overview
-        .session
-        .request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
-    wait_until(|| closed(&overview, "blue"), "blue closed from neighbor");
-    assert!(overview.active());
 }
 
 fn srgb_luminance([r, g, b]: [u8; 3]) -> f64 {
@@ -3684,24 +3324,68 @@ fn overview_keeps_live_behind_window_glass_while_open_and_after_close() {
     );
 }
 
+fn split_bottom_layer(session: &Session, (width, height): (u32, u32)) -> support::canvas::Painted {
+    use meridian_canvas::{Edit, Group, NodeData, NodeId, Rect, Rectangle};
+
+    let nid = |n| NodeId(std::num::NonZeroU32::new(n).unwrap());
+    let half = width as f32 / 2.0;
+    let h = height as f32;
+    let mut layer = support::canvas::Painted::on(session.connect(), (width, height), Layer::Bottom);
+    layer.edit(&[
+        Edit::Size { width, height },
+        Edit::Node {
+            id: nid(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: nid(2),
+            node: NodeData::Rectangle(Rectangle {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: half,
+                    height: h,
+                },
+                radii: [0.0; 4],
+                color: [1.0, 0.06, 0.06, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: nid(3),
+            node: NodeData::Rectangle(Rectangle {
+                rect: Rect {
+                    x: half,
+                    y: 0.0,
+                    width: half,
+                    height: h,
+                },
+                radii: [0.0; 4],
+                color: [0.06, 0.06, 1.0, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Children {
+            group: nid(1),
+            children: vec![nid(2), nid(3)],
+        },
+        Edit::Root(Some(nid(1))),
+    ]);
+    layer
+}
+
 #[test]
 fn overview_title_pill_blurs_live_glass_during_enter_transition() {
-    let dir = tempfile::tempdir().unwrap();
-    let wall = dir.path().join("split.png");
-    support::write_png(&wall, 960, 600, |x, _| {
-        if x < 480 {
-            [0xFF, 0x10, 0x10, 0xFF]
-        } else {
-            [0x10, 0x10, 0xFF, 0xFF]
-        }
-    });
     let session = Session::configured(|config| {
         config.output_size = Some(meridian::geometry::Size::from((960, 600)));
         config.desktop.glass = true;
         config.desktop.look.dark = true;
-        config.desktop.look.wallpaper.picture = format!("file://{}", wall.display());
-        config.desktop.look.wallpaper.dark_picture = format!("file://{}", wall.display());
     });
+    // Layer::Bottom sits above the frosted overview backdrop, giving the title
+    // pill an unblurred red/blue seam at x = 480 to blur live.
+    let _seam_layer = split_bottom_layer(&session, (960, 600));
     let (_client, window) =
         session.open_window(Solid::new("A                  B", 0x20_8020).size(360, 220));
     session.settle();
