@@ -184,6 +184,7 @@ fn it_fades_out_as_it_goes() {
         config.desktop.animations = Animations {
             enabled: true,
             speed: 0.25,
+            reduced: true,
             ..Animations::default()
         };
     });
@@ -203,6 +204,42 @@ fn it_fades_out_as_it_goes() {
     assert!(faded >= 3, "seen half gone {faded} times");
     session.settle();
     assert!(close_to(session.screenshot().pixel(x, y), BACKGROUND));
+}
+
+#[test]
+fn it_slides_up_opaque_as_it_goes() {
+    let session = Session::configured(|config| {
+        config.desktop.animations = Animations {
+            enabled: true,
+            speed: 0.25,
+            ..Animations::default()
+        };
+    });
+    let [_red, (_blue_client, blue)] = blue_called_up(&session);
+    std::thread::sleep(Duration::from_millis(500));
+    let info = session.window(blue);
+    let (x, y) = info.center();
+    let above_y = (info.y - 40).max(4);
+    assert!(
+        !close_to(session.screenshot().pixel(x, above_y), BLUE),
+        "scratchpad already covered above_y={above_y}"
+    );
+    session.chord(&["Super_L", "grave"]);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut slid_opaque = 0;
+    while Instant::now() < deadline {
+        let shot = session.screenshot();
+        if close_to(shot.pixel(x, above_y), BLUE) {
+            slid_opaque += 1;
+        }
+    }
+    assert!(
+        slid_opaque >= 2,
+        "seen sliding opaque above rest position {slid_opaque} times"
+    );
+    session.settle();
+    assert!(close_to(session.screenshot().pixel(x, y), BACKGROUND));
+    assert!(close_to(session.screenshot().pixel(x, above_y), BACKGROUND));
 }
 
 #[test]
